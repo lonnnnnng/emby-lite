@@ -82,7 +82,7 @@ fun BrowseScreen(
     var state by remember { mutableStateOf(BrowseUiState()) }
     var reloadKey by remember { mutableStateOf(0) }
 
-    LaunchedEffect(reloadKey, session?.userId) {
+    LaunchedEffect(reloadKey, session?.serverUrl, session?.userId) {
         if (session == null) return@LaunchedEffect
         state = state.copy(loading = true, error = null)
         runCatching {

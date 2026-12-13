@@ -10,7 +10,37 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.util.UUID
+
+/** A persisted server + account pair, so several Emby servers/users can be kept around. */
+@Serializable
+data class StoredAccount(
+    val id: String,
+    val serverUrl: String,
+    val serverName: String? = null,
+    val userId: String,
+    val userName: String,
+    val password: String = "",
+    val token: String = "",
+    val deviceId: String = "",
+    val lastUsedAt: Long = 0,
+) {
+    fun toSession(): Session = Session(
+        serverUrl = serverUrl,
+        userId = userId,
+        userName = userName,
+        token = token,
+        deviceId = deviceId,
+        serverName = serverName,
+    )
+
+    companion object {
+        fun idOf(serverUrl: String, userId: String): String = "$serverUrl|$userId"
+    }
+}
 
 /** Persisted connection state. [Session] is the resolved, ready-to-use snapshot. */
 data class Session(
@@ -22,12 +52,9 @@ data class Session(
     val serverName: String? = null,
 )
 
-data class StoredConnection(
-    val serverInput: String = "",
-    val username: String = "",
-    val password: String = "",
-    val userId: String = "",
-    val token: String = "",
+data class StoredState(
+    val accounts: List<StoredAccount> = emptyList(),
+    val activeId: String? = null,
     val autoTranscode: Boolean = false,
 )
 
@@ -35,31 +62,58 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 class SessionStore(private val context: Context) {
 
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     private object Keys {
-        val SERVER = stringPreferencesKey("server_input")
-        val USERNAME = stringPreferencesKey("username")
-        val PASSWORD = stringPreferencesKey("password")
-        val USER_ID = stringPreferencesKey("user_id")
-        val TOKEN = stringPreferencesKey("token")
-        val DEVICE_ID = stringPreferencesKey("device_id")
+        val ACCOUNTS = stringPreferencesKey("accounts_json")
+        val ACTIVE_ID = stringPreferencesKey("active_account_id")
         val AUTO_TRANSCODE = booleanPreferencesKey("auto_transcode")
+        val DEVICE_ID = stringPreferencesKey("device_id")
+
+        // legacy single-account keys (pre 1.2)
+        val LEGACY_SERVER = stringPreferencesKey("server_input")
+        val LEGACY_USERNAME = stringPreferencesKey("username")
+        val LEGACY_PASSWORD = stringPreferencesKey("password")
+        val LEGACY_USER_ID = stringPreferencesKey("user_id")
+        val LEGACY_TOKEN = stringPreferencesKey("token")
     }
 
     private val flow: Flow<Preferences> = context.dataStore.data
 
-    val connection: Flow<StoredConnection> = flow.map { prefs ->
-        StoredConnection(
-            serverInput = prefs[Keys.SERVER].orEmpty(),
-            username = prefs[Keys.USERNAME].orEmpty(),
-            password = prefs[Keys.PASSWORD].orEmpty(),
-            userId = prefs[Keys.USER_ID].orEmpty(),
-            token = prefs[Keys.TOKEN].orEmpty(),
+    suspend fun read(): StoredState {
+        migrateLegacyIfNeeded()
+        val prefs = flow.first()
+        val accounts = prefs[Keys.ACCOUNTS]
+            ?.let { runCatching { json.decodeFromString(ListSerializer(StoredAccount.serializer()), it) }.getOrNull() }
+            .orEmpty()
+        return StoredState(
+            accounts = accounts,
+            activeId = prefs[Keys.ACTIVE_ID],
             autoTranscode = prefs[Keys.AUTO_TRANSCODE] ?: false,
         )
     }
 
-    suspend fun current(): StoredConnection = connection.first()
+    suspend fun saveAccounts(accounts: List<StoredAccount>, activeId: String?) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACCOUNTS] = json.encodeToString(ListSerializer(StoredAccount.serializer()), accounts)
+            if (activeId == null) prefs.remove(Keys.ACTIVE_ID) else prefs[Keys.ACTIVE_ID] = activeId
+        }
+    }
 
+    suspend fun setActiveId(activeId: String?) {
+        context.dataStore.edit { prefs ->
+            if (activeId == null) prefs.remove(Keys.ACTIVE_ID) else prefs[Keys.ACTIVE_ID] = activeId
+        }
+    }
+
+    suspend fun setAutoTranscode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_TRANSCODE] = enabled }
+    }
+
+    /** Stable per-install device id, shared by every account on this device. */
     suspend fun deviceId(): String {
         val existing = flow.first()[Keys.DEVICE_ID]
         if (!existing.isNullOrBlank()) return existing
@@ -68,35 +122,33 @@ class SessionStore(private val context: Context) {
         return generated
     }
 
-    suspend fun saveLogin(
-        serverInput: String,
-        username: String,
-        password: String,
-        userId: String,
-        token: String,
-    ) {
-        val deviceId = deviceId()
-        context.dataStore.edit { prefs ->
-            prefs[Keys.SERVER] = serverInput
-            prefs[Keys.USERNAME] = username
-            prefs[Keys.PASSWORD] = password
-            prefs[Keys.USER_ID] = userId
-            prefs[Keys.TOKEN] = token
-            prefs[Keys.DEVICE_ID] = deviceId
-        }
-    }
-
-    suspend fun setAutoTranscode(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_TRANSCODE] = enabled }
-    }
-
-    suspend fun clearLogin() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(Keys.SERVER)
-            prefs.remove(Keys.USERNAME)
-            prefs.remove(Keys.PASSWORD)
-            prefs.remove(Keys.USER_ID)
-            prefs.remove(Keys.TOKEN)
+    private suspend fun migrateLegacyIfNeeded() {
+        val prefs = flow.first()
+        if (prefs[Keys.ACCOUNTS] != null) return
+        val server = prefs[Keys.LEGACY_SERVER] ?: return
+        val userId = prefs[Keys.LEGACY_USER_ID] ?: return
+        val token = prefs[Keys.LEGACY_TOKEN] ?: return
+        val account = StoredAccount(
+            id = StoredAccount.idOf(EmbyApi.normalizeBase(server), userId),
+            serverUrl = EmbyApi.normalizeBase(server),
+            userId = userId,
+            userName = prefs[Keys.LEGACY_USERNAME].orEmpty(),
+            password = prefs[Keys.LEGACY_PASSWORD].orEmpty(),
+            token = token,
+            deviceId = prefs[Keys.DEVICE_ID].orEmpty(),
+            lastUsedAt = System.currentTimeMillis(),
+        )
+        context.dataStore.edit { p ->
+            p[Keys.ACCOUNTS] = json.encodeToString(
+                ListSerializer(StoredAccount.serializer()),
+                listOf(account),
+            )
+            p[Keys.ACTIVE_ID] = account.id
+            p.remove(Keys.LEGACY_SERVER)
+            p.remove(Keys.LEGACY_USERNAME)
+            p.remove(Keys.LEGACY_PASSWORD)
+            p.remove(Keys.LEGACY_USER_ID)
+            p.remove(Keys.LEGACY_TOKEN)
         }
     }
 }

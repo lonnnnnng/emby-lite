@@ -2,8 +2,11 @@ package com.yellowgm.emby.ui.login
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,24 +53,32 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.R
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(repository: EmbyRepository) {
     val prefill by repository.prefill.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
+    val busy by repository.busy.collectAsStateWithLifecycle()
+    val authError by repository.authError.collectAsStateWithLifecycle()
 
+    // null = show account picker when saved accounts exist; otherwise the manual form.
+    var showForm by remember { mutableStateOf(accounts.isEmpty()) }
     var server by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
 
     LaunchedEffect(prefill) {
         if (server.isBlank()) server = prefill.serverInput
         if (username.isBlank()) username = prefill.username
         if (password.isBlank()) password = prefill.password
+    }
+    LaunchedEffect(accounts) {
+        if (accounts.isEmpty()) showForm = true
     }
 
     val scope = rememberCoroutineScope()
@@ -78,12 +89,10 @@ fun LoginScreen(repository: EmbyRepository) {
         if (server.isBlank() || username.isBlank() || password.isBlank()) {
             error = "请把服务器地址、用户名和密码都填上"
         } else if (!busy) {
-            busy = true
             error = null
             scope.launch {
                 runCatching { repository.login(server, username, password) }
                     .onFailure { error = it.userMessage() }
-                busy = false
             }
         }
     }
@@ -131,83 +140,109 @@ fun LoginScreen(repository: EmbyRepository) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(30.dp))
 
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                label = { Text("服务器地址") },
-                placeholder = { Text("192.168.1.100:8096") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
-            )
-            Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                label = { Text("用户名") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
-            )
-            Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("密码") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions { submit() },
-                trailingIcon = {
-                    TextButton(onClick = { showPassword = !showPassword }) {
-                        Text(
-                            if (showPassword) "隐藏" else "显示",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-            )
-
-            if (error != null) {
-                Text(
-                    text = error.orEmpty(),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 12.dp),
-                    textAlign = TextAlign.Center,
+            if (!showForm && accounts.isNotEmpty()) {
+                AccountPicker(
+                    accounts = accounts,
+                    busy = busy,
+                    authError = authError,
+                    onPick = { scope.launch { repository.switchTo(it.id) } },
+                    onAddAnother = {
+                        repository.clearAuthError()
+                        server = ""
+                        username = ""
+                        password = ""
+                        showForm = true
+                    },
                 )
-            }
+            } else {
+                OutlinedTextField(
+                    value = server,
+                    onValueChange = { server = it },
+                    label = { Text("服务器地址") },
+                    placeholder = { Text("192.168.1.100:8096") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("用户名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions { submit() },
+                    trailingIcon = {
+                        TextButton(onClick = { showPassword = !showPassword }) {
+                            Text(
+                                if (showPassword) "隐藏" else "显示",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                )
 
-            Spacer(Modifier.height(20.dp))
-            Button(
-                onClick = submit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(14.dp)),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                enabled = !busy,
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
+                if (error != null) {
+                    Text(
+                        text = error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 12.dp),
+                        textAlign = TextAlign.Center,
+                    )
                 }
-                Text(if (busy) "正在连接…" else "登录", fontSize = 16.sp)
+
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = submit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    enabled = !busy,
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(if (busy) "正在连接…" else "登录", fontSize = 16.sp)
+                }
+
+                if (accounts.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = {
+                        error = null
+                        showForm = false
+                    }) {
+                        Text("返回账号列表", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             Spacer(Modifier.height(22.dp))
@@ -218,5 +253,95 @@ fun LoginScreen(repository: EmbyRepository) {
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+private fun AccountPicker(
+    accounts: List<StoredAccount>,
+    busy: Boolean,
+    authError: String?,
+    onPick: (StoredAccount) -> Unit,
+    onAddAnother: () -> Unit,
+) {
+    Text(
+        "选择一个账号登录",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(12.dp))
+
+    if (authError != null) {
+        Text(
+            text = authError,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(bottom = 8.dp),
+            textAlign = TextAlign.Center,
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        accounts.forEach { account ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .clickable(enabled = !busy, onClick = { onPick(account) })
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = account.userName.take(1).uppercase().ifBlank { "?" },
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = account.userName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = listOfNotNull(account.serverName, account.serverUrl.replace("http://", "").replace("https://", ""))
+                            .joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = onAddAnother,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clip(RoundedCornerShape(14.dp)),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        enabled = !busy,
+    ) {
+        Text("+ 添加新服务器 / 账号", fontSize = 15.sp)
     }
 }

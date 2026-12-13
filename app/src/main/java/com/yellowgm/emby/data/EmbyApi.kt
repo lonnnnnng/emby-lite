@@ -46,6 +46,21 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         return decode(request, AuthResult.serializer())
     }
 
+    suspend fun currentUser(session: Session): UserInfo {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/Me",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, UserInfo.serializer())
+    }
+
     suspend fun views(session: Session): QueryResult {
         val request = Request.Builder()
             .url(

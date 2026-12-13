@@ -19,11 +19,20 @@ class EmbyRepository(
         val password: String = BuildConfig.DEFAULT_PASSWORD,
     )
 
+    private val _accounts = MutableStateFlow<List<StoredAccount>>(emptyList())
+    val accounts: StateFlow<List<StoredAccount>> = _accounts.asStateFlow()
+
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
 
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
 
     private val _autoTranscode = MutableStateFlow(false)
     val autoTranscode: StateFlow<Boolean> = _autoTranscode.asStateFlow()
@@ -33,61 +42,169 @@ class EmbyRepository(
 
     init {
         scope.launch {
-            val stored = runCatching { store.current() }.getOrDefault(StoredConnection())
+            val stored = runCatching { store.read() }.getOrDefault(StoredState())
             _autoTranscode.value = stored.autoTranscode
             _prefill.value = Prefill(
-                serverInput = stored.serverInput.ifBlank { BuildConfig.DEFAULT_SERVER },
-                username = stored.username.ifBlank { BuildConfig.DEFAULT_USER },
-                password = stored.password.ifBlank { BuildConfig.DEFAULT_PASSWORD },
+                serverInput = BuildConfig.DEFAULT_SERVER,
+                username = BuildConfig.DEFAULT_USER,
+                password = BuildConfig.DEFAULT_PASSWORD,
             )
-            val deviceId = runCatching { store.deviceId() }.getOrNull()
-            if (deviceId != null && stored.token.isNotBlank() && stored.userId.isNotBlank() && stored.serverInput.isNotBlank()) {
-                val base = EmbyApi.normalizeBase(stored.serverInput)
-                _session.value = Session(
-                    serverUrl = base,
-                    userId = stored.userId,
-                    userName = stored.username,
-                    token = stored.token,
-                    deviceId = deviceId,
-                )
-                runCatching { api.publicInfo(base) }.onSuccess { info ->
-                    _session.value = _session.value?.copy(serverName = info.serverName)
-                }
+            _accounts.value = stored.accounts
+            val active = stored.accounts.firstOrNull { it.id == stored.activeId }
+                ?: stored.accounts.firstOrNull()
+            if (active != null) {
+                _session.value = active.toSession()
+                scope.launch { restoreSession(active) }
             }
             _ready.value = true
         }
     }
 
-    suspend fun login(serverInput: String, username: String, password: String): Session {
-        val base = EmbyApi.normalizeBase(serverInput)
-        require(base.isNotBlank()) { "请填写服务器地址" }
-        val info = api.publicInfo(base)
-        val deviceId = store.deviceId()
-        val auth = api.authenticate(base, username.trim(), password, deviceId)
-        val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", base)
-        check(auth.accessToken.isNotBlank()) { "登录响应缺少 AccessToken" }
-        val session = Session(
-            serverUrl = base,
-            userId = user.id,
-            userName = user.name ?: username.trim(),
-            token = auth.accessToken,
-            deviceId = deviceId,
-            serverName = info.serverName,
-        )
-        store.saveLogin(base, username.trim(), password, user.id, auth.accessToken)
-        _session.value = session
-        _prefill.value = Prefill(base, username.trim(), password)
-        return session
+    /** Validates a restored token and silently re-authenticates when it expired. */
+    private suspend fun restoreSession(account: StoredAccount) {
+        if (account.token.isBlank()) {
+            signOutIfCurrent(account.id)
+            return
+        }
+        val session = account.toSession()
+        runCatching { api.currentUser(session) }
+            .onSuccess { user ->
+                val refreshed = account.copy(userName = user.name ?: account.userName, lastUsedAt = System.currentTimeMillis())
+                upsert(refreshed, active = true)
+                _session.value = refreshed.copy().toSession()
+            }
+            .onFailure { error ->
+                if (error is EmbyException && (error.code == 401 || error.code == 403)) {
+                    if (account.password.isNotBlank()) {
+                        runCatching { api.authenticate(account.serverUrl, account.userName, account.password, account.deviceId) }
+                            .onSuccess { auth -> persistLogin(account, auth) }
+                            .onFailure { signOutIfCurrent(account.id, "登录已过期，请重新输入密码") }
+                    } else {
+                        signOutIfCurrent(account.id, "登录已过期，请重新输入密码")
+                    }
+                }
+            }
     }
 
-    suspend fun logout() {
-        store.clearLogin()
+    private suspend fun signOutIfCurrent(accountId: String, message: String? = null) {
+        if (_session.value?.let { accountId == StoredAccount.idOf(it.serverUrl, it.userId) } == true) {
+            _session.value = null
+        }
+        if (message != null) _authError.value = message
+    }
+
+    /** Manual login: validates the server, authenticates and remembers the account. */
+    suspend fun login(serverInput: String, username: String, password: String): Session {
+        _busy.value = true
+        _authError.value = null
+        try {
+            val base = EmbyApi.normalizeBase(serverInput)
+            require(base.isNotBlank()) { "请填写服务器地址" }
+            val info = api.publicInfo(base)
+            val deviceId = store.deviceId()
+            val auth = api.authenticate(base, username.trim(), password, deviceId)
+            val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", base)
+            check(auth.accessToken.isNotBlank()) { "登录响应缺少 AccessToken" }
+
+            val account = StoredAccount(
+                id = StoredAccount.idOf(base, user.id),
+                serverUrl = base,
+                serverName = info.serverName,
+                userId = user.id,
+                userName = user.name ?: username.trim(),
+                password = password,
+                token = auth.accessToken,
+                deviceId = deviceId,
+                lastUsedAt = System.currentTimeMillis(),
+            )
+            upsert(account, active = true)
+            val session = account.toSession()
+            _session.value = session
+            return session
+        } catch (t: Throwable) {
+            _authError.value = t.message
+            throw t
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    /** Switches to another saved account, re-authenticating when its token is stale. */
+    suspend fun switchTo(accountId: String) {
+        val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
+        _busy.value = true
+        _authError.value = null
+        try {
+            var current = account
+            if (current.token.isNotBlank()) {
+                val session = current.toSession()
+                val valid = runCatching { api.currentUser(session) }
+                if (valid.isSuccess) {
+                    _session.value = session
+                    upsert(current.copy(lastUsedAt = System.currentTimeMillis()), active = true)
+                    return
+                }
+            }
+            check(current.password.isNotBlank()) { "该账号没有保存密码，请重新输入" }
+            val deviceId = current.deviceId.ifBlank { store.deviceId() }
+            val info = runCatching { api.publicInfo(current.serverUrl) }.getOrNull()
+            val auth = api.authenticate(current.serverUrl, current.userName, current.password, deviceId)
+            val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", current.serverUrl)
+            current = current.copy(
+                token = auth.accessToken,
+                deviceId = deviceId,
+                serverName = info?.serverName ?: current.serverName,
+                userName = user.name ?: current.userName,
+                lastUsedAt = System.currentTimeMillis(),
+            )
+            upsert(current, active = true)
+            _session.value = current.toSession()
+        } catch (t: Throwable) {
+            _authError.value = t.message
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    /** Signs out of the current account but keeps it saved for later switching. */
+    suspend fun signOut() {
         _session.value = null
+        scope.launch { store.setActiveId(null) }
+    }
+
+    suspend fun removeAccount(accountId: String) {
+        val remaining = _accounts.value.filterNot { it.id == accountId }
+        val currentId = _session.value?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
+        val activeId = if (currentId == accountId) null else currentId
+        _accounts.value = remaining
+        if (currentId == accountId) _session.value = null
+        store.saveAccounts(remaining, activeId)
     }
 
     suspend fun setAutoTranscode(enabled: Boolean) {
         _autoTranscode.value = enabled
         store.setAutoTranscode(enabled)
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    private suspend fun upsert(account: StoredAccount, active: Boolean) {
+        val list = _accounts.value.filterNot { it.id == account.id } + account
+        val sorted = list.sortedByDescending { it.lastUsedAt }
+        _accounts.value = sorted
+        store.saveAccounts(sorted, if (active) account.id else null)
+    }
+
+    private suspend fun persistLogin(account: StoredAccount, auth: AuthResult) {
+        val refreshed = account.copy(
+            token = auth.accessToken,
+            userName = auth.user?.name ?: account.userName,
+            lastUsedAt = System.currentTimeMillis(),
+        )
+        upsert(refreshed, active = true)
+        _session.value = refreshed.toSession()
     }
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
