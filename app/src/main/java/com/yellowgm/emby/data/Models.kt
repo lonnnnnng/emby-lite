@@ -1,0 +1,149 @@
+package com.yellowgm.emby.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class PublicSystemInfo(
+    @SerialName("ServerName") val serverName: String? = null,
+    @SerialName("Version") val version: String? = null,
+    @SerialName("Id") val id: String? = null,
+)
+
+@Serializable
+data class UserInfo(
+    @SerialName("Id") val id: String = "",
+    @SerialName("Name") val name: String? = null,
+)
+
+@Serializable
+data class AuthResult(
+    @SerialName("AccessToken") val accessToken: String = "",
+    @SerialName("User") val user: UserInfo? = null,
+    @SerialName("ServerId") val serverId: String? = null,
+)
+
+@Serializable
+data class UserItemData(
+    @SerialName("PlaybackPositionTicks") val playbackPositionTicks: Long = 0,
+    @SerialName("Played") val played: Boolean = false,
+    @SerialName("IsFavorite") val isFavorite: Boolean = false,
+    @SerialName("PlayCount") val playCount: Int = 0,
+    @SerialName("UnplayedItemCount") val unplayedItemCount: Int? = null,
+)
+
+@Serializable
+data class EmbyItem(
+    @SerialName("Id") val id: String = "",
+    @SerialName("Name") val name: String = "",
+    @SerialName("Type") val type: String? = null,
+    @SerialName("CollectionType") val collectionType: String? = null,
+    @SerialName("IsFolder") val isFolder: Boolean = false,
+    @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
+    @SerialName("UserData") val userData: UserItemData? = null,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+    @SerialName("SeriesId") val seriesId: String? = null,
+    @SerialName("SeriesName") val seriesName: String? = null,
+    @SerialName("IndexNumber") val indexNumber: Int? = null,
+    @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
+    @SerialName("Overview") val overview: String? = null,
+    @SerialName("ProductionYear") val productionYear: Int? = null,
+    @SerialName("ChildCount") val childCount: Int = 0,
+    @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
+) {
+    val isPlayable: Boolean
+        get() = type in PLAYABLE_TYPES
+
+    val primaryImageTag: String? get() = imageTags["Primary"]
+
+    /** "S01E02" style label for episodes. */
+    val episodeLabel: String?
+        get() {
+            if (type != "Episode") return null
+            val season = parentIndexNumber ?: return null
+            val episode = indexNumber ?: return null
+            return "S%02dE%02d".format(season, episode)
+        }
+
+    companion object {
+        private val PLAYABLE_TYPES = setOf(
+            "Movie", "Episode", "Video", "MusicVideo", "Audio", "TvChannel", "LiveTvProgram",
+        )
+    }
+}
+
+@Serializable
+data class QueryResult(
+    @SerialName("Items") val items: List<EmbyItem> = emptyList(),
+    @SerialName("TotalRecordCount") val totalRecordCount: Int = 0,
+)
+
+@Serializable
+data class PlaybackInfoResponse(
+    @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
+    @SerialName("PlaySessionId") val playSessionId: String? = null,
+)
+
+@Serializable
+data class MediaSource(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Container") val container: String? = null,
+    @SerialName("SupportsDirectPlay") val supportsDirectPlay: Boolean = false,
+    @SerialName("SupportsDirectStream") val supportsDirectStream: Boolean = false,
+    @SerialName("SupportsTranscoding") val supportsTranscoding: Boolean = false,
+    @SerialName("DirectStreamUrl") val directStreamUrl: String? = null,
+    @SerialName("TranscodingUrl") val transcodingUrl: String? = null,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+    @SerialName("DefaultSubtitleStreamIndex") val defaultSubtitleStreamIndex: Int? = null,
+    @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
+)
+
+@Serializable
+data class MediaStream(
+    @SerialName("Type") val type: String? = null,
+    @SerialName("Codec") val codec: String? = null,
+    @SerialName("Width") val width: Int? = null,
+    @SerialName("Height") val height: Int? = null,
+    @SerialName("Channels") val channels: Int? = null,
+    @SerialName("IsDefault") val isDefault: Boolean = false,
+    @SerialName("IsTextSubtitleStream") val isTextSubtitleStream: Boolean = false,
+    @SerialName("IsExternal") val isExternal: Boolean = false,
+    @SerialName("Language") val language: String? = null,
+    @SerialName("Title") val title: String? = null,
+    @SerialName("DisplayTitle") val displayTitle: String? = null,
+    @SerialName("Index") val index: Int = 0,
+)
+
+/** A selectable audio or subtitle track, mapped from an Emby media stream. */
+data class TrackOption(
+    val index: Int,
+    val label: String,
+    val language: String? = null,
+    val codec: String? = null,
+    val isDefault: Boolean = false,
+    val isText: Boolean = true,
+)
+
+/** A resolved playback target: either a static direct stream or a server transcode. */
+data class PlaybackPlan(
+    val itemId: String,
+    val title: String,
+    val url: String,
+    val isHls: Boolean,
+    val transcode: Boolean,
+    val mediaSourceId: String?,
+    val playSessionId: String?,
+    val startPositionMs: Long,
+    val durationMs: Long,
+    val videoLabel: String?,
+    val audioTracks: List<TrackOption> = emptyList(),
+    val subtitleTracks: List<TrackOption> = emptyList(),
+    val defaultSubtitleIndex: Int? = null,
+    val subtitleUrls: Map<Int, String> = emptyMap(),
+)
+
+class EmbyException(
+    val code: Int,
+    val body: String,
+    val url: String,
+) : Exception("HTTP $code @ $url")

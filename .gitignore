@@ -1,0 +1,30 @@
+# Gradle
+.gradle/
+build/
+*/build/
+gradle-app.setting
+
+# Local configuration (contains SDK path / secrets)
+local.properties
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Keystores & signing secrets (never commit)
+*.jks
+*.keystore
+keystore.properties
+
+# Android
+.cxx/
+captures/
+.externalNativeBuild/
+*.apk.bak
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Kotlin
+.kotlin/

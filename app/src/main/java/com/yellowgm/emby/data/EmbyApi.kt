@@ -1,0 +1,415 @@
+package com.yellowgm.emby.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/**
+ * Minimal Emby REST client. Every call is stateless; the [Session] carries server, token and device identity.
+ * Direct stream + HLS transcode paths are resolved through PlaybackInfo, mirroring what Emby's own clients do.
+ */
+class EmbyApi(private val client: OkHttpClient, private val json: Json) {
+
+    suspend fun publicInfo(serverInput: String): PublicSystemInfo {
+        val request = Request.Builder()
+            .url(url(serverInput, "/System/Info/Public"))
+            .get()
+            .build()
+        return decode(request, PublicSystemInfo.serializer())
+    }
+
+    suspend fun authenticate(
+        serverInput: String,
+        username: String,
+        password: String,
+        deviceId: String,
+    ): AuthResult {
+        val body = json.encodeToString(LoginBody.serializer(), LoginBody(username, password))
+        val request = Request.Builder()
+            .url(url(serverInput, "/Users/AuthenticateByName"))
+            .header("X-Emby-Authorization", authorization(deviceId))
+            .post(body.toRequestBody(JSON_MEDIA))
+            .build()
+        return decode(request, AuthResult.serializer())
+    }
+
+    suspend fun views(session: Session): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Views",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun items(
+        session: Session,
+        parentId: String? = null,
+        includeItemTypes: String? = null,
+        startIndex: Int = 0,
+        limit: Int = 100,
+        sortBy: String? = "SortName",
+        sortOrder: String = "Ascending",
+        recursive: Boolean = false,
+        searchTerm: String? = null,
+    ): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items",
+                    "ParentId" to parentId,
+                    "IncludeItemTypes" to includeItemTypes,
+                    "Recursive" to if (recursive) "true" else "false",
+                    "StartIndex" to startIndex.toString(),
+                    "Limit" to limit.toString(),
+                    "SortBy" to sortBy,
+                    "SortOrder" to sortOrder,
+                    "SearchTerm" to searchTerm,
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "ImageTypeLimit" to "1",
+                    "EnableImageTypes" to "Primary",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun search(session: Session, query: String, limit: Int = 60): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items",
+                    "searchTerm" to query,
+                    "Recursive" to "true",
+                    "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio",
+                    "Limit" to limit.toString(),
+                    "SortBy" to "SortName",
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "ImageTypeLimit" to "1",
+                    "EnableImageTypes" to "Primary",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun favorites(session: Session, limit: Int = 200): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items",
+                    "Filters" to "IsFavorite",
+                    "Recursive" to "true",
+                    "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio,BoxSet",
+                    "Limit" to limit.toString(),
+                    "SortBy" to "SortName",
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "ImageTypeLimit" to "1",
+                    "EnableImageTypes" to "Primary",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun setFavorite(session: Session, itemId: String, favorite: Boolean) {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/FavoriteItems/$itemId",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .apply {
+                if (favorite) post("".toRequestBody(JSON_MEDIA)) else delete()
+            }
+            .build()
+        execute(request)
+    }
+
+    suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Shows/$seriesId/Episodes",
+                    "UserId" to session.userId,
+                    "StartIndex" to startIndex.toString(),
+                    "Limit" to limit.toString(),
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
+                    "EnableImageTypes" to "Primary",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun item(session: Session, itemId: String): EmbyItem {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items/$itemId",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, EmbyItem.serializer())
+    }
+
+    suspend fun playbackInfo(
+        session: Session,
+        itemId: String,
+        forceTranscode: Boolean,
+        maxBitrate: Long = MAX_BITRATE,
+        audioStreamIndex: Int? = null,
+        subtitleStreamIndex: Int? = null,
+    ): PlaybackInfoResponse {
+        val body = playbackInfoBody(session, forceTranscode, maxBitrate, audioStreamIndex, subtitleStreamIndex)
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Items/$itemId/PlaybackInfo",
+                    "UserId" to session.userId,
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
+            .build()
+        return decode(request, PlaybackInfoResponse.serializer())
+    }
+
+    suspend fun reportStart(session: Session, plan: PlaybackPlan, positionTicks: Long) {
+        postReport(session, "/Sessions/Playing", plan, positionTicks)
+    }
+
+    suspend fun reportProgress(session: Session, plan: PlaybackPlan, positionTicks: Long, paused: Boolean) {
+        postReport(session, "/Sessions/Playing/Progress", plan, positionTicks, paused)
+    }
+
+    suspend fun reportStop(session: Session, plan: PlaybackPlan, positionTicks: Long) {
+        postReport(session, "/Sessions/Playing/Stopped", plan, positionTicks)
+    }
+
+    private suspend fun postReport(
+        session: Session,
+        path: String,
+        plan: PlaybackPlan,
+        positionTicks: Long,
+        paused: Boolean = false,
+    ) {
+        val body = buildJsonObject {
+            put("ItemId", plan.itemId)
+            put("MediaSourceId", plan.mediaSourceId)
+            put("PlaySessionId", plan.playSessionId)
+            put("PositionTicks", positionTicks)
+            put("IsPaused", paused)
+            put("CanSeek", true)
+            put("PlayMethod", if (plan.transcode) "Transcode" else "DirectPlay")
+        }
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    path,
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .header("X-Emby-Authorization", authorization(session.deviceId))
+            .post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
+            .build()
+        runCatching { execute(request) }
+    }
+
+    fun directStreamUrl(
+        session: Session,
+        itemId: String,
+        mediaSourceId: String?,
+        playSessionId: String?,
+    ): String = url(
+        session.serverUrl,
+        "/videos/$itemId/stream",
+        "static" to "true",
+        "mediaSourceId" to mediaSourceId,
+        "PlaySessionId" to playSessionId,
+        "DeviceId" to session.deviceId,
+        "api_key" to session.token,
+    ).toString()
+
+    fun subtitleUrl(session: Session, itemId: String, mediaSourceId: String?, streamIndex: Int, format: String = "vtt"): String =
+        url(
+            session.serverUrl,
+            "/Videos/$itemId/$mediaSourceId/Subtitles/$streamIndex/Stream.$format",
+            "api_key" to session.token,
+        ).toString()
+
+    fun absoluteUrl(session: Session, pathOrUrl: String): String =
+        if (pathOrUrl.startsWith("http://", true) || pathOrUrl.startsWith("https://", true)) {
+            pathOrUrl
+        } else {
+            normalizeBase(session.serverUrl) + pathOrUrl
+        }
+
+    private fun playbackInfoBody(
+        session: Session,
+        forceTranscode: Boolean,
+        maxBitrate: Long,
+        audioStreamIndex: Int?,
+        subtitleStreamIndex: Int?,
+    ): JsonObject = buildJsonObject {
+        put("UserId", session.userId)
+        put("MaxStreamingBitrate", maxBitrate)
+        put("EnableDirectPlay", !forceTranscode)
+        put("EnableDirectStream", !forceTranscode)
+        put("EnableTranscoding", true)
+        audioStreamIndex?.let { put("AudioStreamIndex", it) }
+        subtitleStreamIndex?.let { put("SubtitleStreamIndex", it) }
+        put("DeviceProfile", deviceProfile(allowDirectPlay = !forceTranscode, maxBitrate = maxBitrate))
+    }
+
+    private fun deviceProfile(allowDirectPlay: Boolean, maxBitrate: Long): JsonObject =
+        buildJsonObject {
+            put("Name", "EmbyLite Android")
+            put("MaxStreamingBitrate", maxBitrate)
+            put("MaxStaticBitrate", maxBitrate)
+            put("MusicStreamingTranscodingBitrate", 384000)
+            putJsonArray("DirectPlayProfiles") {
+                if (allowDirectPlay) {
+                    addJsonObject {
+                        put("Container", "mp4,m4v,mkv,mov,webm,ts,flv,avi,wmv,mpg,mpeg")
+                        put("Type", "Video")
+                        put("VideoCodec", "h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video")
+                        put(
+                            "AudioCodec",
+                            "aac,mp3,ac3,eac3,opus,flac,vorbis,alac,pcm_s16le,pcm_s24le,pcm_s32le",
+                        )
+                    }
+                    addJsonObject {
+                        put("Container", "mp3,aac,m4a,flac,ogg,opus,wav,mka")
+                        put("Type", "Audio")
+                        put("AudioCodec", "mp3,aac,flac,opus,vorbis,alac,pcm_s16le,pcm_s24le")
+                    }
+                }
+            }
+            putJsonArray("TranscodingProfiles") {
+                addJsonObject {
+                    put("Container", "ts")
+                    put("Type", "Video")
+                    put("VideoCodec", "h264")
+                    put("AudioCodec", "aac,mp3")
+                    put("Protocol", "hls")
+                    put("Context", "Streaming")
+                    put("MaxAudioChannels", "2")
+                    put("MinSegments", 2)
+                    put("BreakOnNonKeyFrames", true)
+                }
+                addJsonObject {
+                    put("Container", "mp4")
+                    put("Type", "Video")
+                    put("VideoCodec", "h264")
+                    put("AudioCodec", "aac,mp3")
+                    put("Protocol", "http")
+                    put("Context", "Streaming")
+                }
+                addJsonObject {
+                    put("Container", "mp3")
+                    put("Type", "Audio")
+                    put("AudioCodec", "mp3")
+                    put("Protocol", "http")
+                    put("Context", "Streaming")
+                }
+            }
+            putJsonArray("CodecProfiles") {}
+            putJsonArray("ContainerProfiles") {}
+            putJsonArray("ResponseProfiles") {}
+        }
+
+    private fun url(base: String, path: String, vararg query: Pair<String, String?>): HttpUrl {
+        val builder = (normalizeBase(base) + path).toHttpUrl().newBuilder()
+        query.forEach { (key, value) ->
+            if (!value.isNullOrBlank()) builder.addQueryParameter(key, value)
+        }
+        return builder.build()
+    }
+
+    private suspend fun <T> decode(request: Request, serializer: KSerializer<T>): T {
+        val text = execute(request)
+        return json.decodeFromString(serializer, text)
+    }
+
+    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw EmbyException(response.code, text.take(400), request.url.toString())
+            }
+            text
+        }
+    }
+
+    private fun authorization(deviceId: String): String =
+        "MediaBrowser Client=\"EmbyLite\", Device=\"Android\", DeviceId=\"$deviceId\", Version=\"1.0.0\""
+
+    @Serializable
+    private data class LoginBody(
+        @kotlinx.serialization.SerialName("Username") val username: String,
+        @kotlinx.serialization.SerialName("Pw") val password: String,
+    )
+
+    companion object {
+        const val MAX_BITRATE: Long = 120_000_000L
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /** Accepts "ip:port", "http://host:8096" or a URL with trailing slashes. */
+        fun normalizeBase(input: String): String {
+            val trimmed = input.trim().trimEnd('/')
+            return when {
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                else -> "http://$trimmed"
+            }
+        }
+    }
+}

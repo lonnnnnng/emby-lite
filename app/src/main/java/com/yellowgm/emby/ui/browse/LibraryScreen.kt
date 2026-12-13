@@ -1,0 +1,281 @@
+package com.yellowgm.emby.ui.browse
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.ui.common.ErrorState
+import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.common.PosterCard
+import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+data class LibraryLevel(
+    val id: String,
+    val title: String,
+    val includeItemTypes: String? = null,
+    val sortBy: String? = "SortName",
+)
+
+class LibraryViewModel(
+    private val repository: EmbyRepository,
+    root: LibraryLevel,
+) : ViewModel() {
+
+    data class UiState(
+        val level: LibraryLevel,
+        val loading: Boolean = true,
+        val loadingMore: Boolean = false,
+        val error: String? = null,
+        val items: List<EmbyItem> = emptyList(),
+        val total: Int = 0,
+        val canLoadMore: Boolean = false,
+        val canGoUp: Boolean = false,
+    )
+
+    private val stack = ArrayDeque<LibraryLevel>().apply { addLast(root) }
+    private var startIndex = 0
+
+    private val _state = androidx.compose.runtime.mutableStateOf(UiState(level = root))
+    val state: androidx.compose.runtime.State<UiState> get() = _state
+
+    private var job: Job? = null
+
+    init {
+        load(reset = true)
+    }
+
+    fun load(reset: Boolean) {
+        val level = stack.last()
+        if (reset) {
+            startIndex = 0
+            _state.value = _state.value.copy(loading = true, loadingMore = false, error = null, level = level, canGoUp = stack.size > 1)
+        } else {
+            if (_state.value.loadingMore || !_state.value.canLoadMore) return
+            _state.value = _state.value.copy(loadingMore = true)
+        }
+        job?.cancel()
+        job = viewModelScope.launch {
+            runCatching {
+                repository.items(
+                    parentId = level.id,
+                    includeItemTypes = level.includeItemTypes,
+                    startIndex = startIndex,
+                    limit = EmbyRepository.PAGE_SIZE,
+                    sortBy = level.sortBy,
+                    recursive = false,
+                )
+            }.onSuccess { result ->
+                val merged = if (reset) result.items else _state.value.items + result.items
+                startIndex = merged.size
+                _state.value = _state.value.copy(
+                    loading = false,
+                    loadingMore = false,
+                    items = merged,
+                    total = result.totalRecordCount,
+                    canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    loadingMore = false,
+                    error = it.userMessage(),
+                )
+            }
+        }
+    }
+
+    fun loadMore() = load(reset = false)
+
+    fun open(item: EmbyItem) {
+        val childTypes = when (item.type) {
+            "Series" -> "Season"
+            "Season" -> "Episode"
+            else -> null
+        }
+        stack.addLast(
+            LibraryLevel(
+                id = item.id,
+                title = item.name,
+                includeItemTypes = childTypes,
+                sortBy = if (childTypes == "Episode") "ParentIndexNumber,IndexNumber" else "SortName",
+            ),
+        )
+        load(reset = true)
+    }
+
+    fun back(): Boolean {
+        if (stack.size <= 1) return false
+        stack.removeLast()
+        load(reset = true)
+        return true
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    repository: EmbyRepository,
+    libraryId: String,
+    title: String,
+    collectionType: String,
+    onBack: () -> Unit,
+    onOpenDetail: (id: String) -> Unit,
+    onPlay: (id: String, title: String) -> Unit = { id, _ -> onOpenDetail(id) },
+) {
+    val root = LibraryLevel(
+        id = libraryId,
+        title = title.ifBlank { "媒体库" },
+        includeItemTypes = when (collectionType) {
+            "tvshows" -> "Series"
+            "movies" -> "Movie,Video"
+            "music" -> "Audio"
+            "boxsets" -> "BoxSet"
+            "homevideos" -> "Video"
+            else -> null
+        },
+        sortBy = "SortName",
+    )
+    val vm: LibraryViewModel = viewModel(
+        key = "library-$libraryId-$collectionType",
+        factory = viewModelFactory {
+            initializer { LibraryViewModel(repository, root) }
+        },
+    )
+    val state by vm.state
+
+    BackHandler {
+        if (!vm.back()) onBack()
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { if (!vm.back()) onBack() }) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = state.level.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (state.total > 0) {
+                            Text(
+                                text = "共 ${state.total} 项",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            when {
+                state.loading -> LoadingState(label = "正在加载内容…")
+                state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true) })
+                state.items.isEmpty() -> com.yellowgm.emby.ui.common.EmptyState("这里是空的")
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(state.items, key = { it.id }) { item ->
+                        PosterCard(
+                            item = item,
+                            posterUrl = repository.posterUrl(item),
+                            onClick = {
+                                when {
+                                    item.type == "Series" || item.type == "Season" -> onOpenDetail(item.id)
+                                    item.isPlayable -> onPlay(item.id, item.name)
+                                    item.isFolder || item.type in setOf(
+                                        "CollectionFolder", "BoxSet", "Playlist", "MusicAlbum",
+                                    ) -> vm.open(item)
+                                    else -> onOpenDetail(item.id)
+                                }
+                            },
+                        )
+                    }
+                    if (state.canLoadMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            LaunchedMore(state.loadingMore) { vm.loadMore() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LaunchedMore(loading: Boolean, onTrigger: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { onTrigger() }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        if (loading) {
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.height(22.dp),
+                color = MaterialTheme.colorScheme.primary,
+            )
+        } else {
+            Spacer(Modifier.height(22.dp))
+        }
+    }
+}

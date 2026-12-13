@@ -1,0 +1,1074 @@
+package com.yellowgm.emby.ui.player
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.os.SystemClock
+import android.util.Rational
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.PlaybackPlan
+import com.yellowgm.emby.data.TrackOption
+import com.yellowgm.emby.ui.common.ErrorState
+import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+class PlayerViewModel(
+    private val repository: EmbyRepository,
+    private val itemId: String,
+) : ViewModel() {
+
+    data class UiState(
+        val loading: Boolean = true,
+        val error: String? = null,
+        val plan: PlaybackPlan? = null,
+        val notice: String? = null,
+        val selectedAudioIndex: Int? = null,
+        val selectedSubtitleIndex: Int? = null,
+        val speed: Float = 1f,
+        val resumePositionMs: Long? = null,
+    )
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var item: com.yellowgm.emby.data.EmbyItem? = null
+    private var started = false
+    private var forceTranscodeNext = repository.autoTranscode.value
+
+    init {
+        reload(forceTranscode = repository.autoTranscode.value)
+    }
+
+    fun reload(forceTranscode: Boolean) {
+        forceTranscodeNext = forceTranscode
+        _state.value = _state.value.copy(loading = true, error = null, notice = null)
+        started = false
+        viewModelScope.launch {
+            runCatching {
+                val detail = item ?: repository.item(itemId).also { item = it }
+                repository.resolvePlayback(
+                    item = detail,
+                    forceTranscode = forceTranscode,
+                    audioStreamIndex = _state.value.selectedAudioIndex,
+                    subtitleStreamIndex = _state.value.selectedSubtitleIndex,
+                )
+            }.onSuccess { plan ->
+                _state.value = _state.value.copy(loading = false, plan = plan)
+            }.onFailure {
+                _state.value = _state.value.copy(loading = false, error = it.userMessage())
+            }
+        }
+    }
+
+    /** Re-resolve the stream with a different audio or subtitle track, preserving the playhead. */
+    fun selectTrack(audioIndex: Int?, subtitleIndex: Int?, currentPositionMs: Long) {
+        val plan = _state.value.plan ?: return
+        // Server-side track change only matters when transcoding; direct play carries the container's own streams.
+        _state.value = _state.value.copy(
+            selectedAudioIndex = audioIndex,
+            selectedSubtitleIndex = subtitleIndex,
+            loading = true,
+            notice = null,
+            resumePositionMs = currentPositionMs,
+        )
+        started = false
+        viewModelScope.launch {
+            runCatching {
+                val detail = item ?: repository.item(itemId).also { item = it }
+                repository.resolvePlayback(
+                    item = detail,
+                    forceTranscode = forceTranscodeNext || plan.transcode,
+                    audioStreamIndex = audioIndex,
+                    subtitleStreamIndex = subtitleIndex,
+                )
+            }.onSuccess { newPlan ->
+                _state.value = _state.value.copy(
+                    loading = false,
+                    plan = newPlan.copy(startPositionMs = currentPositionMs.coerceAtLeast(0)),
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(loading = false, error = it.userMessage())
+            }
+        }
+    }
+
+    fun clearResume() {
+        if (_state.value.resumePositionMs != null) {
+            _state.value = _state.value.copy(resumePositionMs = null)
+        }
+    }
+
+    fun setSpeed(speed: Float) {
+        _state.value = _state.value.copy(speed = speed)
+    }
+
+    fun onPlayerError() {
+        val plan = _state.value.plan ?: return
+        if (plan.transcode) {
+            _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
+            return
+        }
+        _state.value = _state.value.copy(
+            notice = "直连播放失败，已切换服务器转码",
+            loading = true,
+        )
+        reload(forceTranscode = true)
+    }
+
+    fun onReady(positionMs: Long) {
+        val plan = _state.value.plan ?: return
+        if (started) return
+        started = true
+        viewModelScope.launch { repository.reportStart(plan, positionMs) }
+    }
+
+    fun onProgress(positionMs: Long, paused: Boolean) {
+        val plan = _state.value.plan ?: return
+        viewModelScope.launch { repository.reportProgress(plan, positionMs, paused) }
+    }
+
+    fun onStop(positionMs: Long) {
+        val plan = _state.value.plan ?: return
+        viewModelScope.launch { repository.reportStop(plan, positionMs) }
+    }
+
+    fun retry() {
+        val force = _state.value.plan?.transcode ?: repository.autoTranscode.value
+        reload(forceTranscode = force)
+    }
+}
+
+@Composable
+fun PlayerScreen(
+    repository: EmbyRepository,
+    itemId: String,
+    title: String,
+    onBack: () -> Unit,
+) {
+    val vm: PlayerViewModel = viewModel(
+        key = "player-$itemId",
+        factory = viewModelFactory { initializer { PlayerViewModel(repository, itemId) } },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    BackHandler { onBack() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        when {
+            state.error != null -> {
+                ErrorState(message = state.error!!, onRetry = { vm.retry() })
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .padding(start = 8.dp, top = 10.dp)
+                        .align(Alignment.TopStart)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                ) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                }
+            }
+
+            state.loading && state.plan == null -> LoadingState(label = "正在准备播放…")
+            else -> {
+                val plan = state.plan ?: return@Box
+                PlayerStage(
+                    plan = plan,
+                    itemTitle = title.ifBlank { plan.title },
+                    notice = state.notice,
+                    onBack = onBack,
+                    vm = vm,
+                )
+            }
+        }
+    }
+}
+
+private enum class DragMode { SEEK, VOLUME, BRIGHTNESS }
+
+@Composable
+private fun PlayerStage(
+    plan: PlaybackPlan,
+    itemTitle: String,
+    notice: String?,
+    onBack: () -> Unit,
+    vm: PlayerViewModel,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+
+    val player = remember(plan.url) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(buildMediaItem(plan, subtitleIndex = null))
+            if (plan.startPositionMs > 0) seekTo(plan.startPositionMs)
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
+    var selectedAudio by remember(plan.url) {
+        mutableStateOf(
+            plan.audioTracks.firstOrNull { it.index == vm.state.value.selectedAudioIndex }?.index
+                ?: plan.audioTracks.firstOrNull { it.isDefault }?.index
+                ?: plan.audioTracks.firstOrNull()?.index,
+        )
+    }
+    var selectedSubtitle by remember(plan.url) { mutableStateOf<Int?>(plan.defaultSubtitleIndex) }
+    var speed by remember { mutableFloatStateOf(1f) }
+
+    // Apply the subtitle selection by swapping the media item (side-loaded text track).
+    LaunchedEffect(selectedSubtitle) {
+        val current = selectedSubtitle ?: return@LaunchedEffect
+        if (plan.subtitleUrls[current] == null) return@LaunchedEffect
+        val position = player.currentPosition
+        val wasPlaying = player.playWhenReady
+        player.setMediaItem(buildMediaItem(plan, current), position)
+        player.prepare()
+        player.playWhenReady = wasPlaying
+    }
+
+    // Apply the audio selection on ExoPlayer's audio track group.
+    LaunchedEffect(selectedAudio, player) {
+        val audioGroup = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+            ?: return@LaunchedEffect
+        val position = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
+        if (position < 0) return@LaunchedEffect
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(audioGroup.mediaTrackGroup, position))
+            .build()
+    }
+
+    LaunchedEffect(speed) {
+        player.setPlaybackSpeed(speed)
+    }
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf(plan.startPositionMs) }
+    var durationMs by remember { mutableLongStateOf(plan.durationMs) }
+    var playing by remember { mutableStateOf(true) }
+    var buffering by remember { mutableStateOf(true) }
+    var seekPreview by remember { mutableStateOf<Long?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    var inPip by remember { mutableStateOf(false) }
+    var volume by remember { mutableFloatStateOf(0f) }
+    var brightness by remember { mutableFloatStateOf(0.5f) }
+
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+
+    val setVolumeFraction: (Float) -> Unit = { value ->
+        volume = value.coerceIn(0f, 1f)
+        audioManager.setStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            (volume * maxVolume).roundToInt(),
+            0,
+        )
+    }
+
+    val setBrightnessFraction: (Float) -> Unit = { value ->
+        brightness = value.coerceIn(0.01f, 1f)
+        val window = activity?.window
+        if (window != null) {
+            val attrs = window.attributes
+            attrs.screenBrightness = brightness
+            window.attributes = attrs
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        volume = current.toFloat() / maxVolume
+        val attrs = activity?.window?.attributes
+        brightness = attrs?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+    }
+
+    DisposableEffect(Unit) {
+        val window = activity?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, window.decorView) }
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player.pause()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) vm.onReady(player.currentPosition)
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                vm.onPlayerError()
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            vm.onStop(player.currentPosition)
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    // Position / state polling loop, also tracks PiP mode.
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition
+            val duration = player.duration
+            if (duration > 0) durationMs = duration
+            playing = player.isPlaying
+            buffering = player.playbackState == Player.STATE_BUFFERING
+            inPip = activity?.isInPictureInPictureMode == true
+            delay(400)
+        }
+    }
+
+    // Report progress in regular intervals.
+    LaunchedEffect(plan.url) {
+        while (true) {
+            delay(15_000)
+            vm.onProgress(player.currentPosition, !player.isPlaying)
+        }
+    }
+
+    // Auto-hide controls while playing.
+    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel) {
+        if (controlsVisible && playing && seekPreview == null && trackPanel == TrackPanel.NONE) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+
+    // Clear transient gesture hints.
+    LaunchedEffect(hint) {
+        if (hint != null) {
+            delay(900)
+            hint = null
+        }
+    }
+
+    // Auto-enter PiP when the user leaves the app (Android 12+).
+    DisposableEffect(activity, playing, inPip) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && activity != null) {
+            runCatching {
+                activity.setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .setAutoEnterEnabled(playing && !inPip)
+                        .build(),
+                )
+            }
+        }
+        onDispose { }
+    }
+
+    val enterPip: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null && !inPip) {
+            runCatching {
+                activity.enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build(),
+                )
+            }
+        }
+    }
+
+    var seekAccumulator by remember { mutableLongStateOf(0L) }
+
+    val togglePlay: () -> Unit = {
+        if (player.isPlaying) player.pause() else player.play()
+        controlsVisible = true
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    keepScreenOn = true
+                    this.player = player
+                }
+            },
+            update = { view -> view.player = player },
+        )
+
+        // Gesture surface.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .playerGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onDoubleTap = { ratio ->
+                        when {
+                            ratio < 0.33f -> {
+                                player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
+                                hint = "« 10 秒"
+                            }
+                            ratio > 0.67f -> {
+                                player.seekTo(player.currentPosition + 10_000)
+                                hint = "10 秒 »"
+                            }
+                            else -> togglePlay()
+                        }
+                        controlsVisible = true
+                    },
+                    onDragStart = { mode ->
+                        controlsVisible = true
+                        if (mode == DragMode.SEEK) seekAccumulator = player.currentPosition
+                    },
+                    onDragSeek = { fraction ->
+                        seekAccumulator = (seekAccumulator + fraction * durationMs * 0.5f)
+                            .coerceIn(0f, durationMs.toFloat())
+                            .toLong()
+                        seekPreview = seekAccumulator
+                        player.seekTo(seekAccumulator)
+                    },
+                    onDragVertical = { mode, fraction ->
+                        when (mode) {
+                            DragMode.VOLUME -> {
+                                setVolumeFraction(volume - fraction * 1.2f)
+                                hint = "音量 ${(volume * 100).roundToInt()}%"
+                            }
+                            DragMode.BRIGHTNESS -> {
+                                setBrightnessFraction(brightness - fraction * 1.2f)
+                                hint = "亮度 ${(brightness * 100).roundToInt()}%"
+                            }
+                            else -> Unit
+                        }
+                    },
+                    onDragEnd = { seekPreview = null },
+                ),
+        )
+
+        if (buffering && !inPip) {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp),
+            )
+        }
+
+        if (notice != null && controlsVisible && !inPip) {
+            Text(
+                text = notice,
+                color = MaterialTheme.colorScheme.secondary,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 76.dp),
+            )
+        }
+
+        if (hint != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(hint!!, color = Color.White, fontSize = 16.sp)
+                Spacer(Modifier.height(6.dp))
+                val fraction = when {
+                    hint!!.startsWith("音量") -> volume
+                    hint!!.startsWith("亮度") -> brightness
+                    else -> null
+                }
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .width(140.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                    )
+                }
+            }
+        }
+
+        if (seekPreview != null) {
+            Text(
+                text = "${formatClock(seekPreview!!)} / ${formatClock(durationMs)}",
+                color = Color.White,
+                fontSize = 18.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+        }
+
+        if (controlsVisible && !inPip) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent),
+                        ),
+                    )
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                }
+                Text(
+                    text = itemTitle,
+                    color = Color.White.copy(alpha = 0.92f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable(onClick = enterPip)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("画中画", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+
+            // Center play/pause
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .clickable(onClick = togglePlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayPauseGlyph(playing = playing, modifier = Modifier.size(26.dp))
+            }
+
+            // Bottom controls
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                        ),
+                    )
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(horizontal = 18.dp)
+                    .padding(top = 24.dp, bottom = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatClock(seekPreview ?: positionMs),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(
+                        text = formatClock(durationMs),
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Slider(
+                    value = (seekPreview ?: positionMs).toFloat(),
+                    onValueChange = {
+                        seekPreview = it.toLong()
+                        player.seekTo(it.toLong())
+                    },
+                    onValueChangeFinished = {
+                        seekPreview = null
+                        controlsVisible = true
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                    ),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ControlChip(
+                        label = "音轨",
+                        value = plan.audioTracks.firstOrNull { it.index == selectedAudio }?.label?.substringAfter("· ")?.trim()
+                            ?: "默认",
+                        enabled = true,
+                        onClick = {
+                            trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
+                        },
+                    )
+                    ControlChip(
+                        label = "字幕",
+                        value = plan.subtitleTracks.firstOrNull { it.index == selectedSubtitle }?.label
+                            ?: if (plan.subtitleTracks.isEmpty()) "无" else "关",
+                        enabled = true,
+                        onClick = {
+                            trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
+                        },
+                    )
+                    ControlChip(
+                        label = "倍速",
+                        value = formatSpeed(speed),
+                        enabled = true,
+                        onClick = {
+                            trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (plan.transcode) {
+                        Text(
+                            text = "转码 · ${plan.videoLabel ?: "HLS"}",
+                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+
+            if (trackPanel != TrackPanel.NONE) {
+                TrackPanelContent(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.systemGestures)
+                        .padding(bottom = 116.dp),
+                    panel = trackPanel,
+                    plan = plan,
+                    selectedAudio = selectedAudio,
+                    selectedSubtitle = selectedSubtitle,
+                    speed = speed,
+                    onAudio = { idx ->
+                        selectedAudio = idx
+                        trackPanel = TrackPanel.NONE
+                        vm.selectTrack(idx, selectedSubtitle, player.currentPosition)
+                    },
+                    onSubtitle = { idx ->
+                        selectedSubtitle = idx
+                        trackPanel = TrackPanel.NONE
+                        if (idx != null && plan.subtitleUrls.containsKey(idx)) {
+                            // Side-loaded subtitle applied locally by buildMediaItem effect.
+                        }
+                    },
+                    onSpeed = { value ->
+                        speed = value
+                        vm.setSpeed(value)
+                        trackPanel = TrackPanel.NONE
+                    },
+                    onClose = { trackPanel = TrackPanel.NONE },
+                )
+            }
+        }
+
+    }
+}
+
+@Composable
+private fun TrackPanelContent(
+    modifier: Modifier = Modifier,
+    panel: TrackPanel,
+    plan: PlaybackPlan,
+    selectedAudio: Int?,
+    selectedSubtitle: Int?,
+    speed: Float,
+    onAudio: (Int) -> Unit,
+    onSubtitle: (Int?) -> Unit,
+    onSpeed: (Float) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF15171F).copy(alpha = 0.96f))
+            .padding(vertical = 10.dp),
+    ) {
+        when (panel) {
+            TrackPanel.AUDIO -> {
+                PanelTitle("音轨")
+                if (plan.audioTracks.size <= 1) {
+                    PanelEmpty("当前媒体只有一条音轨")
+                    plan.audioTracks.firstOrNull()?.let { OptionRow(it.label, selected = true, onClick = { onClose() }) }
+                } else {
+                    plan.audioTracks.forEach { track ->
+                        OptionRow(
+                            label = track.label,
+                            selected = track.index == selectedAudio,
+                            onClick = { onAudio(track.index) },
+                        )
+                    }
+                }
+            }
+            TrackPanel.SUBTITLE -> {
+                PanelTitle("字幕")
+                OptionRow(
+                    label = "关闭字幕",
+                    selected = selectedSubtitle == null,
+                    onClick = { onSubtitle(null) },
+                )
+                if (plan.subtitleTracks.isEmpty()) {
+                    PanelEmpty("这个媒体没有内嵌或外挂字幕")
+                } else {
+                    plan.subtitleTracks.forEach { track ->
+                        val supported = plan.subtitleUrls.containsKey(track.index)
+                        OptionRow(
+                            label = if (supported) track.label else "${track.label}（图形字幕，暂不支持）",
+                            selected = track.index == selectedSubtitle,
+                            enabled = supported,
+                            onClick = { if (supported) onSubtitle(track.index) },
+                        )
+                    }
+                }
+            }
+            TrackPanel.SPEED -> {
+                PanelTitle("播放速度")
+                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                    OptionRow(
+                        label = formatSpeed(value),
+                        selected = speed == value,
+                        onClick = { onSpeed(value) },
+                    )
+                }
+            }
+            TrackPanel.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun PanelTitle(text: String) {
+    Text(
+        text = text,
+        color = Color.White.copy(alpha = 0.6f),
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun PanelEmpty(text: String) {
+    Text(
+        text = text,
+        color = Color.White.copy(alpha = 0.45f),
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun OptionRow(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (!enabled) {
+                Color.White.copy(alpha = 0.35f)
+            } else if (selected) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                Color.White
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        if (selected) {
+            Text("✓", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun ControlChip(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = if (enabled) 0.14f else 0.06f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = if (enabled) 0.85f else 0.35f),
+            style = MaterialTheme.typography.labelSmall,
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = value,
+            color = if (enabled) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.35f),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun formatSpeed(speed: Float): String {
+    val text = if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString()
+    return "${text}x"
+}
+
+private fun buildMediaItem(plan: PlaybackPlan, subtitleIndex: Int?): MediaItem {
+    val builder = MediaItem.Builder().setUri(plan.url)
+    val url = subtitleIndex?.let { plan.subtitleUrls[it] }
+    if (url != null) {
+        val track = plan.subtitleTracks.firstOrNull { it.index == subtitleIndex }
+        builder.setSubtitleConfigurations(
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+                    .setMimeType(subtitleMime(track?.codec))
+                    .setLanguage(track?.language ?: "und")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build(),
+            ),
+        )
+    }
+    return builder.build()
+}
+
+private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
+    "webvtt", "vtt" -> MimeTypes.TEXT_VTT
+    "ass", "ssa" -> MimeTypes.TEXT_SSA
+    "ttml" -> MimeTypes.APPLICATION_TTML
+    else -> MimeTypes.APPLICATION_SUBRIP
+}
+
+private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SPEED }
+
+@Composable
+private fun PlayPauseGlyph(playing: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        if (playing) {
+            val barWidth = size.width * 0.3f
+            val radius = CornerRadius(2f, 2f)
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(size.width * 0.06f, 0f),
+                size = Size(barWidth, size.height),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(size.width * 0.64f, 0f),
+                size = Size(barWidth, size.height),
+                cornerRadius = radius,
+            )
+        } else {
+            val path = Path().apply {
+                moveTo(size.width * 0.12f, 0f)
+                lineTo(size.width * 0.95f, size.height * 0.5f)
+                lineTo(size.width * 0.12f, size.height)
+                close()
+            }
+            drawPath(path, Color.White)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.playerGestures(
+    onTap: () -> Unit,
+    onDoubleTap: (Float) -> Unit,
+    onDragStart: (DragMode) -> Unit,
+    onDragSeek: (Float) -> Unit,
+    onDragVertical: (DragMode, Float) -> Unit,
+    onDragEnd: () -> Unit,
+): Modifier = this.pointerInput(Unit) {
+    var lastTapTime = 0L
+    var lastTapPos = Offset.Zero
+    var lastTapRatio = 0f
+    while (true) {
+        var activeMode: DragMode = DragMode.SEEK
+        var accumulated = Offset.Zero
+        var last = Offset.Zero
+        var dragging = false
+        var downPos = Offset.Zero
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            downPos = down.position
+            last = down.position
+            accumulated = Offset.Zero
+            dragging = false
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                if (!change.pressed) {
+                    if (dragging) {
+                        onDragEnd()
+                    } else {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastTapTime < 300 &&
+                            (downPos - lastTapPos).getDistance() < 120f
+                        ) {
+                            lastTapTime = 0
+                            onDoubleTap(lastTapRatio)
+                        } else {
+                            lastTapTime = now
+                            lastTapPos = downPos
+                            lastTapRatio = downPos.x / size.width.toFloat()
+                            onTap()
+                        }
+                    }
+                    break
+                }
+
+                val delta = change.position - last
+                last = change.position
+                accumulated += delta
+
+                if (!dragging && accumulated.getDistance() > viewConfiguration.touchSlop) {
+                    dragging = true
+                    activeMode = when {
+                        abs(accumulated.x) > abs(accumulated.y) -> DragMode.SEEK
+                        down.position.x > size.width / 2f -> DragMode.VOLUME
+                        else -> DragMode.BRIGHTNESS
+                    }
+                    onDragStart(activeMode)
+                }
+
+                if (dragging) {
+                    when (activeMode) {
+                        DragMode.SEEK -> onDragSeek(delta.x / size.width.toFloat())
+                        DragMode.VOLUME, DragMode.BRIGHTNESS ->
+                            onDragVertical(activeMode, delta.y / size.height.toFloat())
+                    }
+                    change.consume()
+                }
+            }
+        }
+    }
+}

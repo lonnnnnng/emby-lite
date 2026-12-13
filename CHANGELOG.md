@@ -1,0 +1,43 @@
+# 更新日志
+
+## v1.1.0 — 2026-12-14
+
+首个正式发布版（signed release，R8 混淆 + 资源压缩，2.7 MB）。
+
+### 功能
+- **登录**：Emby 服务器地址 + 账号密码，Token 本地持久化
+- **媒体库**：首页「继续观看 / 我的媒体库」，库内网格浏览、逐级钻取
+- **详情**：海报、年份、时长、简介、剧集列表、继续播放
+- **播放**：直连原片（DirectPlay，可拖动）；不兼容时自动回退服务器 HLS 转码
+- **搜索**：名称模糊匹配电影/剧集/单集/音乐，300ms 防抖
+- **收藏**：详情页收藏/取消，首页进入「我的收藏」，服务端 `FavoriteItems` 同步
+- **播放器手势**：单击显隐控制层、双击左右 ±10s、左半屏上下滑亮度、右半屏上下滑音量、横向滑拖动进度
+- **画中画**：控制层按钮手动进入；Android 12+ 按 Home 自动缩窗
+- **音轨切换**：面板列出服务器真实音轨，按 `AudioStreamIndex` 重新协商
+- **字幕切换**：文本字幕外挂加载（Emby `Subtitles/Stream.{srt,vtt}`），图形字幕标注不支持
+- **倍速播放**：0.5x / 0.75x / 1x / 1.25x / 1.5x / 2x
+- **设置**：服务器信息、始终转码开关、退出登录
+
+### 技术
+- Kotlin 2.3.20 · Compose (BOM 2024.10.01) · Media3 1.4.1 · OkHttp 4.12 · kotlinx.serialization
+- AGP 8.13.2 / Gradle 8.14.3 / JDK 17 / compileSdk 36 / minSdk 26 / targetSdk 36
+- 手写 Emby REST 客户端（登录、Views、Items、PlaybackInfo、Shows/Episodes、Sessions 上报）
+- 播放策略：PlaybackInfo 判定 DirectPlay，失败自动降级 HLS 转码
+
+### 验证
+真机 POCO F2 Pro（Android 16）对接 Emby 4.10.3.0：
+登录 / 10 个媒体库 / 库→剧集→详情 / DirectPlay / Transcode(HLS) / 进度上报 /
+搜索 / 收藏 / 手势（seek、音量、亮度）/ 画中画（手动 + 自动）/ 音轨面板 / 字幕面板 / 倍速 2x 全部通过，零崩溃。
+字幕渲染管线另用本地 HTTP SRT/VTT 侧载验证（`onCues` 收到 cue 文本）。
+
+### 安装
+```bash
+adb install releases/emby-lite-v1.1.0.apk
+```
+> 签名与早期 debug 包不同：若已装 `com.yellowgm.emby` 的 debug 版，需先 `adb uninstall com.yellowgm.emby`。
+> debug 构建自本版起包名为 `com.yellowgm.emby.debug`，可与正式版共存。
+
+### 签名
+- Keystore：`~/.android/emby-lite-release.jks`（alias `emby-lite`）
+- 证书 SHA-256：`1672a65e0d536d138d174dbbe4bc374e4833bf3fefaa53fa32453aaa73aadef1`
+- SHA-256（APK）：`d541dcc640d249e06eae66567981beff6f0db3733e270c606c869c4716cffe0a`
