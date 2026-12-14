@@ -425,6 +425,8 @@ class EmbyRepository(
             subtitleUrls = subtitleUrls,
             chapters = chapters,
             container = source.container,
+            videoWidth = video?.width,
+            videoHeight = video?.height,
         )
     }
 

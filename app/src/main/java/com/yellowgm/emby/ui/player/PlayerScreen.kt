@@ -453,17 +453,21 @@ private fun PlayerStage(
         }
     }
 
-    // A landscape video belongs in a landscape window; restore the activity's original
-    // orientation (not the one we forced) when leaving or when the toggle is switched off.
+    // The window follows the video's own aspect ratio unless the user pinned an orientation.
+    val isPortraitVideo = (plan.videoHeight ?: 0) > (plan.videoWidth ?: 0)
     val originalOrientation = remember(activity) {
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    DisposableEffect(activity, prefs.autoLandscape, originalOrientation) {
+    DisposableEffect(activity, prefs.orientationMode, isPortraitVideo, originalOrientation) {
         if (activity != null) {
-            activity.requestedOrientation = if (prefs.autoLandscape) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-                originalOrientation
+            activity.requestedOrientation = when (prefs.orientationMode) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                else -> if (isPortraitVideo) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
             }
         }
         onDispose {
@@ -994,8 +998,8 @@ private fun PlayerStage(
                         chaptersVisible = true
                         morePanel = false
                     },
-                    onToggleLandscape = { enabled ->
-                        vm.updatePrefs { it.copy(autoLandscape = enabled) }
+                    onOrientationMode = { mode ->
+                        vm.updatePrefs { it.copy(orientationMode = mode) }
                     },
                     onToggleRememberSpeed = { enabled ->
                         vm.updatePrefs { it.copy(rememberSpeed = enabled) }

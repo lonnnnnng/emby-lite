@@ -34,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -144,10 +145,16 @@ fun BrowseScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            PullToRefreshBox(
+                isRefreshing = state.loading,
+                onRefresh = { reloadKey++ },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             when {
                 state.loading -> LoadingState(label = "正在读取媒体库…")
                 state.error != null -> ErrorState(state.error!!, onRetry = { reloadKey++ })
                 else -> BrowseContent(state, repository, onOpenLibrary, onPlay)
+            }
             }
         }
     }

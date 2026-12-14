@@ -56,11 +56,11 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`releases/emby-lite-v1.5.2.apk`（正式签名，2.8 MB）
+- 最新：`releases/emby-lite-v1.5.3.apk`（正式签名，2.8 MB）
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-adb install releases/emby-lite-v1.5.2.apk
+adb install releases/emby-lite-v1.5.3.apk
 ```
 
 
@@ -104,7 +104,7 @@ adb shell am start -n com.yellowgm.emby/.MainActivity
 - **音轨切换**：控制层「音轨」面板列出服务器返回的全部音轨（编码/声道/语言），点击后按 `AudioStreamIndex` 重新协商播放源
 - **字幕切换**：控制层「字幕」面板列出内嵌/外挂字幕；文本字幕走 ExoPlayer 外挂字幕轨（`SubtitleConfiguration` + Emby `Subtitles/Stream.{srt,vtt}`），图形字幕标注不支持
 - **倍速播放**：0.5x / 0.75x / 1x / 1.25x / 1.5x / 2x；长按画面临时倍速（1.5x/2x/3x）
-- **播放增强**：定时关闭、播放统计浮层、记忆亮度/缩放/倍速、章节列表、跳过片头片尾、屏幕锁定、应用内小窗、MediaSession 媒体键控制
+- **播放增强**：定时关闭、播放统计浮层、记忆亮度/缩放/倍速、章节列表、跳过片头片尾、屏幕锁定、应用内小窗、方向跟随视频、下拉刷新、MediaSession 媒体键控制
 
 ## 已实测
 

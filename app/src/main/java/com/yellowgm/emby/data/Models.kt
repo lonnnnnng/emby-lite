@@ -150,6 +150,8 @@ data class PlaybackPlan(
     val subtitleUrls: Map<Int, String> = emptyMap(),
     val chapters: List<ChapterMarker> = emptyList(),
     val container: String? = null,
+    val videoWidth: Int? = null,
+    val videoHeight: Int? = null,
 )
 
 /** A chapter marker in playback-friendly units. */

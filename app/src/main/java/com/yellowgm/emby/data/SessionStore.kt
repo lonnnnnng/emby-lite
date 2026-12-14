@@ -90,8 +90,8 @@ data class PlaybackPrefs(
     val maxBitrateMbps: Int = 120,
     /** 0 = source resolution, otherwise cap height (1080 / 720). */
     val preferredHeight: Int = 0,
-    /** Rotate the activity to landscape while a video is playing. */
-    val autoLandscape: Boolean = true,
+    /** 0 = follow the video's own aspect ratio, 1 = always landscape, 2 = always portrait. */
+    val orientationMode: Int = 0,
     /** Last chosen playback speed, restored on the next video. */
     val lastSpeed: Float = 1f,
     /** Reapply [lastSpeed] automatically instead of resetting to 1x. */
@@ -130,7 +130,7 @@ class SessionStore(private val context: Context) {
         val PREF_TRANSCODE_MODE = stringPreferencesKey("pref_transcode_mode")
         val PREF_MAX_BITRATE = stringPreferencesKey("pref_max_bitrate")
         val PREF_PREFERRED_HEIGHT = stringPreferencesKey("pref_preferred_height")
-        val PREF_AUTO_LANDSCAPE = booleanPreferencesKey("pref_auto_landscape")
+        val PREF_ORIENTATION_MODE = stringPreferencesKey("pref_orientation_mode")
         val PREF_LAST_SPEED = stringPreferencesKey("pref_last_speed")
         val PREF_REMEMBER_SPEED = booleanPreferencesKey("pref_remember_speed")
 
@@ -171,7 +171,7 @@ class SessionStore(private val context: Context) {
             transcodeMode = prefs[Keys.PREF_TRANSCODE_MODE]?.toIntOrNull() ?: 0,
             maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
             preferredHeight = prefs[Keys.PREF_PREFERRED_HEIGHT]?.toIntOrNull() ?: 0,
-            autoLandscape = prefs[Keys.PREF_AUTO_LANDSCAPE] ?: true,
+            orientationMode = prefs[Keys.PREF_ORIENTATION_MODE]?.toIntOrNull() ?: 0,
             lastSpeed = prefs[Keys.PREF_LAST_SPEED]?.toFloatOrNull() ?: 1f,
             rememberSpeed = prefs[Keys.PREF_REMEMBER_SPEED] ?: true,
         )
@@ -190,7 +190,7 @@ class SessionStore(private val context: Context) {
             p[Keys.PREF_TRANSCODE_MODE] = prefs.transcodeMode.toString()
             p[Keys.PREF_MAX_BITRATE] = prefs.maxBitrateMbps.toString()
             p[Keys.PREF_PREFERRED_HEIGHT] = prefs.preferredHeight.toString()
-            p[Keys.PREF_AUTO_LANDSCAPE] = prefs.autoLandscape
+            p[Keys.PREF_ORIENTATION_MODE] = prefs.orientationMode.toString()
             p[Keys.PREF_LAST_SPEED] = prefs.lastSpeed.toString()
             p[Keys.PREF_REMEMBER_SPEED] = prefs.rememberSpeed
         }

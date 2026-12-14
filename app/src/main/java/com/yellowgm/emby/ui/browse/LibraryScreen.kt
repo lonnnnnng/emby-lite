@@ -14,9 +14,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -222,10 +225,21 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            PullToRefreshBox(
+                isRefreshing = state.loading,
+                onRefresh = { vm.load(reset = true) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             when {
                 state.loading -> LoadingState(label = "正在加载内容…")
                 state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true) })
-                state.items.isEmpty() -> com.yellowgm.emby.ui.common.EmptyState("这里是空的")
+                state.items.isEmpty() -> Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                ) {
+                    com.yellowgm.emby.ui.common.EmptyState("这里是空的")
+                }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -255,6 +269,7 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
