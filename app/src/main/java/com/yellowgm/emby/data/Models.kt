@@ -98,6 +98,8 @@ data class MediaSource(
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
     @SerialName("ETag") val etag: String? = null,
+    @SerialName("Path") val path: String? = null,
+    @SerialName("Protocol") val protocol: String? = null,
 )
 
 @Serializable
@@ -153,6 +155,23 @@ data class PlaybackPlan(
     val container: String? = null,
     val videoWidth: Int? = null,
     val videoHeight: Int? = null,
+    /** Server-provided intro marker in ms, when the library has one. */
+    val introStartMs: Long? = null,
+    val introEndMs: Long? = null,
+    /** Server-provided credits marker in ms. */
+    val creditsStartMs: Long? = null,
+)
+
+@Serializable
+data class MediaSegment(
+    @SerialName("Type") val type: String? = null,
+    @SerialName("StartTicks") val startTicks: Long? = null,
+    @SerialName("EndTicks") val endTicks: Long? = null,
+)
+
+@Serializable
+data class SegmentList(
+    @SerialName("Items") val items: List<MediaSegment> = emptyList(),
 )
 
 /** A chapter marker in playback-friendly units. */

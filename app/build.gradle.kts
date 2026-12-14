@@ -27,8 +27,8 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.7.6"
+        versionCode = 21
+        versionName = "1.7.7"
     }
 
     buildTypes {

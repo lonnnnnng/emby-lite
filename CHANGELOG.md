@@ -1,5 +1,23 @@
 # 更新日志
 
+## v1.7.7 — 2026-12-14
+
+### 接口契约（第二批）
+- **`reqformat=json`**：所有同源请求显式要求 JSON 响应
+- **进度上报事件语义**：开始用 `/Sessions/Playing`、停止用 `/Sessions/Playing/Stopped`（两者 `EventName` 显式为 `null`），暂停 `Pause`、恢复 `Unpause`、周期 `TimeUpdate`，与官方客户端一致
+- **`/emby` 前缀探测**：`/System/Info/Public` 失败时自动改用 `/emby` 前缀重试，成功后记入服务器地址（老部署兼容）
+- **STRM 兜底**：直连与转码 URL 都为空且条目路径本身是 http(s) 链接时直接使用该链接
+- **媒体分段（Segments）**：读取 `GET /Items/{id}/Segments` 的 Intro/Outro 标记，跳过片头/片尾改用服务器真实时间点；无标记时回退到设置里的 90 秒
+
+### 浏览性能
+- **媒体库层级缓存**：列表结果在 Repository 层缓存 60 秒，前进/后退/重复进入不再重复请求
+- 下拉刷新与错误重试显式强制刷新，绕过缓存
+
+### 验证（真机 · Emby 4.10.3.0）
+- 首次进入库 1 次请求，**第二次/第三次进入 0 次请求**
+- 日志确认 `Segments`、`/Sessions/Playing`、`/Sessions/Playing/Progress` 均带 `reqformat=json` 与 7 个身份头
+- 播放解码 443 帧，零崩溃
+
 ## v1.7.6 — 2026-12-14
 
 参照 Emby 官方客户端的接口契约，对齐请求形状（对带网关/严格校验的服务器更兼容）：

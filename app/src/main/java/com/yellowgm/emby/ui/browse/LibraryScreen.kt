@@ -86,16 +86,53 @@ class LibraryViewModel(
     private var job: Job? = null
     private var requestId = 0L
 
+    /** Last successful payload per level id so going back does not re-hit the server. */
+    private class CachedLevel(
+        val items: List<EmbyItem>,
+        val total: Int,
+        val startIndex: Int,
+        val canLoadMore: Boolean,
+        val at: Long = System.currentTimeMillis(),
+    )
+
+    private val levelCache = mutableMapOf<String, CachedLevel>()
+
+    private companion object {
+        /** How long a level's payload is considered fresh. */
+        const val CACHE_TTL_MS = 60_000L
+    }
+
     init {
         load(reset = true)
     }
 
-    fun load(reset: Boolean) {
+    fun load(reset: Boolean, forceRefresh: Boolean = false) {
         val level = stack.last()
         if (!reset && (_state.value.loadingMore || !_state.value.canLoadMore)) return
         val currentRequestId = ++requestId
         job?.cancel()
         if (reset) {
+            val cached = levelCache[level.id]?.takeIf { !forceRefresh }
+            if (cached != null) {
+                startIndex = cached.startIndex
+                _state.value = _state.value.copy(
+                    loading = false,
+                    loadingMore = false,
+                    error = null,
+                    loadMoreError = null,
+                    level = level,
+                    canGoUp = stack.size > 1,
+                    items = cached.items,
+                    total = cached.total,
+                    canLoadMore = cached.canLoadMore,
+                )
+                // Navigating back and forth within this window uses the cache as-is, so
+                // browsing does not keep re-hitting the server.
+                if (System.currentTimeMillis() - cached.at > CACHE_TTL_MS) {
+                    refreshSilently(level)
+                }
+                return
+            }
             startIndex = 0
             _state.value = _state.value.copy(
                 loading = true,
@@ -117,6 +154,7 @@ class LibraryViewModel(
                     limit = EmbyRepository.PAGE_SIZE,
                     sortBy = level.sortBy,
                     recursive = false,
+                    forceRefresh = forceRefresh,
                 )
                 if (currentRequestId != requestId) return@launch
                 val merged = if (reset) result.items else _state.value.items + result.items
@@ -130,6 +168,12 @@ class LibraryViewModel(
                     total = result.totalRecordCount,
                     canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
                 )
+                levelCache[level.id] = CachedLevel(
+                    items = merged,
+                    total = result.totalRecordCount,
+                    startIndex = startIndex,
+                    canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -141,6 +185,37 @@ class LibraryViewModel(
                     loadMoreError = if (reset) null else error.userMessage(),
                 )
             }
+        }
+    }
+
+    /** Re-fetches the first page without showing a spinner; keeps already-loaded pages. */
+    private fun refreshSilently(level: LibraryLevel) {
+        val currentRequestId = ++requestId
+        job?.cancel()
+        job = viewModelScope.launch {
+            val result = runCatching {
+                repository.items(
+                    parentId = level.id,
+                    includeItemTypes = level.includeItemTypes,
+                    startIndex = 0,
+                    limit = EmbyRepository.PAGE_SIZE,
+                    sortBy = level.sortBy,
+                    recursive = false,
+                )
+            }.getOrNull() ?: return@launch
+            if (currentRequestId != requestId || stack.last().id != level.id) return@launch
+            val current = _state.value
+            val freshIds = result.items.map { it.id }.toSet()
+            val kept = current.items.filterNot { it.id in freshIds }
+            val merged = result.items + kept
+            startIndex = merged.size
+            _state.value = current.copy(
+                items = merged,
+                total = result.totalRecordCount,
+                canLoadMore = merged.size < result.totalRecordCount,
+                loading = false,
+            )
+            levelCache[level.id] = CachedLevel(merged, result.totalRecordCount, startIndex, merged.size < result.totalRecordCount)
         }
     }
 
@@ -245,12 +320,12 @@ fun LibraryScreen(
         ) {
             PullToRefreshBox(
                 isRefreshing = state.loading,
-                onRefresh = { vm.load(reset = true) },
+                onRefresh = { vm.load(reset = true, forceRefresh = true) },
                 modifier = Modifier.fillMaxSize(),
             ) {
             when {
                 state.loading -> LoadingState(label = "正在加载内容…")
-                state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true) })
+                state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true, forceRefresh = true) })
                 state.items.isEmpty() -> Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -139,7 +139,18 @@ class EmbyRepository(
             var base = EmbyApi.normalizeBase(serverInput)
             require(base.isNotBlank()) { "请填写服务器地址" }
             val info = run {
-                val first = runCatching { api.publicInfo(base) }
+                val first = runCatching { api.publicInfo(base) }.recoverCatching { error ->
+                    // Legacy deployments only expose the /emby prefix.
+                    if (schemeLooksWrong(error) || (error is EmbyException && error.code in listOf(404, 500))) {
+                        val prefixed = base.trimEnd('/') + "/emby"
+                        android.util.Log.w("EmbyDebug", "retrying /emby prefix: $prefixed")
+                        val second = api.publicInfo(prefixed)
+                        base = prefixed
+                        second
+                    } else {
+                        throw error
+                    }
+                }
                 val error = first.exceptionOrNull()
                 if (error != null && base.startsWith("https://", ignoreCase = true) && schemeLooksWrong(error)) {
                     // Reverse proxies often accept only one scheme; retry the other one once
@@ -388,6 +399,11 @@ class EmbyRepository(
             recursive = true,
         ).items
 
+    private class ItemsCacheEntry(val result: QueryResult, val at: Long = System.currentTimeMillis())
+
+    /** Short-lived list cache so browsing back and forth does not re-query the server. */
+    private val itemsCache = mutableMapOf<String, ItemsCacheEntry>()
+
     suspend fun items(
         parentId: String?,
         includeItemTypes: String? = null,
@@ -395,15 +411,29 @@ class EmbyRepository(
         limit: Int = PAGE_SIZE,
         sortBy: String? = "SortName",
         recursive: Boolean = false,
-    ): QueryResult = api.items(
-        session = requireSession(),
-        parentId = parentId,
-        includeItemTypes = includeItemTypes,
-        startIndex = startIndex,
-        limit = limit,
-        sortBy = sortBy,
-        recursive = recursive,
-    )
+        forceRefresh: Boolean = false,
+    ): QueryResult {
+        val key = "$parentId|$includeItemTypes|$startIndex|$limit|$sortBy|$recursive"
+        if (!forceRefresh) {
+            itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
+                return it.result
+            }
+        }
+        val result = api.items(
+            session = requireSession(),
+            parentId = parentId,
+            includeItemTypes = includeItemTypes,
+            startIndex = startIndex,
+            limit = limit,
+            sortBy = sortBy,
+            recursive = recursive,
+        )
+        itemsCache[key] = ItemsCacheEntry(result)
+        return result
+    }
+
+    /** Drops cached lists, e.g. after marking something played or favourited. */
+    fun invalidateItemsCache() = itemsCache.clear()
 
     suspend fun item(itemId: String): EmbyItem = api.item(requireSession(), itemId)
 
@@ -450,7 +480,17 @@ class EmbyRepository(
         val canDirectPlay = source.supportsDirectPlay && !forceTranscode
         val directUrl = api.directStreamUrl(session, item.id, source.id, response.playSessionId, source.etag)
         val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
-        val url = if (canDirectPlay || transcodeUrl == null) directUrl else transcodeUrl
+        // STRM files resolved by the server may expose no stream URL; fall back to the
+        // item's own path when it already points at an http(s) resource.
+        val strmFallback = source.path
+            ?.takeIf { it.endsWith(".strm", ignoreCase = true) || it.startsWith("http://") || it.startsWith("https://") }
+            ?.let { path ->
+                if (path.startsWith("http://") || path.startsWith("https://")) path else null
+            }
+        val url = when {
+            canDirectPlay || transcodeUrl == null -> directUrl
+            else -> transcodeUrl
+        }.ifBlank { strmFallback ?: "" }
         val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
         val videoLabel = video?.let { stream ->
             buildString {
@@ -483,6 +523,12 @@ class EmbyRepository(
             )
         }
 
+        // Emby's media-segment feature records where the intro and credits are.
+        val segments = runCatching { api.segments(session, item.id) }.getOrDefault(emptyList())
+        val introSegment = segments.firstOrNull { it.type.equals("Intro", true) }
+        val creditsSegment = segments.firstOrNull { it.type.equals("Outro", true) }
+            ?: segments.firstOrNull { it.type.equals("Credits", true) }
+
         return PlaybackPlan(
             itemId = item.id,
             title = item.name,
@@ -502,6 +548,9 @@ class EmbyRepository(
             container = source.container,
             videoWidth = video?.width,
             videoHeight = video?.height,
+            introStartMs = introSegment?.startTicks?.let { ticksToMs(it) },
+            introEndMs = introSegment?.endTicks?.let { ticksToMs(it) },
+            creditsStartMs = creditsSegment?.startTicks?.let { ticksToMs(it) },
         )
     }
 
@@ -536,6 +585,11 @@ class EmbyRepository(
     suspend fun reportProgress(plan: PlaybackPlan, positionMs: Long, paused: Boolean) {
         val session = _session.value ?: return
         runCatching { api.reportProgress(session, plan, msToTicks(positionMs).toLong(), paused) }
+    }
+
+    suspend fun reportUnpause(plan: PlaybackPlan, positionMs: Long) {
+        val session = _session.value ?: return
+        runCatching { api.reportUnpause(session, plan, msToTicks(positionMs).toLong()) }
     }
 
     suspend fun reportStop(plan: PlaybackPlan, positionMs: Long) {
@@ -676,6 +730,9 @@ class EmbyRepository(
 
     companion object {
         const val PAGE_SIZE = 100
+
+        /** How long a queried list stays fresh in memory. */
+        private const val ITEMS_CACHE_TTL_MS = 60_000L
 
         fun ticksToMs(ticks: Long): Long = ticks / 10_000
         fun msToTicks(ms: Long): Long = ms * 10_000

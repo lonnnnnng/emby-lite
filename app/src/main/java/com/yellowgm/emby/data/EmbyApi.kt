@@ -299,7 +299,18 @@ class EmbyApi(
     }
 
     suspend fun reportProgress(session: Session, plan: PlaybackPlan, positionTicks: Long, paused: Boolean) {
-        postReport(session, "/Sessions/Playing/Progress", plan, positionTicks, paused)
+        postReport(
+            session = session,
+            path = "/Sessions/Playing/Progress",
+            plan = plan,
+            positionTicks = positionTicks,
+            paused = paused,
+            eventName = if (paused) "Pause" else "TimeUpdate",
+        )
+    }
+
+    suspend fun reportUnpause(session: Session, plan: PlaybackPlan, positionTicks: Long) {
+        postReport(session, "/Sessions/Playing/Progress", plan, positionTicks, paused = false, eventName = "Unpause")
     }
 
     suspend fun reportStop(session: Session, plan: PlaybackPlan, positionTicks: Long) {
@@ -312,8 +323,19 @@ class EmbyApi(
         plan: PlaybackPlan,
         positionTicks: Long,
         paused: Boolean = false,
+        eventName: String? = null,
     ) {
         val body = buildJsonObject {
+            // Emby writes EventName unconditionally; start/stop reports carry an explicit null
+            // and servers distinguish them by path only.
+            if (eventName == null) {
+                put("EventName", kotlinx.serialization.json.JsonNull)
+            } else {
+                put("EventName", eventName)
+            }
+            put("VolumeLevel", 100)
+            put("IsMuted", false)
+            put("PlaybackRate", 1.0)
             put("ItemId", plan.itemId)
             put("MediaSourceId", plan.mediaSourceId)
             put("PlaySessionId", plan.playSessionId)
@@ -354,6 +376,23 @@ class EmbyApi(
         "Tag" to etag,
         "api_key" to session.token,
     ).toString()
+
+    /** Intro/credits markers created by Emby's media-segment feature. */
+    suspend fun segments(session: Session, itemId: String): List<MediaSegment> {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Items/$itemId/Segments",
+                    "UserId" to session.userId,
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return runCatching { decode(request, SegmentList.serializer()) }.getOrDefault(SegmentList())
+            .items
+    }
 
     fun subtitleUrl(session: Session, itemId: String, mediaSourceId: String?, streamIndex: Int, format: String = "vtt"): String =
         url(
@@ -522,6 +561,10 @@ class EmbyApi(
         if (url.queryParameter("UserId") == null) {
             queryBuilder.addQueryParameter("UserId", session.userId)
         }
+        // Emby clients always request JSON responses explicitly.
+        if (url.queryParameter("reqformat") == null) {
+            queryBuilder.addQueryParameter("reqformat", "json")
+        }
         identityHeaders(session).forEach { (name, value) ->
             if (url.queryParameter(name) == null) queryBuilder.addQueryParameter(name, value)
         }
@@ -575,7 +618,7 @@ class EmbyApi(
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         const val CLIENT_NAME = "Emby"
         const val DEVICE_NAME = "Android"
-        const val CLIENT_VERSION = "1.7.6"
+        const val CLIENT_VERSION = "1.7.7"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /**

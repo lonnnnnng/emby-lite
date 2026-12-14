@@ -561,6 +561,8 @@ private fun PlayerStage(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            private var lastPlaying: Boolean? = null
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 android.util.Log.d(
                     "EmbyDebug",
@@ -777,25 +779,28 @@ private fun PlayerStage(
             )
         }
 
-        // Only offer the skip chips when the clip is long enough that an intro/outro
-        // window makes sense; otherwise a 60s test clip would show "skip outro" forever.
-        val introUsable = durationMs > prefs.introSeconds * 2_000L
-        val outroUsable = durationMs > prefs.outroSeconds * 2_000L
+        // Prefer the server's media segments when the library has them; otherwise fall back to
+        // the user's configured number of seconds. Chips only show when the clip is long
+        // enough that the window makes sense (a 60s clip would otherwise always show "skip outro").
+        val introStart = plan.introStartMs ?: 0L
+        val introEnd = plan.introEndMs ?: (prefs.introSeconds * 1000L)
+        val outroStart = plan.creditsStartMs ?: (durationMs - prefs.outroSeconds * 1000L)
+        val introUsable = introEnd > introStart && durationMs > introEnd + 15_000L
+        val outroUsable = outroStart > 0L && durationMs > outroStart + 5_000L
         val introWindow = prefs.skipIntro && !introSkipped && introUsable &&
-            plan.startPositionMs < prefs.introSeconds * 1000L &&
-            positionMs in 1_000..(prefs.introSeconds * 1000L)
+            positionMs in introStart..introEnd
         val outroWindow = !outroDismissed && outroUsable &&
-            positionMs in (durationMs - prefs.outroSeconds * 1000L)..(durationMs - 1_000L)
+            positionMs in outroStart..(durationMs - 1_000L)
 
         if (introWindow) {
             SkipChip(
-                text = "跳过片头（${prefs.introSeconds}s）",
+                text = if (plan.introEndMs != null) "跳过片头" else "跳过片头（${prefs.introSeconds}s）",
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .windowInsetsPadding(WindowInsets.systemGestures)
                     .padding(start = 18.dp, bottom = 190.dp),
                 onClick = {
-                    player.seekTo(prefs.introSeconds * 1000L)
+                    player.seekTo(introEnd)
                     introSkipped = true
                 },
             )
