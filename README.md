@@ -56,11 +56,11 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`releases/emby-v1.7.0.apk`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
+- 最新：`releases/emby-v1.7.1.apk`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-adb install releases/emby-v1.7.0.apk
+adb install releases/emby-v1.7.1.apk
 ```
 
 

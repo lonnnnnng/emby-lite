@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +67,15 @@ fun SettingsScreen(
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val autoTranscode by repository.autoTranscode.collectAsStateWithLifecycle()
     val playbackPrefs by repository.playbackPrefs.collectAsStateWithLifecycle()
+    var serverStatus by remember { mutableStateOf<EmbyRepository.ServerStatus?>(null) }
+    var checking by remember { mutableStateOf(true) }
+
+    LaunchedEffect(session?.serverUrl) {
+        if (session == null) return@LaunchedEffect
+        checking = true
+        serverStatus = runCatching { repository.refreshServerInfo() }.getOrNull()
+        checking = false
+    }
     val busy by repository.busy.collectAsStateWithLifecycle()
     var removeTarget by remember { mutableStateOf<StoredAccount?>(null) }
     var renameTarget by remember { mutableStateOf<StoredAccount?>(null) }
@@ -101,8 +111,36 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             SettingsCard {
                 InfoRow("服务器", session?.serverName ?: "-")
+                InfoRow("Emby 版本", session?.serverVersion ?: "-")
+                InfoRow("服务器 ID", session?.serverId?.let { if (it.length > 16) it.take(16) + "…" else it } ?: "-")
                 InfoRow("地址", session?.serverUrl ?: "-")
                 InfoRow("账号", session?.userName ?: "-")
+                InfoRow(
+                    label = "连接状态",
+                    value = when {
+                        checking -> "检测中…"
+                        serverStatus?.reachable == true -> "已连接 · ${serverStatus!!.latencyMs} ms"
+                        serverStatus?.reachable == false -> "连接失败"
+                        else -> "-"
+                    },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        enabled = !checking,
+                        onClick = {
+                            scope.launch {
+                                checking = true
+                                serverStatus = runCatching { repository.refreshServerInfo() }.getOrNull()
+                                checking = false
+                            }
+                        },
+                    ) {
+                        Text("重新检测", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             Spacer(Modifier.height(18.dp))
@@ -257,7 +295,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby 1.7.0",
+                "Emby 1.7.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -72,6 +72,13 @@ class EmbyRepository(
         val session = account.toSession()
         runCatching { api.currentUser(session) }
             .onSuccess { user ->
+                runCatching { api.publicInfo(session.serverUrl) }.onSuccess { info ->
+                    _session.value = _session.value?.copy(
+                        serverName = info.serverName,
+                        serverVersion = info.version,
+                        serverId = info.id,
+                    )
+                }
                 val refreshed = account.copy(userName = user.name ?: account.userName, lastUsedAt = System.currentTimeMillis())
                 upsert(refreshed, active = true)
                 _session.value = refreshed.copy().toSession()
@@ -113,6 +120,8 @@ class EmbyRepository(
                 id = StoredAccount.idOf(base, user.id),
                 serverUrl = base,
                 serverName = info.serverName,
+                serverVersion = info.version,
+                serverId = info.id,
                 userId = user.id,
                 userName = user.name ?: username.trim(),
                 password = password,
@@ -159,6 +168,8 @@ class EmbyRepository(
                 token = auth.accessToken,
                 deviceId = deviceId,
                 serverName = info?.serverName ?: current.serverName,
+                serverVersion = info?.version ?: current.serverVersion,
+                serverId = info?.id ?: current.serverId,
                 userName = user.name ?: current.userName,
                 lastUsedAt = System.currentTimeMillis(),
             )
@@ -463,6 +474,39 @@ class EmbyRepository(
     suspend fun reportStop(plan: PlaybackPlan, positionMs: Long) {
         val session = _session.value ?: return
         runCatching { api.reportStop(session, plan, msToTicks(positionMs).toLong()) }
+    }
+
+    data class ServerStatus(
+        val reachable: Boolean,
+        val latencyMs: Long = -1,
+        val version: String? = null,
+        val serverName: String? = null,
+    )
+
+    /** Re-reads /System/Info/Public for the active server and refreshes cached metadata. */
+    suspend fun refreshServerInfo(): ServerStatus {
+        val session = _session.value ?: return ServerStatus(false)
+        val started = System.currentTimeMillis()
+        val info = runCatching { api.publicInfo(session.serverUrl) }.getOrNull()
+            ?: return ServerStatus(false)
+        val latency = System.currentTimeMillis() - started
+        _session.value = session.copy(
+            serverName = info.serverName,
+            serverVersion = info.version,
+            serverId = info.id,
+        )
+        val accountId = StoredAccount.idOf(session.serverUrl, session.userId)
+        _accounts.value.firstOrNull { it.id == accountId }?.let { account ->
+            upsert(
+                account.copy(
+                    serverName = info.serverName,
+                    serverVersion = info.version,
+                    serverId = info.id,
+                ),
+                active = true,
+            )
+        }
+        return ServerStatus(true, latency, info.version, info.serverName)
     }
 
     /** Whether this item should be forced through the server transcoder. */

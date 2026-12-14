@@ -40,6 +40,10 @@ data class StoredAccount(
     /** Extra routes for the same server; [serverUrl] stays the primary entry. */
     val routes: List<ServerRoute> = emptyList(),
     val activeRouteId: String? = null,
+    /** Emby server version reported by /System/Info/Public. */
+    val serverVersion: String? = null,
+    /** Emby server id reported by /System/Info/Public. */
+    val serverId: String? = null,
 ) {
     val displayName: String get() = alias.ifBlank { userName }
 
@@ -54,6 +58,8 @@ data class StoredAccount(
         token = token,
         deviceId = deviceId,
         serverName = serverName,
+        serverVersion = serverVersion,
+        serverId = serverId,
     )
 
     companion object {
@@ -69,6 +75,8 @@ data class Session(
     val token: String,
     val deviceId: String,
     val serverName: String? = null,
+    val serverVersion: String? = null,
+    val serverId: String? = null,
 )
 
 /** Player preferences shared by every account. */
