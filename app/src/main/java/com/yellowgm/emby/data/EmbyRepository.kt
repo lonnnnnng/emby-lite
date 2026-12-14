@@ -134,6 +134,13 @@ class EmbyRepository(
         if (message != null) _authError.value = message
     }
 
+    /** LAN discovery over Emby's UDP probe; empty list means nothing answered. */
+    suspend fun discoverServers(): List<ServerDiscovery.DiscoveredServer> =
+        ServerDiscovery.find()
+
+    /** Layered connection report used by the login screen when a server is unreachable. */
+    suspend fun diagnose(serverInput: String): String = api.diagnose(serverInput)
+
     /** Manual login: validates the server, authenticates and remembers the account. */
     suspend fun login(serverInput: String, username: String, password: String): Session {
         _busy.value = true
@@ -447,6 +454,13 @@ class EmbyRepository(
         if (resumeMs <= 0 || durationMs <= 0) return resumeMs.coerceAtLeast(0)
         return if (resumeMs > durationMs * 0.95) 0 else resumeMs
     }
+
+    suspend fun resume(limit: Int = 16): QueryResult = api.resume(requireSession(), limit)
+
+    suspend fun nextUp(limit: Int = 12): QueryResult = api.nextUp(requireSession(), limit)
+
+    suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
+        api.similar(requireSession(), itemId, limit)
 
     suspend fun item(itemId: String): EmbyItem = api.item(requireSession(), itemId)
 

@@ -70,6 +70,9 @@ fun LoginScreen(repository: EmbyRepository) {
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var diagnosis by remember { mutableStateOf<String?>(null) }
+    var discovered by remember { mutableStateOf<List<com.yellowgm.emby.data.ServerDiscovery.DiscoveredServer>>(emptyList()) }
+    var discovering by remember { mutableStateOf(false) }
 
     LaunchedEffect(accounts) {
         if (accounts.isEmpty()) showForm = true
@@ -153,7 +156,7 @@ fun LoginScreen(repository: EmbyRepository) {
             } else {
                 OutlinedTextField(
                     value = server,
-                    onValueChange = { server = it },
+                    onValueChange = { server = it; diagnosis = null },
                     label = { Text("服务器地址") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -162,6 +165,39 @@ fun LoginScreen(repository: EmbyRepository) {
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        enabled = !discovering,
+                        onClick = {
+                            scope.launch {
+                                discovering = true
+                                discovered = runCatching { repository.discoverServers() }.getOrDefault(emptyList())
+                                discovering = false
+                            }
+                        },
+                    ) {
+                        Text(if (discovering) "正在搜索…" else "搜索局域网服务器", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (discovered.isNotEmpty()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        discovered.forEach { entry ->
+                            TextButton(
+                                onClick = {
+                                    server = entry.address
+                                        .removePrefix("http://")
+                                        .removePrefix("https://")
+                                    diagnosis = null
+                                },
+                            ) {
+                                Text("${entry.name} · ${entry.address}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
                     value = username,
@@ -205,6 +241,23 @@ fun LoginScreen(repository: EmbyRepository) {
                         modifier = Modifier.padding(top = 12.dp),
                         textAlign = TextAlign.Center,
                     )
+                    if (diagnosis != null) {
+                        Text(
+                            text = diagnosis.orEmpty(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 6.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    } else {
+                        TextButton(
+                            onClick = {
+                                scope.launch { diagnosis = repository.diagnose(server) }
+                            },
+                        ) {
+                            Text("诊断连接", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(20.dp))

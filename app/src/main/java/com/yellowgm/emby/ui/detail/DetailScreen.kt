@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import com.yellowgm.emby.ui.common.PosterCard
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,7 +75,15 @@ class DetailViewModel(
         val error: String? = null,
         val item: EmbyItem? = null,
         val children: List<EmbyItem> = emptyList(),
+        val similar: List<EmbyItem> = emptyList(),
         val playTarget: EmbyItem? = null,
+    )
+
+    private data class Fourth(
+        val item: EmbyItem,
+        val children: List<EmbyItem>,
+        val similar: List<EmbyItem>,
+        val target: EmbyItem?,
     )
 
     private var state = mutableStateOf(UiState())
@@ -133,6 +144,7 @@ class DetailViewModel(
                     ).items
                     else -> emptyList()
                 }
+                val similar = runCatching { repository.similar(item.id, limit = 12) }.getOrNull()?.items.orEmpty()
                 val target = when {
                     item.isPlayable -> item
                     else -> {
@@ -140,13 +152,14 @@ class DetailViewModel(
                         resume ?: children.firstOrNull { it.isPlayable }
                     }
                 }
-                Triple(item, children, target)
-            }.onSuccess { (item, children, target) ->
+                Fourth(item, children, similar, target)
+            }.onSuccess { loaded ->
                 state.value = UiState(
                     loading = false,
-                    item = item,
-                    children = children,
-                    playTarget = target,
+                    item = loaded.item,
+                    children = loaded.children,
+                    similar = loaded.similar,
+                    playTarget = loaded.target,
                 )
             }.onFailure {
                 state.value = state.value.copy(loading = false, error = it.userMessage())
@@ -185,6 +198,7 @@ fun DetailScreen(
                 DetailContent(
                     item = item,
                     children = state.children,
+                    similar = state.similar,
                     playTarget = state.playTarget,
                     repository = repository,
                     onBack = onBack,
@@ -202,6 +216,7 @@ fun DetailScreen(
 private fun DetailContent(
     item: EmbyItem,
     children: List<EmbyItem>,
+    similar: List<EmbyItem>,
     playTarget: EmbyItem?,
     repository: EmbyRepository,
     onBack: () -> Unit,
@@ -352,6 +367,32 @@ private fun DetailContent(
                         }
                     },
                 )
+            }
+        }
+
+        if (similar.isNotEmpty()) {
+            item {
+                Text(
+                    text = "相似内容",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+            item {
+                androidx.compose.foundation.lazy.LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(similar, key = { it.id }) { entry ->
+                        PosterCard(
+                            item = entry,
+                            posterUrl = repository.posterUrl(entry, maxHeight = 360),
+                            onClick = { onOpenDetail(entry.id) },
+                            modifier = Modifier.width(120.dp),
+                        )
+                    }
+                }
             }
         }
 

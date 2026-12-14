@@ -56,14 +56,14 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`v1.7.9`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
+- 最新：`v1.8.0`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
 - 下载：<https://github.com/lonnnnnng/emby-lite/releases/latest>
 - 发行产物不入库：`releases/` 已在 `.gitignore` 中忽略，APK 仅发布到 GitHub Releases
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 竞品实现分析：[docs/emby-clients-analysis.md](docs/emby-clients-analysis.md)
 
 ```bash
-adb install emby-v1.7.9.apk   # 从 Releases 页面下载后执行
+adb install emby-v1.8.0.apk   # 从 Releases 页面下载后执行
 ```
 
 

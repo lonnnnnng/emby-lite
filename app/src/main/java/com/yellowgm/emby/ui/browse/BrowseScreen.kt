@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.yellowgm.emby.data.EmbyItem
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.ArtPlaceholder
 import com.yellowgm.emby.ui.common.EmptyState
@@ -66,6 +68,7 @@ private data class BrowseUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val resume: List<EmbyItem> = emptyList(),
+    val nextUp: List<EmbyItem> = emptyList(),
     val libraries: List<EmbyItem> = emptyList(),
 )
 
@@ -87,18 +90,33 @@ fun BrowseScreen(
     LaunchedEffect(reloadKey, session?.serverUrl, session?.userId) {
         if (session == null) return@LaunchedEffect
         state = state.copy(loading = true, error = null)
+        // Libraries, continue-watching and next-up load in parallel; a failing row only
+        // blanks that row instead of the whole screen.
         runCatching {
-            val views = repository.views()
-            val resume = repository.items(
-                parentId = null,
-                includeItemTypes = "Episode,Movie,Video",
-                limit = 16,
-                sortBy = "DatePlayed",
-                recursive = true,
-            ).items.filter { (it.userData?.playbackPositionTicks ?: 0) > 0 }
-            views to resume
-        }.onSuccess { (views, resume) ->
-            state = BrowseUiState(loading = false, resume = resume, libraries = views)
+            coroutineScope {
+                val viewsDeferred = async { repository.views() }
+                val resumeDeferred = async {
+                    runCatching { repository.resume(limit = 16) }.getOrNull()
+                }
+                val nextUpDeferred = async {
+                    runCatching { repository.nextUp(limit = 12) }.getOrNull()
+                }
+                Triple(
+                    viewsDeferred.await(),
+                    resumeDeferred.await()?.items.orEmpty(),
+                    nextUpDeferred.await()?.items.orEmpty(),
+                )
+            }
+        }.onSuccess { (views, resume, nextUp) ->
+            // Next-up duplicates the series already shown in continue watching.
+            val resumeSeries = resume.mapNotNull { it.seriesId }.toSet()
+            val filteredNextUp = nextUp.filter { it.seriesId !in resumeSeries || it.seriesId == null }
+            state = BrowseUiState(
+                loading = false,
+                resume = resume,
+                nextUp = filteredNextUp,
+                libraries = views,
+            )
         }.onFailure {
             state = state.copy(loading = false, error = it.userMessage())
         }
@@ -183,6 +201,23 @@ private fun BrowseContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(state.resume, key = { it.id }) { item ->
+                    WideCard(
+                        item = item,
+                        imageUrl = repository.posterUrl(item, maxHeight = 360),
+                        onClick = { onPlay(item.id, item.name) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+
+        if (state.nextUp.isNotEmpty()) {
+            SectionHeader(title = "接下来看")
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(state.nextUp, key = { it.id }) { item ->
                     WideCard(
                         item = item,
                         imageUrl = repository.posterUrl(item, maxHeight = 360),

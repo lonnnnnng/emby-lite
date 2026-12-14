@@ -39,6 +39,53 @@ class EmbyApi(
         return decode(request, PublicSystemInfo.serializer())
     }
 
+    /**
+     * Layered connectivity probe for the login screen: DNS, TCP, then an HTTP request,
+     * so a failure reads "DNS 失败" instead of a generic timeout message.
+     */
+    suspend fun diagnose(serverInput: String): String = withContext(Dispatchers.IO) {
+        val base = normalizeBase(serverInput)
+        val url = runCatching { base.toHttpUrl() }.getOrNull()
+            ?: return@withContext "地址格式不正确：$serverInput"
+        val host = url.host
+        val port = if (url.port > 0) url.port else if (url.isHttps) 443 else 8096
+
+        val report = StringBuilder()
+        val dnsStart = System.currentTimeMillis()
+        val addresses = runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull()
+        if (addresses.isNullOrEmpty()) {
+            report.append("DNS 解析失败（$host）")
+            return@withContext report.toString()
+        }
+        report.append("DNS ✓ ${addresses.size} 条记录（${System.currentTimeMillis() - dnsStart}ms）")
+
+        val tcpStart = System.currentTimeMillis()
+        val reachable = runCatching {
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(host, port), 4000)
+            }
+            true
+        }.getOrDefault(false)
+        report.append(if (reachable) {
+            "\nTCP ✓ $host:$port（${System.currentTimeMillis() - tcpStart}ms）"
+        } else {
+            "\nTCP ✗ 无法连接 $host:$port（端口不通或被防火墙拦截）"
+        })
+        if (!reachable) return@withContext report.toString()
+
+        val httpStart = System.currentTimeMillis()
+        val code = runCatching {
+            client.newCall(Request.Builder().url(base + "/System/Info/Public").get().build())
+                .execute().use { it.code }
+        }.getOrNull()
+        report.append(if (code == 200) {
+            "\nHTTP ✓ /System/Info/Public 200（${System.currentTimeMillis() - httpStart}ms）"
+        } else {
+            "\nHTTP ✗ /System/Info/Public 返回 $code（服务端异常或被网关拦截）"
+        })
+        report.toString()
+    }
+
     suspend fun authenticate(
         serverInput: String,
         username: String,
@@ -207,6 +254,63 @@ class EmbyApi(
             .post(EMPTY_BODY)
             .build()
         execute(request)
+    }
+
+    /** Server-side "continue watching": more accurate than filtering playback positions. */
+    suspend fun resume(session: Session, limit: Int = 16): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items/Resume",
+                    "MediaTypes" to "Video",
+                    "Limit" to limit.toString(),
+                    "Recursive" to "true",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
+                    "EnableImageTypes" to "Primary,Thumb",
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    /** Next episode to watch for every in-progress series. */
+    suspend fun nextUp(session: Session, limit: Int = 12): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Shows/NextUp",
+                    "UserId" to session.userId,
+                    "Limit" to limit.toString(),
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
+                    "EnableImageTypes" to "Primary,Thumb",
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    /** Items similar to the given one, used by the detail screen. */
+    suspend fun similar(session: Session, itemId: String, limit: Int = 12): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Items/$itemId/Similar",
+                    "UserId" to session.userId,
+                    "Limit" to limit.toString(),
+                    "Fields" to "Overview,RunTimeTicks",
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
     }
 
     suspend fun favorites(session: Session, limit: Int = 200): QueryResult {
@@ -711,7 +815,7 @@ class EmbyApi(
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         const val CLIENT_NAME = "Emby"
         const val DEVICE_NAME = "Android"
-        const val CLIENT_VERSION = "1.7.9"
+        const val CLIENT_VERSION = "1.8.0"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = "{}".toRequestBody(JSON_MEDIA)
 

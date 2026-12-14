@@ -2,6 +2,7 @@ package com.yellowgm.emby.di
 
 import android.content.Context
 import com.yellowgm.emby.data.EmbyApi
+import com.yellowgm.emby.data.RetryInterceptor
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.SessionStore
 import kotlinx.coroutines.CoroutineScope
@@ -20,9 +21,14 @@ class AppContainer(context: Context, scope: CoroutineScope) {
     }
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(com.yellowgm.emby.data.SmartDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        // Bound concurrency so a burst of thumbnail/list requests is not mistaken for
+        // a flood by reverse proxies.
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 6; maxRequestsPerHost = 4 })
+        .addInterceptor(RetryInterceptor())
         .build()
 
     /** Kept in sync with the repository so the API layer can mirror identity headers. */

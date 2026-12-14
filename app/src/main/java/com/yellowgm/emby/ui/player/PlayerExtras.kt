@@ -142,6 +142,8 @@ fun PlayerMorePanel(
     onToggleSkipIntro: (Boolean) -> Unit,
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
+    externalPlayers: List<String> = emptyList(),
+    onOpenExternalPlayer: (String?) -> Unit = {},
     onClose: () -> Unit,
 ) {
     Column(
@@ -161,6 +163,17 @@ fun PlayerMorePanel(
                 .clip(RoundedCornerShape(2.dp))
                 .background(Color.White.copy(alpha = 0.22f)),
         )
+
+        if (externalPlayers.isNotEmpty()) {
+            PanelSection(title = "播放方式") {
+                ListRow(
+                    title = "用外部播放器打开",
+                    subtitle = externalPlayers.joinToString(" / ").take(40),
+                    enabled = true,
+                    onClick = { onOpenExternalPlayer(externalPlayers.firstOrNull()) },
+                )
+            }
+        }
 
         PanelSection(
             title = "定时关闭" +

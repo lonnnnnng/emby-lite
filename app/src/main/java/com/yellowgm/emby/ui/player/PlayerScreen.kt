@@ -1132,6 +1132,25 @@ private fun PlayerStage(
                         statsVisible = !statsVisible
                         morePanel = false
                     },
+                    externalPlayers = remember { ExternalPlayer.candidates(context).map { it.label } },
+                    onOpenExternalPlayer = { label ->
+                        val current = player.currentPosition
+                        val candidates = ExternalPlayer.candidates(context)
+                        val target = candidates.firstOrNull { it.label == label } ?: candidates.firstOrNull()
+                        val launched = ExternalPlayer.launch(
+                            context = context,
+                            url = plan.url,
+                            title = plan.title,
+                            positionMs = current,
+                            packageName = target?.packageName,
+                        )
+                        if (launched) {
+                            vm.onStop(current)
+                            onBack()
+                        } else {
+                            hint = "没有可用的外部播放器"
+                        }
+                    },
                     onOpenChapters = {
                         chaptersVisible = true
                         morePanel = false
