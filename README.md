@@ -61,6 +61,7 @@ app/src/main/java/com/yellowgm/emby/
 - 发行产物不入库：`releases/` 已在 `.gitignore` 中忽略，APK 仅发布到 GitHub Releases
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 竞品实现分析：[docs/emby-clients-analysis.md](docs/emby-clients-analysis.md)
+- 播放内核选型：保留 Media3，暂不引入 mpv（决策与理由见分析文档第 7 节）
 
 ```bash
 adb install emby-v1.8.1.apk   # 从 Releases 页面下载后执行

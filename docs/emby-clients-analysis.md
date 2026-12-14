@@ -292,7 +292,8 @@
 14. **UDP/mDNS 服务器发现**（抄 EmbyEx/OpenEmby/Serenity）：省掉手输地址。
 15. **外部播放器**（抄 OpenEmby）：probe Intent 枚举 + 外链直链 + `position` extras。
 16. **多服务器聚合增强**（抄 LinPlayer）：按 TMDB id 跨服对齐，聚合结果带「哪台失败」。
-17. **mpv 引擎**（抄 JellyCine）：硬解/HDR/字幕配置一套，属于换内核级别的大改。
+17. ~~**mpv 引擎**（抄 JellyCine）：硬解/HDR/字幕配置一套，属于换内核级别的大改。~~
+    **2026-12-14 决定：暂不引入。** 评估结论见文末「7. 决策记录」。
 
 ### 不建议照搬
 
@@ -318,3 +319,46 @@ git clone --depth 1 https://github.com/shareven/openemby_tv openembytv
 ```
 
 许可提示：Moonfin/Ghosten/LinPlayer/SwiftPlayer/EmbyEx/JellyCine 为 GPL/AGPL，Serenity 为 MIT，Emby.Mobile 历史源码为 GPL-2.0，OpenEmby TV 为 **CC BY-NC 4.0（禁止商业用途）**。参考实现思路时注意各自许可约束；本项目是自用客户端，不涉及分发。
+
+---
+
+## 7. 决策记录：为什么暂不换 mpv 播放内核
+
+评估日期：2026-12-14。结论：**保留 Media3，不引入 libmpv。**
+
+### mpv 的实际收益（确实存在）
+
+| 场景 | Media3 现状 | mpv 能力 |
+|---|---|---|
+| 4K 原盘 DTS-HD MA / TrueHD 音轨 | 设备解不了 → 必须服务器转码，画质降级 | 本地完整解码，可直接播原盘 |
+| PGS / VobSub 图形字幕 | 完全不支持 | 支持 |
+| ASS 特效字幕 | 只能渲染成裸文本 | 完整还原样式与特效 |
+| 杜比视界片源 | 依赖设备，POCO F2 Pro 不支持 → 偏色或失败 | libplacebo 映射到 SDR |
+| 音频直通功放 | 有限 | 支持 passthrough |
+
+### 不换的四个理由
+
+1. **耦合太深**：播放器对 ExoPlayer 有 34 处直接 API 调用、19 处类型引用，覆盖 2450 行代码。换成 mpv 等价于把播放控制层重写一遍，现有全部能力（音轨/字幕切换、手势、PiP、小窗、锁定、倍速记忆、Trickplay、方向跟随）都要重新实现并回归测试。
+2. **没有触发案例**：目前遇到的黑屏是**服务端 `static` 流不支持 Range**（返回 200 而非 206），属于服务端问题，换内核解决不了。
+3. **体积代价**：APK 从 2.8 MB 涨到 30–45 MB（多 ABI 更多），且需要 NDK 构建链。
+4. **排障难度**：native 崩溃只能看 tombstone；surface 在横竖屏切换、小窗时重建，生命周期处理容易踩坑。
+
+### 如果将来要上，建议的方式
+
+不要全量替换，用**双引擎兜底**（JellyCine 的做法）：
+
+```
+默认 Media3（现有逻辑不动）
+  ↓ 解析到音频为 DTS/TrueHD、字幕为 PGS，或播放失败
+提示「此片源需要 mpv 引擎」→ 用户确认 → 切 mpv 分支
+```
+
+落地路径：抽 `PlaybackEngine` 接口 → Media3 实现迁移（行为不变先跑通）→ 引入 libmpv（arm64 优先）→ 在解析阶段给出切换提示 → 用 4K 原盘做对照测试。预估 2–3 天，风险中等（surface 生命周期与 track 映射）。
+
+### 触发条件
+
+出现以下任一情况时重新评估：
+
+- 片源中 4K 原盘（DTS/TrueHD/PGS）占比明显上升，转码成为常态
+- 有具体片源在 Media3 下确认无法播放，且服务器转码也不可用
+- 用户需要音频直通到功放
