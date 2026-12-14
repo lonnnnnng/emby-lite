@@ -63,6 +63,26 @@ app/src/main/java/com/yellowgm/emby/
 adb install releases/emby-lite-v1.3.1.apk
 ```
 
+
+## 测试素材（回归用）
+
+`tools/make-test-media.sh` 可一键生成四段覆盖播放路径的样本（需要 ffmpeg，含 libx264/libx265/dca）：
+
+```bash
+./tools/make-test-media.sh test-media
+# 然后把 test-media 放进某个媒体库目录，触发扫描：
+curl -X POST "http://SERVER:8096/Library/Refresh?api_key=TOKEN"
+```
+
+| 样本 | 格式 | 覆盖场景 | 期望行为 |
+|---|---|---|---|
+| 多音轨字幕测试 | H264 720p + 双 AAC + 内嵌 mov_text + 外挂 SRT | 音轨切换、内嵌字幕、外挂字幕 | 直连；音轨面板 2 条，字幕面板 2 条 |
+| 多音轨无字幕测试 | H264 720p + 双 AAC，无字幕 | 字幕空态提示 | 直连；字幕面板显示「没有内嵌或外挂字幕」 |
+| HDR测试片 | HEVC Main10 4K，BT.2020 / PQ (HDR10) | HDR 直连、硬件解码 | 直连；走硬件 HEVC 解码并保留 HDR 元数据 |
+| 需要转码测试 | HEVC Main10 1080p + DTS 5.1 MKV | 服务器转码兜底 | 服务端转码（`AudioCodecNotSupported`），播放器显示「转码」标识 |
+
+音轨用不同频率（440Hz / 880Hz），字幕用「内嵌…」「外挂…」前缀区分来源，肉眼即可判断走的是哪条路径。
+
 ## 构建 & 安装
 
 ```bash
