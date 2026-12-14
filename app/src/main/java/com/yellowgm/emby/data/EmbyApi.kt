@@ -219,8 +219,16 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         maxBitrate: Long = MAX_BITRATE,
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
+        maxHeight: Int? = null,
     ): PlaybackInfoResponse {
-        val body = playbackInfoBody(session, forceTranscode, maxBitrate, audioStreamIndex, subtitleStreamIndex)
+        val body = playbackInfoBody(
+            session = session,
+            forceTranscode = forceTranscode,
+            maxBitrate = maxBitrate,
+            audioStreamIndex = audioStreamIndex,
+            subtitleStreamIndex = subtitleStreamIndex,
+            maxHeight = maxHeight,
+        )
         val request = Request.Builder()
             .url(
                 url(
@@ -314,6 +322,7 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         maxBitrate: Long,
         audioStreamIndex: Int?,
         subtitleStreamIndex: Int?,
+        maxHeight: Int?,
     ): JsonObject = buildJsonObject {
         put("UserId", session.userId)
         put("MaxStreamingBitrate", maxBitrate)
@@ -322,10 +331,21 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         put("EnableTranscoding", true)
         audioStreamIndex?.let { put("AudioStreamIndex", it) }
         subtitleStreamIndex?.let { put("SubtitleStreamIndex", it) }
-        put("DeviceProfile", deviceProfile(allowDirectPlay = !forceTranscode, maxBitrate = maxBitrate))
+        put(
+            "DeviceProfile",
+            deviceProfile(
+                allowDirectPlay = !forceTranscode,
+                maxBitrate = maxBitrate,
+                maxHeight = maxHeight,
+            ),
+        )
     }
 
-    private fun deviceProfile(allowDirectPlay: Boolean, maxBitrate: Long): JsonObject =
+    private fun deviceProfile(
+        allowDirectPlay: Boolean,
+        maxBitrate: Long,
+        maxHeight: Int? = null,
+    ): JsonObject =
         buildJsonObject {
             put("Name", "EmbyLite Android")
             put("MaxStreamingBitrate", maxBitrate)
@@ -377,7 +397,22 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
                     put("Context", "Streaming")
                 }
             }
-            putJsonArray("CodecProfiles") {}
+            putJsonArray("CodecProfiles") {
+                if (maxHeight != null) {
+                    addJsonObject {
+                        put("Type", "Video")
+                        put("Codec", "h264,hevc")
+                        putJsonArray("Conditions") {
+                            addJsonObject {
+                                put("Condition", "LessThanEqual")
+                                put("Property", "Height")
+                                put("Value", maxHeight.toString())
+                                put("IsRequired", false)
+                            }
+                        }
+                    }
+                }
+            }
             putJsonArray("ContainerProfiles") {}
             putJsonArray("ResponseProfiles") {}
         }

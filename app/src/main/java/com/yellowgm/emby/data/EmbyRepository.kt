@@ -1,7 +1,9 @@
 package com.yellowgm.emby.data
 
 import com.yellowgm.emby.BuildConfig
+import com.yellowgm.emby.data.ServerRoute
 import kotlinx.coroutines.CoroutineScope
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -199,6 +201,77 @@ class EmbyRepository(
         store.saveAccounts(remaining, activeId)
     }
 
+    /**
+     * Switches to [accountId] (when it is not already active) and then runs [action].
+     * Used when opening an item coming from the aggregated feed.
+     */
+    fun scopeSwitchForOpen(accountId: String, action: () -> Unit) {
+        val current = _session.value
+        val currentId = current?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
+        if (currentId == accountId) {
+            action()
+            return
+        }
+        scope.launch {
+            switchTo(accountId)
+            if (session.value != null) action()
+        }
+    }
+
+    /** Adds an alternative route to an existing account and switches the session to it. */
+    suspend fun addRoute(accountId: String, name: String, url: String) {
+        val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
+        val normalized = EmbyApi.normalizeBase(url)
+        val route = ServerRoute(
+            id = UUID.randomUUID().toString(),
+            name = name.ifBlank { "线路 ${account.routes.size + 1}" },
+            url = normalized,
+        )
+        val updated = account.copy(routes = account.routes + route)
+        upsert(updated, active = true)
+        _session.value = updated.toSession()
+    }
+
+    suspend fun removeRoute(accountId: String, routeId: String) {
+        val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
+        val updated = account.copy(
+            routes = account.routes.filterNot { it.id == routeId },
+            activeRouteId = account.activeRouteId?.takeIf { it != routeId },
+        )
+        upsert(updated, active = _session.value?.let { it.serverUrl == account.serverUrl } ?: false)
+        if (_session.value?.serverUrl == account.effectiveUrl || _session.value != null) {
+            _session.value = updated.toSession()
+        }
+    }
+
+    /** Switches the active account between its configured routes and re-authenticates. */
+    suspend fun selectRoute(accountId: String, routeId: String?) {
+        val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
+        val updated = account.copy(activeRouteId = routeId)
+        val target = updated.toSession()
+        _busy.value = true
+        runCatching {
+            api.currentUser(target)
+        }.onSuccess {
+            upsert(updated, active = true)
+            _session.value = target
+        }.onFailure {
+            val pwd = updated.password
+            if (pwd.isNotBlank()) {
+                runCatching { api.authenticate(target.serverUrl, updated.userName, pwd, updated.deviceId) }
+                    .onSuccess { auth ->
+                        val refreshed = updated.copy(token = auth.accessToken)
+                        upsert(refreshed, active = true)
+                        _session.value = refreshed.toSession()
+                    }
+                    .onFailure { err -> _authError.value = err.message }
+            } else {
+                _authError.value = it.message
+            }
+        }
+        _busy.value = false
+    }
+
     /** Applies a preference change and persists every field. */
     suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
         val next = transform(_playbackPrefs.value)
@@ -269,6 +342,9 @@ class EmbyRepository(
 
     suspend fun favorites(): List<EmbyItem> = api.favorites(requireSession()).items
 
+    suspend fun favorites(session: Session, limit: Int = 200): List<EmbyItem> =
+        api.favorites(session, limit).items
+
     suspend fun setFavorite(itemId: String, favorite: Boolean) {
         api.setFavorite(requireSession(), itemId, favorite)
     }
@@ -281,14 +357,18 @@ class EmbyRepository(
         forceTranscode: Boolean,
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
+        prefs: PlaybackPrefs = _playbackPrefs.value,
     ): PlaybackPlan {
         val session = requireSession()
+        val bitrate = if (prefs.maxBitrateMbps in 1..120) prefs.maxBitrateMbps.toLong() * 1_000_000L else EmbyApi.MAX_BITRATE
         val response = api.playbackInfo(
             session = session,
             itemId = item.id,
             forceTranscode = forceTranscode,
+            maxBitrate = bitrate,
             audioStreamIndex = audioStreamIndex,
             subtitleStreamIndex = subtitleStreamIndex,
+            maxHeight = prefs.preferredHeight.takeIf { it > 0 },
         )
         val source = response.mediaSources.firstOrNull()
             ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
@@ -386,7 +466,73 @@ class EmbyRepository(
         runCatching { api.reportStop(session, plan, msToTicks(positionMs).toLong()) }
     }
 
+    /** Whether this item should be forced through the server transcoder. */
+    fun shouldForceTranscode(): Boolean = when (_playbackPrefs.value.transcodeMode) {
+        2 -> true
+        1 -> false
+        else -> _autoTranscode.value
+    }
+
     fun requireSession(): Session = _session.value ?: throw EmbyException(401, "尚未登录", "")
+
+    // ---------------------------------------------------------------- cross-server aggregation
+
+    data class AggregatedItem(
+        val accountId: String,
+        val serverName: String,
+        val item: EmbyItem,
+    )
+
+    /** Runs [block] for every saved account, skipping ones whose token is unusable. */
+    private suspend fun <T> forEachAccount(
+        block: suspend (StoredAccount, Session) -> T?,
+    ): List<T> {
+        val results = mutableListOf<T>()
+        for (account in _accounts.value) {
+            if (account.token.isBlank()) continue
+            val session = account.toSession()
+            val value = runCatching { block(account, session) }.getOrNull() ?: continue
+            results.add(value)
+        }
+        return results
+    }
+
+    suspend fun aggregateResume(limitPerServer: Int = 6): List<AggregatedItem> =
+        forEachAccount { account, session ->
+            val items = api.items(
+                session = session,
+                parentId = null,
+                includeItemTypes = "Episode,Movie,Video",
+                limit = limitPerServer,
+                sortBy = "DatePlayed",
+                sortOrder = "Descending",
+                recursive = true,
+            ).items.filter { (it.userData?.playbackPositionTicks ?: 0) > 0 }
+            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
+                .takeIf { it.isNotEmpty() }
+        }.flatten()
+
+    suspend fun aggregateRecent(limitPerServer: Int = 8): List<AggregatedItem> =
+        forEachAccount { account, session ->
+            val items = api.items(
+                session = session,
+                parentId = null,
+                includeItemTypes = "Movie,Episode,Series",
+                limit = limitPerServer,
+                sortBy = "DateCreated",
+                sortOrder = "Descending",
+                recursive = true,
+            ).items
+            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
+                .takeIf { it.isNotEmpty() }
+        }.flatten()
+
+    suspend fun aggregateFavorites(limitPerServer: Int = 8): List<AggregatedItem> =
+        forEachAccount { account, session ->
+            val items = api.favorites(session, limitPerServer).items
+            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
+                .takeIf { it.isNotEmpty() }
+        }.flatten()
 
     private fun MediaStream.toTrackOption(position: Int): TrackOption {
         val isSubtitle = type == "Subtitle"

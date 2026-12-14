@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -64,9 +65,13 @@ fun SettingsScreen(
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val autoTranscode by repository.autoTranscode.collectAsStateWithLifecycle()
+    val playbackPrefs by repository.playbackPrefs.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     var removeTarget by remember { mutableStateOf<StoredAccount?>(null) }
     var renameTarget by remember { mutableStateOf<StoredAccount?>(null) }
+    var routeTarget by remember { mutableStateOf<StoredAccount?>(null) }
+    var newRouteName by remember { mutableStateOf("") }
+    var newRouteUrl by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     BackHandler { onBack() }
@@ -128,7 +133,47 @@ fun SettingsScreen(
                         onSwitch = { scope.launch { repository.switchTo(account.id) } },
                         onRemove = { removeTarget = account },
                         onRename = { renameTarget = account },
+                        onRoutes = { routeTarget = account; newRouteName = ""; newRouteUrl = "" },
                     )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text("流媒体与画质", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            SettingsCard {
+                Text("播放策略", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                    listOf("自动", "优先直连", "始终转码").forEachIndexed { index, label ->
+                        Button(
+                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(transcodeMode = index) } } },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (playbackPrefs.transcodeMode == index) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+                Text("最大码率：${playbackPrefs.maxBitrateMbps} Mbps", style = MaterialTheme.typography.bodyMedium)
+                Slider(
+                    value = playbackPrefs.maxBitrateMbps.toFloat(),
+                    onValueChange = { scope.launch { repository.updatePlaybackPrefs { p -> p.copy(maxBitrateMbps = it.toInt().coerceIn(2, 120)) } } },
+                    valueRange = 2f..120f,
+                    steps = 8,
+                )
+                Text("画质上限", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                    listOf(0, 1080, 720).forEach { height ->
+                        Button(
+                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(preferredHeight = height) } } },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (playbackPrefs.preferredHeight == height) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text(if (height == 0) "原画" else "${height}p", style = MaterialTheme.typography.labelSmall) }
+                    }
                 }
             }
 
@@ -160,7 +205,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby Lite 1.4.0",
+                "Emby Lite 1.5.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -201,6 +246,73 @@ fun SettingsScreen(
         )
     }
 
+    routeTarget?.let { account ->
+        AlertDialog(
+            onDismissRequest = { routeTarget = null },
+            title = { Text("线路管理 · ${account.displayName}") },
+            text = {
+                Column {
+                    Text("主线路", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(account.serverUrl, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        if (account.activeRouteId == null) {
+                            Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
+                        } else {
+                            TextButton(onClick = { scope.launch { repository.selectRoute(account.id, null) } }) {
+                                Text("切换", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    account.routes.forEach { route ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(route.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(route.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (account.activeRouteId == route.id) {
+                                Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
+                            } else {
+                                TextButton(onClick = { scope.launch { repository.selectRoute(account.id, route.id) } }) {
+                                    Text("切换", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            TextButton(onClick = { scope.launch { repository.removeRoute(account.id, route.id) } }) {
+                                Text("删", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newRouteName,
+                        onValueChange = { newRouteName = it },
+                        label = { Text("线路名称（可选）") },
+                        singleLine = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = newRouteUrl,
+                        onValueChange = { newRouteUrl = it },
+                        label = { Text("备用地址") },
+                        placeholder = { Text("192.168.1.2:8096") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newRouteUrl.isNotBlank()) {
+                        scope.launch { repository.addRoute(account.id, newRouteName, newRouteUrl) }
+                    }
+                    routeTarget = null
+                }) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { routeTarget = null }) { Text("关闭") }
+            },
+        )
+    }
+
     removeTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
@@ -229,6 +341,7 @@ private fun AccountRow(
     onSwitch: () -> Unit,
     onRemove: () -> Unit,
     onRename: () -> Unit,
+    onRoutes: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -293,6 +406,9 @@ private fun AccountRow(
                 }
                 TextButton(onClick = onRename) {
                     Text("备注", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = onRoutes) {
+                    Text("线路", style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(onClick = onRemove) {
                     Text("移除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)

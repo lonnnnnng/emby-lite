@@ -131,7 +131,7 @@ class PlayerViewModel(
     private var forceTranscodeNext = repository.autoTranscode.value
 
     init {
-        reload(forceTranscode = repository.autoTranscode.value)
+        reload(forceTranscode = repository.shouldForceTranscode())
     }
 
     fun reload(forceTranscode: Boolean) {
@@ -232,7 +232,7 @@ class PlayerViewModel(
     }
 
     fun retry() {
-        val force = _state.value.plan?.transcode ?: repository.autoTranscode.value
+        val force = _state.value.plan?.transcode ?: repository.shouldForceTranscode()
         reload(forceTranscode = force)
     }
 }
@@ -781,6 +781,17 @@ private fun PlayerStage(
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
+                if (plan.transcode) {
+                    Text(
+                        text = "转码 · ${plan.videoLabel ?: "HLS"}",
+                        color = MaterialTheme.colorScheme.secondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .background(Color.Black.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -892,13 +903,6 @@ private fun PlayerStage(
                         },
                     )
                     Spacer(Modifier.weight(1f))
-                    if (plan.transcode) {
-                        Text(
-                            text = "转码 · ${plan.videoLabel ?: "HLS"}",
-                            color = MaterialTheme.colorScheme.secondary,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
                 }
             }
 

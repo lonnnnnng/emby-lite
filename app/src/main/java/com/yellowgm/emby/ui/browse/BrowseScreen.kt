@@ -77,6 +77,7 @@ fun BrowseScreen(
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenFavorites: () -> Unit,
+    onOpenAggregate: () -> Unit,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
     var state by remember { mutableStateOf(BrowseUiState()) }
@@ -123,6 +124,9 @@ fun BrowseScreen(
                 actions = {
                     IconButton(onClick = onOpenSearch) {
                         Icon(Icons.Filled.Search, contentDescription = "搜索", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    IconButton(onClick = onOpenAggregate) {
+                        Text("⧉", color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.titleMedium)
                     }
                     IconButton(onClick = onOpenFavorites) {
                         Icon(Icons.Filled.FavoriteBorder, contentDescription = "收藏", tint = MaterialTheme.colorScheme.onBackground)

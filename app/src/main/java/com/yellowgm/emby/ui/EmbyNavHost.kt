@@ -11,6 +11,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.accounts.AddAccountScreen
+import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
 import com.yellowgm.emby.ui.browse.LibraryScreen
 import com.yellowgm.emby.ui.detail.DetailScreen
@@ -30,6 +31,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val SEARCH = "search"
     const val ADD_ACCOUNT = "add-account"
+    const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
 
     fun library(libraryId: String, title: String, type: String): String {
@@ -82,6 +84,7 @@ fun EmbyNavHost(repository: EmbyRepository) {
                 onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                onOpenAggregate = { navController.navigate(Routes.AGGREGATE) },
                 onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
             )
         }
@@ -147,6 +150,17 @@ fun EmbyNavHost(repository: EmbyRepository) {
                 repository = repository,
                 onBack = { navController.popBackStack() },
                 onAdded = { navController.popBackStack() },
+            )
+        }
+        composable(Routes.AGGREGATE) {
+            AggregateScreen(
+                repository = repository,
+                onBack = { navController.popBackStack() },
+                onOpenItem = { accountId, itemId ->
+                    repository.scopeSwitchForOpen(accountId) {
+                        navController.navigate(Routes.detail(itemId))
+                    }
+                },
             )
         }
         composable(Routes.SEARCH) {

@@ -15,6 +15,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
+/** An alternative reachable URL for the same server (LAN, WAN, reverse proxy, ...). */
+@Serializable
+data class ServerRoute(
+    val id: String,
+    val name: String,
+    val url: String,
+)
+
 /** A persisted server + account pair, so several Emby servers/users can be kept around. */
 @Serializable
 data class StoredAccount(
@@ -29,11 +37,18 @@ data class StoredAccount(
     val lastUsedAt: Long = 0,
     /** Optional user-defined label shown instead of the account name. */
     val alias: String = "",
+    /** Extra routes for the same server; [serverUrl] stays the primary entry. */
+    val routes: List<ServerRoute> = emptyList(),
+    val activeRouteId: String? = null,
 ) {
     val displayName: String get() = alias.ifBlank { userName }
 
+    /** Base URL currently in use: the selected route, else the primary address. */
+    val effectiveUrl: String
+        get() = routes.firstOrNull { it.id == activeRouteId }?.url ?: serverUrl
+
     fun toSession(): Session = Session(
-        serverUrl = serverUrl,
+        serverUrl = effectiveUrl,
         userId = userId,
         userName = userName,
         token = token,
@@ -69,6 +84,12 @@ data class PlaybackPrefs(
     val skipIntro: Boolean = false,
     val introSeconds: Int = 90,
     val outroSeconds: Int = 90,
+    /** 0 = auto (direct when possible), 1 = prefer direct play, 2 = always transcode. */
+    val transcodeMode: Int = 0,
+    /** Cap for streaming bitrate in Mbps; 0 = server default ceiling. */
+    val maxBitrateMbps: Int = 120,
+    /** 0 = source resolution, otherwise cap height (1080 / 720). */
+    val preferredHeight: Int = 0,
 )
 
 data class StoredState(
@@ -100,6 +121,9 @@ class SessionStore(private val context: Context) {
         val PREF_SKIP_INTRO = booleanPreferencesKey("pref_skip_intro")
         val PREF_INTRO_SECONDS = stringPreferencesKey("pref_intro_seconds")
         val PREF_OUTRO_SECONDS = stringPreferencesKey("pref_outro_seconds")
+        val PREF_TRANSCODE_MODE = stringPreferencesKey("pref_transcode_mode")
+        val PREF_MAX_BITRATE = stringPreferencesKey("pref_max_bitrate")
+        val PREF_PREFERRED_HEIGHT = stringPreferencesKey("pref_preferred_height")
 
         // legacy single-account keys (pre 1.2)
         val LEGACY_SERVER = stringPreferencesKey("server_input")
@@ -135,6 +159,9 @@ class SessionStore(private val context: Context) {
             skipIntro = prefs[Keys.PREF_SKIP_INTRO] ?: false,
             introSeconds = prefs[Keys.PREF_INTRO_SECONDS]?.toIntOrNull() ?: 90,
             outroSeconds = prefs[Keys.PREF_OUTRO_SECONDS]?.toIntOrNull() ?: 90,
+            transcodeMode = prefs[Keys.PREF_TRANSCODE_MODE]?.toIntOrNull() ?: 0,
+            maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
+            preferredHeight = prefs[Keys.PREF_PREFERRED_HEIGHT]?.toIntOrNull() ?: 0,
         )
     }
 
@@ -148,6 +175,9 @@ class SessionStore(private val context: Context) {
             p[Keys.PREF_SKIP_INTRO] = prefs.skipIntro
             p[Keys.PREF_INTRO_SECONDS] = prefs.introSeconds.toString()
             p[Keys.PREF_OUTRO_SECONDS] = prefs.outroSeconds.toString()
+            p[Keys.PREF_TRANSCODE_MODE] = prefs.transcodeMode.toString()
+            p[Keys.PREF_MAX_BITRATE] = prefs.maxBitrateMbps.toString()
+            p[Keys.PREF_PREFERRED_HEIGHT] = prefs.preferredHeight.toString()
         }
     }
 
