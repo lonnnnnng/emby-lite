@@ -40,10 +40,14 @@ class EmbyRepository(
     private val _prefill = MutableStateFlow(Prefill())
     val prefill: StateFlow<Prefill> = _prefill.asStateFlow()
 
+    private val _playbackPrefs = MutableStateFlow(PlaybackPrefs())
+    val playbackPrefs: StateFlow<PlaybackPrefs> = _playbackPrefs.asStateFlow()
+
     init {
         scope.launch {
             val stored = runCatching { store.read() }.getOrDefault(StoredState())
             _autoTranscode.value = stored.autoTranscode
+            _playbackPrefs.value = runCatching { store.playbackPrefs() }.getOrDefault(PlaybackPrefs())
             _prefill.value = Prefill(
                 serverInput = BuildConfig.DEFAULT_SERVER,
                 username = BuildConfig.DEFAULT_USER,
@@ -195,6 +199,13 @@ class EmbyRepository(
         store.saveAccounts(remaining, activeId)
     }
 
+    /** Applies a preference change and persists every field. */
+    suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+        val next = transform(_playbackPrefs.value)
+        _playbackPrefs.value = next
+        store.savePlaybackPrefs(next)
+    }
+
     suspend fun setAutoTranscode(enabled: Boolean) {
         _autoTranscode.value = enabled
         store.setAutoTranscode(enabled)
@@ -310,6 +321,13 @@ class EmbyRepository(
                 stream.index to api.subtitleUrl(session, item.id, source.id, stream.index, format)
             }
 
+        val chapters = source.chapters.map { chapter ->
+            ChapterMarker(
+                startMs = ticksToMs(chapter.startPositionTicks),
+                name = chapter.name?.takeIf { it.isNotBlank() } ?: "",
+            )
+        }
+
         return PlaybackPlan(
             itemId = item.id,
             title = item.name,
@@ -325,6 +343,8 @@ class EmbyRepository(
             subtitleTracks = subtitleTracks,
             defaultSubtitleIndex = source.defaultSubtitleStreamIndex,
             subtitleUrls = subtitleUrls,
+            chapters = chapters,
+            container = source.container,
         )
     }
 

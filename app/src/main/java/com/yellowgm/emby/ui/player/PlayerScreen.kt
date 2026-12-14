@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +92,13 @@ import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.formatClock
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.player.ChapterList
+import com.yellowgm.emby.ui.player.PlayerMorePanel
+import com.yellowgm.emby.ui.player.SkipChip
+import com.yellowgm.emby.ui.player.StatsOverlay
+import com.yellowgm.emby.ui.player.buildStats
+import com.yellowgm.emby.data.PlaybackPrefs
+import com.yellowgm.emby.data.ChapterMarker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -189,6 +197,10 @@ class PlayerViewModel(
         _state.value = _state.value.copy(speed = speed)
     }
 
+    fun updatePrefs(transform: (com.yellowgm.emby.data.PlaybackPrefs) -> com.yellowgm.emby.data.PlaybackPrefs) {
+        viewModelScope.launch { repository.updatePlaybackPrefs(transform) }
+    }
+
     fun onPlayerError() {
         val plan = _state.value.plan ?: return
         if (plan.transcode) {
@@ -237,6 +249,7 @@ fun PlayerScreen(
         factory = viewModelFactory { initializer { PlayerViewModel(repository, itemId) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
+    val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
     BackHandler { onBack() }
 
     Box(
@@ -266,6 +279,7 @@ fun PlayerScreen(
                     plan = plan,
                     itemTitle = title.ifBlank { plan.title },
                     notice = state.notice,
+                    prefs = prefs,
                     onBack = onBack,
                     vm = vm,
                 )
@@ -281,6 +295,7 @@ private fun PlayerStage(
     plan: PlaybackPlan,
     itemTitle: String,
     notice: String?,
+    prefs: PlaybackPrefs,
     onBack: () -> Unit,
     vm: PlayerViewModel,
 ) {
@@ -299,12 +314,21 @@ private fun PlayerStage(
     var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
     var selectedAudio by remember(plan.url) {
         mutableStateOf(
-            plan.audioTracks.firstOrNull { it.index == vm.state.value.selectedAudioIndex }?.index
+            plan.audioTracks.firstOrNull { track ->
+                prefs.audioLanguage.isNotBlank() && track.language?.startsWith(prefs.audioLanguage, true) == true
+            }?.index
                 ?: plan.audioTracks.firstOrNull { it.isDefault }?.index
                 ?: plan.audioTracks.firstOrNull()?.index,
         )
     }
-    var selectedSubtitle by remember(plan.url) { mutableStateOf<Int?>(plan.defaultSubtitleIndex) }
+    var selectedSubtitle by remember(plan.url) {
+        mutableStateOf<Int?>(
+            plan.subtitleTracks.firstOrNull { track ->
+                prefs.subtitleLanguage.isNotBlank() && track.language?.startsWith(prefs.subtitleLanguage, true) == true
+            }?.index
+                ?: plan.defaultSubtitleIndex,
+        )
+    }
     var speed by remember { mutableFloatStateOf(1f) }
 
     // Applies the current audio/subtitle choices to ExoPlayer's track groups.
@@ -353,8 +377,36 @@ private fun PlayerStage(
     var inPip by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(0f) }
     var brightness by remember { mutableFloatStateOf(0.5f) }
+    var scaling by remember { mutableIntStateOf(prefs.scaling) }
+    var longPressSpeedOn by remember { mutableStateOf(false) }
+
+    // Long-press speed: restore the user's chosen speed when the press ends.
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying && longPressSpeedOn) {
+                    longPressSpeedOn = false
+                    player.setPlaybackSpeed(speed)
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    var morePanel by remember { mutableStateOf(false) }
+    var statsVisible by remember { mutableStateOf(false) }
+    var chaptersVisible by remember { mutableStateOf(false) }
+    var timerMinutes by remember { mutableIntStateOf(0) }
+    var timerRemainingMs by remember { mutableLongStateOf(0L) }
+    var introSkipped by remember { mutableStateOf(false) }
+    var outroDismissed by remember { mutableStateOf(false) }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val resizeMode = when (scaling) {
+        1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
     val setVolumeFraction: (Float) -> Unit = { value ->
@@ -380,7 +432,13 @@ private fun PlayerStage(
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         volume = current.toFloat() / maxVolume
         val attrs = activity?.window?.attributes
-        brightness = attrs?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+        brightness = when {
+            prefs.brightness >= 0f -> {
+                applyWindowBrightness(prefs.brightness, activity)
+                prefs.brightness
+            }
+            else -> attrs?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+        }
     }
 
     DisposableEffect(Unit) {
@@ -448,6 +506,22 @@ private fun PlayerStage(
         }
     }
 
+    // Sleep timer countdown.
+    LaunchedEffect(timerMinutes) {
+        if (timerMinutes <= 0) {
+            timerRemainingMs = 0L
+            return@LaunchedEffect
+        }
+        timerRemainingMs = timerMinutes * 60_000L
+        while (timerRemainingMs > 0) {
+            delay(1_000)
+            timerRemainingMs -= 1_000
+        }
+        player.pause()
+        controlsVisible = true
+        hint = "定时关闭已执行"
+    }
+
     // Clear transient gesture hints.
     LaunchedEffect(hint) {
         if (hint != null) {
@@ -497,12 +571,15 @@ private fun PlayerStage(
                 PlayerView(ctx).apply {
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    this.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     keepScreenOn = true
                     this.player = player
                 }
             },
-            update = { view -> view.player = player },
+            update = { view ->
+                view.player = player
+                view.resizeMode = resizeMode
+            },
         )
 
         // Gesture surface.
@@ -549,9 +626,58 @@ private fun PlayerStage(
                             else -> Unit
                         }
                     },
-                    onDragEnd = { seekPreview = null },
+                    onDragEnd = {
+                        seekPreview = null
+                        vm.updatePrefs { it.copy(brightness = brightness) }
+                    },
+                    onLongPressStart = {
+                        if (!longPressSpeedOn) {
+                            longPressSpeedOn = true
+                            player.setPlaybackSpeed(prefs.longPressSpeed)
+                            hint = "长按倍速 ${prefs.longPressSpeed}x"
+                        }
+                    },
+                    onLongPressEnd = {
+                        if (longPressSpeedOn) {
+                            longPressSpeedOn = false
+                            player.setPlaybackSpeed(speed)
+                        }
+                    },
                 ),
         )
+
+        val introWindow = prefs.skipIntro && !introSkipped && plan.startPositionMs < prefs.introSeconds * 1000L &&
+            positionMs in 1_000..(prefs.introSeconds * 1000L)
+        val outroWindow = !outroDismissed && durationMs > 0 &&
+            positionMs in (durationMs - prefs.outroSeconds * 1000L)..(durationMs - 1_000L)
+
+        if (introWindow) {
+            SkipChip(
+                text = "跳过片头（${prefs.introSeconds}s）",
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(start = 18.dp, bottom = 190.dp),
+                onClick = {
+                    player.seekTo(prefs.introSeconds * 1000L)
+                    introSkipped = true
+                },
+            )
+        }
+
+        if (outroWindow) {
+            SkipChip(
+                text = "跳过片尾",
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(end = 18.dp, bottom = 190.dp),
+                onClick = {
+                    outroDismissed = true
+                    player.seekTo(durationMs)
+                },
+            )
+        }
 
         if (buffering && !inPip) {
             CircularProgressIndicator(
@@ -570,6 +696,21 @@ private fun PlayerStage(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 76.dp),
+            )
+        }
+
+        if (statsVisible && !inPip) {
+            val groups = player.currentTracks.groups
+            val videoFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
+            val audioFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+                ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
+            StatsOverlay(
+                stats = buildStats(plan.container, videoFormat, audioFormat),
+                decodeMode = if (plan.transcode) "服务器转码" else "本机直连",
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = 120.dp),
             )
         }
 
@@ -741,6 +882,15 @@ private fun PlayerStage(
                             trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
                         },
                     )
+                    ControlChip(
+                        label = "更多",
+                        value = if (timerMinutes > 0) "${timerMinutes}分" else "⋯",
+                        enabled = true,
+                        onClick = {
+                            morePanel = !morePanel
+                            chaptersVisible = false
+                        },
+                    )
                     Spacer(Modifier.weight(1f))
                     if (plan.transcode) {
                         Text(
@@ -750,6 +900,62 @@ private fun PlayerStage(
                         )
                     }
                 }
+            }
+
+            if (morePanel) {
+                PlayerMorePanel(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.systemGestures)
+                        .padding(bottom = 116.dp),
+                    prefs = prefs,
+                    timerMinutes = timerMinutes,
+                    timerRemainingMinutes = (timerRemainingMs / 60_000L).toInt(),
+                    statsVisible = statsVisible,
+                    chapterCount = plan.chapters.size,
+                    scaling = scaling,
+                    onTimerSelected = { minutes ->
+                        timerMinutes = minutes
+                        morePanel = false
+                        if (minutes > 0) hint = "已设置 ${minutes} 分钟后关闭"
+                    },
+                    onScalingSelected = { index ->
+                        scaling = index
+                        vm.updatePrefs { it.copy(scaling = index) }
+                        morePanel = false
+                    },
+                    onLongPressSpeedSelected = { factor ->
+                        vm.updatePrefs { it.copy(longPressSpeed = factor) }
+                        morePanel = false
+                    },
+                    onToggleSkipIntro = { enabled ->
+                        vm.updatePrefs { it.copy(skipIntro = enabled) }
+                    },
+                    onToggleStats = {
+                        statsVisible = !statsVisible
+                        morePanel = false
+                    },
+                    onOpenChapters = {
+                        chaptersVisible = true
+                        morePanel = false
+                    },
+                    onClose = { morePanel = false },
+                )
+            }
+
+            if (chaptersVisible) {
+                ChapterList(
+                    chapters = plan.chapters,
+                    positionMs = positionMs,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.systemGestures)
+                        .padding(bottom = 116.dp),
+                    onSeek = { target ->
+                        player.seekTo(target)
+                        chaptersVisible = false
+                    },
+                )
             }
 
             if (trackPanel != TrackPanel.NONE) {
@@ -988,6 +1194,13 @@ private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
 
 private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SPEED }
 
+private fun applyWindowBrightness(value: Float, activity: Activity?) {
+    val window = activity?.window ?: return
+    val attrs = window.attributes
+    attrs.screenBrightness = value.coerceIn(0.01f, 1f)
+    window.attributes = attrs
+}
+
 @Composable
 private fun PlayPauseGlyph(playing: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -1026,10 +1239,13 @@ private fun Modifier.playerGestures(
     onDragSeek: (Float) -> Unit,
     onDragVertical: (DragMode, Float) -> Unit,
     onDragEnd: () -> Unit,
+    onLongPressStart: () -> Unit,
+    onLongPressEnd: () -> Unit,
 ): Modifier = this.pointerInput(Unit) {
     var lastTapTime = 0L
     var lastTapPos = Offset.Zero
     var lastTapRatio = 0f
+
     while (true) {
         var activeMode: DragMode = DragMode.SEEK
         var accumulated = Offset.Zero
@@ -1043,12 +1259,18 @@ private fun Modifier.playerGestures(
             last = down.position
             accumulated = Offset.Zero
             dragging = false
+            var longFired = false
+            val downTime = SystemClock.uptimeMillis()
 
             while (true) {
                 val event = awaitPointerEvent()
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
                 if (!change.pressed) {
+                    if (longFired) {
+                        onLongPressEnd()
+                        break
+                    }
                     if (dragging) {
                         onDragEnd()
                     } else {
@@ -1066,6 +1288,14 @@ private fun Modifier.playerGestures(
                         }
                     }
                     break
+                }
+
+                if (!longFired && !dragging &&
+                    SystemClock.uptimeMillis() - downTime >= 500 &&
+                    accumulated.getDistance() < 12f
+                ) {
+                    longFired = true
+                    onLongPressStart()
                 }
 
                 val delta = change.position - last

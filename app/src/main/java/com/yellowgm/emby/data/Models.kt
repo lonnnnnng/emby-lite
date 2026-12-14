@@ -95,6 +95,7 @@ data class MediaSource(
     @SerialName("TranscodingUrl") val transcodingUrl: String? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("DefaultSubtitleStreamIndex") val defaultSubtitleStreamIndex: Int? = null,
+    @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
 )
 
@@ -112,6 +113,13 @@ data class MediaStream(
     @SerialName("Title") val title: String? = null,
     @SerialName("DisplayTitle") val displayTitle: String? = null,
     @SerialName("Index") val index: Int = 0,
+)
+
+/** A chapter marker returned by Emby for the media source. */
+@Serializable
+data class ChapterInfo(
+    @SerialName("StartPositionTicks") val startPositionTicks: Long = 0,
+    @SerialName("Name") val name: String? = null,
 )
 
 /** A selectable audio or subtitle track, mapped from an Emby media stream. */
@@ -140,7 +148,12 @@ data class PlaybackPlan(
     val subtitleTracks: List<TrackOption> = emptyList(),
     val defaultSubtitleIndex: Int? = null,
     val subtitleUrls: Map<Int, String> = emptyMap(),
+    val chapters: List<ChapterMarker> = emptyList(),
+    val container: String? = null,
 )
+
+/** A chapter marker in playback-friendly units. */
+data class ChapterMarker(val startMs: Long, val name: String)
 
 class EmbyException(
     val code: Int,

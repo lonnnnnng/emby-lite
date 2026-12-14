@@ -56,6 +56,21 @@ data class Session(
     val serverName: String? = null,
 )
 
+/** Player preferences shared by every account. */
+data class PlaybackPrefs(
+    /** -1 = follow system brightness, otherwise 0..1 applied to the player window. */
+    val brightness: Float = -1f,
+    /** 0 = fit, 1 = crop, 2 = stretch. */
+    val scaling: Int = 0,
+    val longPressSpeed: Float = 2f,
+    /** Empty = auto (container default). */
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = "",
+    val skipIntro: Boolean = false,
+    val introSeconds: Int = 90,
+    val outroSeconds: Int = 90,
+)
+
 data class StoredState(
     val accounts: List<StoredAccount> = emptyList(),
     val activeId: String? = null,
@@ -76,6 +91,15 @@ class SessionStore(private val context: Context) {
         val ACTIVE_ID = stringPreferencesKey("active_account_id")
         val AUTO_TRANSCODE = booleanPreferencesKey("auto_transcode")
         val DEVICE_ID = stringPreferencesKey("device_id")
+
+        val PREF_BRIGHTNESS = stringPreferencesKey("pref_brightness")
+        val PREF_SCALING = stringPreferencesKey("pref_scaling")
+        val PREF_LONG_PRESS_SPEED = stringPreferencesKey("pref_long_press_speed")
+        val PREF_AUDIO_LANG = stringPreferencesKey("pref_audio_lang")
+        val PREF_SUB_LANG = stringPreferencesKey("pref_sub_lang")
+        val PREF_SKIP_INTRO = booleanPreferencesKey("pref_skip_intro")
+        val PREF_INTRO_SECONDS = stringPreferencesKey("pref_intro_seconds")
+        val PREF_OUTRO_SECONDS = stringPreferencesKey("pref_outro_seconds")
 
         // legacy single-account keys (pre 1.2)
         val LEGACY_SERVER = stringPreferencesKey("server_input")
@@ -98,6 +122,33 @@ class SessionStore(private val context: Context) {
             activeId = prefs[Keys.ACTIVE_ID],
             autoTranscode = prefs[Keys.AUTO_TRANSCODE] ?: false,
         )
+    }
+
+    suspend fun playbackPrefs(): PlaybackPrefs {
+        val prefs = flow.first()
+        return PlaybackPrefs(
+            brightness = prefs[Keys.PREF_BRIGHTNESS]?.toFloatOrNull() ?: -1f,
+            scaling = prefs[Keys.PREF_SCALING]?.toIntOrNull() ?: 0,
+            longPressSpeed = prefs[Keys.PREF_LONG_PRESS_SPEED]?.toFloatOrNull() ?: 2f,
+            audioLanguage = prefs[Keys.PREF_AUDIO_LANG].orEmpty(),
+            subtitleLanguage = prefs[Keys.PREF_SUB_LANG].orEmpty(),
+            skipIntro = prefs[Keys.PREF_SKIP_INTRO] ?: false,
+            introSeconds = prefs[Keys.PREF_INTRO_SECONDS]?.toIntOrNull() ?: 90,
+            outroSeconds = prefs[Keys.PREF_OUTRO_SECONDS]?.toIntOrNull() ?: 90,
+        )
+    }
+
+    suspend fun savePlaybackPrefs(prefs: PlaybackPrefs) {
+        context.dataStore.edit { p ->
+            p[Keys.PREF_BRIGHTNESS] = prefs.brightness.toString()
+            p[Keys.PREF_SCALING] = prefs.scaling.toString()
+            p[Keys.PREF_LONG_PRESS_SPEED] = prefs.longPressSpeed.toString()
+            p[Keys.PREF_AUDIO_LANG] = prefs.audioLanguage
+            p[Keys.PREF_SUB_LANG] = prefs.subtitleLanguage
+            p[Keys.PREF_SKIP_INTRO] = prefs.skipIntro
+            p[Keys.PREF_INTRO_SECONDS] = prefs.introSeconds.toString()
+            p[Keys.PREF_OUTRO_SECONDS] = prefs.outroSeconds.toString()
+        }
     }
 
     suspend fun saveAccounts(accounts: List<StoredAccount>, activeId: String?) {
