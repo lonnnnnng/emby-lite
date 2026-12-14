@@ -98,6 +98,9 @@ class EmbyRepository(
                 ensureCapabilities(refreshed.toSession())
             }
             .onFailure { error ->
+                // A slow request from an older session must not tear down a newer one that
+                // the user just established (e.g. after re-login or switching accounts).
+                if (_session.value?.token != session.token) return@onFailure
                 if (error is EmbyException && (error.code == 401 || error.code == 403)) {
                     if (account.password.isNotBlank()) {
                         runCatching { api.authenticate(account.serverUrl, account.userName, account.password, account.deviceId) }
@@ -435,6 +438,16 @@ class EmbyRepository(
     /** Drops cached lists, e.g. after marking something played or favourited. */
     fun invalidateItemsCache() = itemsCache.clear()
 
+    /**
+     * Resume points left in the credits make the player start on a black screen; treat
+     * anything past 95% as "start over" unless a skip-intro position is known.
+     */
+    private fun resumeStartMs(resumeTicks: Long, durationMs: Long): Long {
+        val resumeMs = ticksToMs(resumeTicks)
+        if (resumeMs <= 0 || durationMs <= 0) return resumeMs.coerceAtLeast(0)
+        return if (resumeMs > durationMs * 0.95) 0 else resumeMs
+    }
+
     suspend fun item(itemId: String): EmbyItem = api.item(requireSession(), itemId)
 
     suspend fun search(query: String): List<EmbyItem> =
@@ -445,8 +458,19 @@ class EmbyRepository(
     suspend fun favorites(session: Session, limit: Int = 200): List<EmbyItem> =
         api.favorites(session, limit).items
 
+    suspend fun setPlayed(itemId: String, played: Boolean) {
+        api.setPlayed(requireSession(), itemId, played)
+        invalidateItemsCache()
+    }
+
+    suspend fun hideFromResume(itemId: String) {
+        api.hideFromResume(requireSession(), itemId)
+        invalidateItemsCache()
+    }
+
     suspend fun setFavorite(itemId: String, favorite: Boolean) {
         api.setFavorite(requireSession(), itemId, favorite)
+        invalidateItemsCache()
     }
 
     suspend fun episodes(seriesId: String): List<EmbyItem> =
@@ -537,7 +561,10 @@ class EmbyRepository(
             transcode = !canDirectPlay,
             mediaSourceId = source.id,
             playSessionId = response.playSessionId,
-            startPositionMs = ticksToMs(item.userData?.playbackPositionTicks ?: 0),
+            startPositionMs = resumeStartMs(
+                resumeTicks = item.userData?.playbackPositionTicks ?: 0,
+                durationMs = ticksToMs(item.runTimeTicks ?: source.runTimeTicks ?: 0),
+            ),
             durationMs = ticksToMs(item.runTimeTicks ?: source.runTimeTicks ?: 0),
             videoLabel = videoLabel,
             audioTracks = audioTracks,
@@ -590,6 +617,13 @@ class EmbyRepository(
     suspend fun reportUnpause(plan: PlaybackPlan, positionMs: Long) {
         val session = _session.value ?: return
         runCatching { api.reportUnpause(session, plan, msToTicks(positionMs).toLong()) }
+    }
+
+    /** Stops the server-side transcode session when the user leaves the player. */
+    suspend fun releaseTranscoding(plan: PlaybackPlan) {
+        if (!plan.transcode) return
+        val session = _session.value ?: return
+        runCatching { api.releaseTranscoding(session, plan.playSessionId) }
     }
 
     suspend fun reportStop(plan: PlaybackPlan, positionMs: Long) {
@@ -713,11 +747,14 @@ class EmbyRepository(
         ).joinToString(" · ")
         val title = title?.takeIf { it.isNotBlank() }
             ?: displayTitle?.takeIf { it.isNotBlank() }
-        val label = when {
+        val base = when {
             title != null -> title
             descriptor.isNotBlank() -> "$prefix $position · $descriptor"
             else -> "$prefix $position"
         }
+        // Media3 drops tracks whose labels collide (common with multi-language subtitles),
+        // so subtitle labels carry the stream index to stay unique.
+        val label = if (isSubtitle) "$base [$index]" else base
         return TrackOption(
             index = index,
             label = label,

@@ -278,6 +278,11 @@ class PlayerViewModel(
         viewModelScope.launch { repository.reportStop(plan, positionMs) }
     }
 
+    /** Stops the server-side transcode so an encoder does not keep running after exit. */
+    fun releaseTranscoding(plan: PlaybackPlan) {
+        viewModelScope.launch { repository.releaseTranscoding(plan) }
+    }
+
     fun retry() {
         val force = _state.value.plan?.transcode ?: repository.shouldForceTranscode()
         reload(forceTranscode = force)
@@ -590,6 +595,7 @@ private fun PlayerStage(
         player.addListener(listener)
         onDispose {
             vm.onStop(player.currentPosition)
+            vm.releaseTranscoding(vm.state.value.plan ?: plan)
             player.removeListener(listener)
             player.release()
         }

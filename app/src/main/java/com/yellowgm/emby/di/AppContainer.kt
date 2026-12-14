@@ -27,7 +27,7 @@ class AppContainer(context: Context, scope: CoroutineScope) {
 
     /** Kept in sync with the repository so the API layer can mirror identity headers. */
     private val sessionHolder = java.util.concurrent.atomic.AtomicReference<com.yellowgm.emby.data.Session?>(null)
-    private val api = EmbyApi(httpClient, json, sessionHolder::get)
+    private val api = EmbyApi(httpClient, json, sessionHolder::get, appContext = applicationContext)
     private val store = SessionStore(applicationContext)
 
     val repository = EmbyRepository(api, store, scope, httpClient, sessionHolder)

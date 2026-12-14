@@ -27,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.yellowgm.emby.data.EmbyItem
 import kotlin.math.absoluteValue
 
@@ -81,6 +83,18 @@ fun ArtPlaceholder(item: EmbyItem, modifier: Modifier = Modifier, fontSize: andr
     }
 }
 
+/** Decode the bitmap at the size it is drawn, not at the source resolution. */
+@Composable
+private fun rememberSizedImage(url: String, width: Int, height: Int): coil3.request.ImageRequest {
+    val context = LocalContext.current
+    return androidx.compose.runtime.remember(url, width, height) {
+        coil3.request.ImageRequest.Builder(context)
+            .data(url)
+            .size(width, height)
+            .build()
+    }
+}
+
 @Composable
 fun PosterCard(
     item: EmbyItem,
@@ -104,7 +118,7 @@ fun PosterCard(
             ArtPlaceholder(item, Modifier.fillMaxSize())
             if (posterUrl != null) {
                 AsyncImage(
-                    model = posterUrl,
+                    model = rememberSizedImage(posterUrl, 360, 540),
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -187,7 +201,7 @@ fun WideCard(
             ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 30.sp)
             if (imageUrl != null) {
                 AsyncImage(
-                    model = imageUrl,
+                    model = rememberSizedImage(imageUrl, 960, 540),
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

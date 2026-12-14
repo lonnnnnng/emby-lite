@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -93,6 +95,24 @@ class DetailViewModel(
                     state.value = state.value.copy(item = item)
                 }
         }
+    }
+
+    fun togglePlayed() {
+        val item = state.value.item ?: return
+        val target = !(item.userData?.played ?: false)
+        val optimistic = item.copy(
+            userData = (item.userData ?: UserItemData()).copy(played = target),
+        )
+        state.value = state.value.copy(item = optimistic)
+        viewModelScope.launch {
+            runCatching { repository.setPlayed(item.id, target) }
+                .onFailure { state.value = state.value.copy(item = item) }
+        }
+    }
+
+    fun hideFromResume() {
+        val item = state.value.item ?: return
+        viewModelScope.launch { runCatching { repository.hideFromResume(item.id) } }
     }
 
     fun load() {
@@ -171,6 +191,7 @@ fun DetailScreen(
                     onPlay = onPlay,
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = { vm.toggleFavorite() },
+                    onTogglePlayed = { vm.togglePlayed() },
                 )
             }
         }
@@ -187,6 +208,7 @@ private fun DetailContent(
     onPlay: (id: String, title: String) -> Unit,
     onOpenDetail: (id: String) -> Unit,
     onToggleFavorite: () -> Unit,
+    onTogglePlayed: () -> Unit,
 ) {
     val imageUrl = repository.posterUrl(item, maxHeight = 900)
     LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -225,19 +247,37 @@ private fun DetailContent(
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
                 }
                 val favorite = item.userData?.isFavorite == true
-                IconButton(
-                    onClick = onToggleFavorite,
+                val played = item.userData?.played == true
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.4f)),
+                        .padding(8.dp),
                 ) {
-                    Icon(
-                        imageVector = if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = if (favorite) "取消收藏" else "收藏",
-                        tint = if (favorite) Color(0xFFFF6B8A) else Color.White,
-                    )
+                    IconButton(
+                        onClick = onTogglePlayed,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.4f)),
+                    ) {
+                        Icon(
+                            imageVector = if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
+                            contentDescription = if (played) "标记未看" else "标记已看",
+                            tint = if (played) MaterialTheme.colorScheme.secondary else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.4f)),
+                    ) {
+                        Icon(
+                            imageVector = if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = if (favorite) "取消收藏" else "收藏",
+                            tint = if (favorite) Color(0xFFFF6B8A) else Color.White,
+                        )
+                    }
                 }
             }
         }

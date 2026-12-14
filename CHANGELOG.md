@@ -1,5 +1,34 @@
 # 更新日志
 
+## v1.7.9 — 2026-12-14
+
+参照 9 个开源客户端的实现（见 `docs/emby-clients-analysis.md`），落地 P0 全部 6 项 + P0′ 4 项。
+
+### 播放能力
+- **DeviceProfile 按真机探测生成**：`MediaCodecList` 扫出实际支持的视频/音频编解码器，不再硬编码列表
+- **`CodecProfiles` 声明声道上限**：音频条件 `AudioChannels ≤ 设备上限`，避免原盘 7.1 被服务器降混
+- **杜比视界 codec tag**：解码支持 HEVC Main10 且屏幕支持 DV 时，视频 profile 带 `dvh1,dvhe`，DV 片源不再被强制转码
+- **退出播放清理转码会话**：`DELETE /Videos/ActiveEncodings?PlaySessionId=&DeviceId=`，服务器不再残留 ffmpeg 编码进程
+- **PlaybackInfo 降级重试**：400/422/500 时改用最小 body 重试一次，严格服务端不再一失败就黑屏
+
+### 浏览与界面
+- **图片按显示尺寸解码**：海报 360×540、背景 960×540，不再整图解码
+- **标记已看 / 未看**：详情页新增勾选按钮（`PlayedItems`）
+- **字幕轨标签带 `[index]`**：Media3 会丢弃同名轨，多字幕场景不再静默丢轨
+
+### 稳定性
+- **续播点 >95% 回退**：片尾位置的续看点直接从头播放，避免起播即黑屏
+- **日志脱敏**：`api_key` / `X-Emby-Token` 在 logcat 里以 `***` 显示
+- **401 只失效当前 token**：旧会话的慢请求返回 401 不会踢掉刚建立的新会话
+
+### 验证（真机 · POCO F2 Pro）
+| 项 | 结果 |
+|---|---|
+| 能力探测 | `video=h264,hevc,vp8,vp9,mpeg2video,av1,mpeg4 audio=aac,flac,mp3,opus,pcm_s16le,vorbis channels=8 dv=false hdr10=true` |
+| 转码清理 | `DELETE /Videos/ActiveEncodings` → **204** |
+| 日志脱敏 | 日志中 `api_key=***`、`X-Emby-Token=***` |
+| 播放 | 615 帧解码，零崩溃 |
+
 ## v1.7.8 — 2026-12-14
 
 ### STRM 直连

@@ -28,6 +28,7 @@ class EmbyApi(
     private val currentSession: () -> Session? = { null },
     private val clientName: String = CLIENT_NAME,
     private val clientVersion: String = CLIENT_VERSION,
+    private val appContext: android.content.Context? = null,
 ) {
 
     suspend fun publicInfo(serverInput: String): PublicSystemInfo {
@@ -178,6 +179,36 @@ class EmbyApi(
         return decode(request, QueryResult.serializer())
     }
 
+    suspend fun setPlayed(session: Session, itemId: String, played: Boolean) {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/PlayedItems/$itemId",
+                    "api_key" to session.token,
+                ),
+            )
+            .apply { if (played) post(EMPTY_BODY) else delete() }
+            .build()
+        execute(request)
+    }
+
+    /** Removes an item from the "continue watching" row. */
+    suspend fun hideFromResume(session: Session, itemId: String, hide: Boolean = true) {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items/$itemId/HideFromResume",
+                    "Hide" to hide.toString(),
+                    "api_key" to session.token,
+                ),
+            )
+            .post(EMPTY_BODY)
+            .build()
+        execute(request)
+    }
+
     suspend fun favorites(session: Session, limit: Int = 200): QueryResult {
         val request = Request.Builder()
             .url(
@@ -291,7 +322,30 @@ class EmbyApi(
             )
             .post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
             .build()
-        return decode(request, PlaybackInfoResponse.serializer())
+        return runCatching { decode(request, PlaybackInfoResponse.serializer()) }
+            .recoverCatching { error ->
+                // Some servers reject the full DeviceProfile (400/422). Retry without it, then
+                // with the smallest body Emby accepts, before surfacing the failure.
+                val code = (error as? EmbyException)?.code
+                if (code !in listOf(400, 422, 500)) throw error
+                android.util.Log.w("EmbyDebug", "PlaybackInfo rejected ($code), retrying without profile")
+                val minimal = buildJsonObject { put("UserId", session.userId) }
+                val retry = request.newBuilder()
+                    .url(
+                        url(
+                            session.serverUrl,
+                            "/Items/$itemId/PlaybackInfo",
+                            "UserId" to session.userId,
+                            "IsPlayback" to "true",
+                            "DeviceId" to session.deviceId,
+                            "api_key" to session.token,
+                        ),
+                    )
+                    .post(json.encodeToString(JsonObject.serializer(), minimal).toRequestBody(JSON_MEDIA))
+                    .build()
+                decode(retry, PlaybackInfoResponse.serializer())
+            }
+            .getOrThrow()
     }
 
     suspend fun reportStart(session: Session, plan: PlaybackPlan, positionTicks: Long) {
@@ -394,6 +448,24 @@ class EmbyApi(
             .items
     }
 
+    /** Stops a running transcode so the server does not keep an encoder alive. */
+    suspend fun releaseTranscoding(session: Session, playSessionId: String?) {
+        if (playSessionId.isNullOrBlank()) return
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Videos/ActiveEncodings",
+                    "PlaySessionId" to playSessionId,
+                    "DeviceId" to session.deviceId,
+                    "api_key" to session.token,
+                ),
+            )
+            .delete()
+            .build()
+        runCatching { execute(request) }
+    }
+
     fun subtitleUrl(session: Session, itemId: String, mediaSourceId: String?, streamIndex: Int, format: String = "vtt"): String =
         url(
             session.serverUrl,
@@ -442,7 +514,8 @@ class EmbyApi(
         maxHeight: Int? = null,
     ): JsonObject =
         buildJsonObject {
-            put("Name", "EmbyLite Android")
+            val caps = DeviceCapabilities.of(appContext)
+            put("Name", "Emby Android")
             put("MaxStreamingBitrate", maxBitrate)
             put("MaxStaticBitrate", maxBitrate)
             put("MusicStreamingTranscodingBitrate", 384000)
@@ -451,16 +524,17 @@ class EmbyApi(
                     addJsonObject {
                         put("Container", "mp4,m4v,mkv,mov,webm,ts,flv,avi,wmv,mpg,mpeg")
                         put("Type", "Video")
-                        put("VideoCodec", "h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video")
-                        put(
-                            "AudioCodec",
-                            "aac,mp3,ac3,eac3,opus,flac,vorbis,alac,pcm_s16le,pcm_s24le,pcm_s32le",
-                        )
+                        put("VideoCodec", caps.videoCodecParam)
+                        put("AudioCodec", caps.audioCodecParam)
+                        // Devices that render Dolby Vision keep the source instead of being forced
+                        // through a tone-mapped transcode.
+                        caps.dolbyVisionCodecTag?.let { put("VideoCodecTag", it) }
                     }
                     addJsonObject {
                         put("Container", "mp3,aac,m4a,flac,ogg,opus,wav,mka")
                         put("Type", "Audio")
-                        put("AudioCodec", "mp3,aac,flac,opus,vorbis,alac,pcm_s16le,pcm_s24le")
+                        put("AudioCodec", caps.audioCodecParam)
+                        put("MaxAudioChannels", caps.maxAudioChannels.toString())
                     }
                 }
             }
@@ -504,6 +578,18 @@ class EmbyApi(
                 }
             }
             putJsonArray("CodecProfiles") {
+                addJsonObject {
+                    put("Type", "Audio")
+                    put("Codec", "truehd,mlp,dts,dca,ac3,eac3,eac3_core,opus,aac,flac")
+                    putJsonArray("Conditions") {
+                        addJsonObject {
+                            put("Condition", "LessThanEqual")
+                            put("Property", "AudioChannels")
+                            put("Value", caps.maxAudioChannels.toString())
+                            put("IsRequired", false)
+                        }
+                    }
+                }
                 if (maxHeight != null) {
                     addJsonObject {
                         put("Type", "Video")
@@ -575,6 +661,13 @@ class EmbyApi(
         return builder.build()
     }
 
+    /** Removes credentials from URLs that end up in logcat. */
+    private fun redact(url: okhttp3.HttpUrl): String = redactText(url.toString())
+
+    private fun redactText(text: String): String = text
+        .replace(Regex("(api_key|X-Emby-Token|ApiKey)=[^&\\s\"]*"), "$1=***")
+        .replace(Regex("\"Token\":\"[^\"]*\""), "\"Token\":\"***\"")
+
     private fun sameOrigin(base: String, target: String): Boolean {
         val a = runCatching { normalizeBase(base).toHttpUrl() }.getOrNull() ?: return false
         val b = runCatching { target.toHttpUrl() }.getOrNull() ?: return false
@@ -584,12 +677,12 @@ class EmbyApi(
     private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
         val finalRequest = withIdentity(request)
         client.newCall(finalRequest).execute().use { response ->
-            android.util.Log.d("EmbyDebug", "-> ${finalRequest.method} ${finalRequest.url} = ${response.code}")
+            android.util.Log.d("EmbyDebug", "-> ${finalRequest.method} ${redact(finalRequest.url)} = ${response.code}")
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 android.util.Log.w(
                     "EmbyDebug",
-                    "HTTP ${response.code} ${request.url} body=${text.take(240)}",
+                    "HTTP ${response.code} ${redact(request.url)} body=${redactText(text).take(240)}",
                 )
                 throw EmbyException(response.code, text.take(400), request.url.toString())
             }
@@ -618,8 +711,9 @@ class EmbyApi(
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         const val CLIENT_NAME = "Emby"
         const val DEVICE_NAME = "Android"
-        const val CLIENT_VERSION = "1.7.8"
+        const val CLIENT_VERSION = "1.7.9"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val EMPTY_BODY = "{}".toRequestBody(JSON_MEDIA)
 
         /**
          * Accepts "ip:port", "http://host:8096" or a URL with trailing slashes.
