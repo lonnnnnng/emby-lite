@@ -24,6 +24,54 @@ data class AuthResult(
 )
 
 @Serializable
+data class TrickplayInfo(
+    @SerialName("Width") val width: Int = 320,
+    @SerialName("Height") val height: Int = 180,
+    @SerialName("TileWidth") val tileWidth: Int = 1,
+    @SerialName("TileHeight") val tileHeight: Int = 1,
+    @SerialName("ThumbnailCount") val thumbnailCount: Int = 0,
+    @SerialName("Interval") val intervalMs: Int = 0,
+) {
+    /** Tile index and position inside that tile for a playback position. */
+    fun locate(positionMs: Long): Triple<Int, Int, Int>? {
+        if (intervalMs <= 0 || thumbnailCount <= 0) return null
+        val index = (positionMs / intervalMs).toInt().coerceIn(0, thumbnailCount - 1)
+        val perTile = (tileWidth * tileHeight).coerceAtLeast(1)
+        val tile = index / perTile
+        val col = (index % tileWidth)
+        val row = (index / tileWidth) % tileHeight
+        return Triple(tile, col, row)
+    }
+}
+
+@Serializable
+data class DisplayPreferences(
+    @SerialName("Id") val id: String = "EmbyLite-home",
+    @SerialName("Client") val client: String = "EmbyLite",
+    @SerialName("SortBy") val sortBy: String? = null,
+    @SerialName("CustomPrefs") val customPrefs: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class PersonInfo(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Role") val role: String? = null,
+    @SerialName("Type") val type: String? = null,
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
+)
+
+/** Extra material attached to an item: trailers, theme songs, featurettes. */
+@Serializable
+data class MediaAttachment(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Type") val type: String? = null,
+    @SerialName("MediaType") val mediaType: String? = null,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+)
+
+@Serializable
 data class UserItemData(
     @SerialName("PlaybackPositionTicks") val playbackPositionTicks: Long = 0,
     @SerialName("Played") val played: Boolean = false,
@@ -50,6 +98,10 @@ data class EmbyItem(
     @SerialName("ProductionYear") val productionYear: Int? = null,
     @SerialName("ChildCount") val childCount: Int = 0,
     @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
+    @SerialName("People") val people: List<PersonInfo> = emptyList(),
+    @SerialName("OfficialRating") val officialRating: String? = null,
+    @SerialName("CommunityRating") val communityRating: Double? = null,
+    @SerialName("Taglines") val taglines: List<String> = emptyList(),
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES
@@ -167,6 +219,20 @@ data class MediaSegment(
     @SerialName("Type") val type: String? = null,
     @SerialName("StartTicks") val startTicks: Long? = null,
     @SerialName("EndTicks") val endTicks: Long? = null,
+)
+
+@Serializable
+data class ThemeMediaResult(
+    @SerialName("ThemeVideosResult") val themeVideosRaw: AttachmentContainer? = null,
+    @SerialName("ThemeSongsResult") val themeSongsRaw: AttachmentContainer? = null,
+) {
+    val themeVideos: List<MediaAttachment> get() = themeVideosRaw?.items.orEmpty()
+    val themeSongs: List<MediaAttachment> get() = themeSongsRaw?.items.orEmpty()
+}
+
+@Serializable
+data class AttachmentContainer(
+    @SerialName("Items") val items: List<MediaAttachment> = emptyList(),
 )
 
 @Serializable

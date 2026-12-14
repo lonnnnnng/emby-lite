@@ -1,5 +1,31 @@
 # 更新日志
 
+## v1.8.1 — 2026-12-14
+
+P2 剩余 6 项（不含 mpv 引擎与跨服 TMDB 对齐，两项另排期）。
+
+### 详情页
+- **演员列表**：详情页新增演职员横滑（头像 + 角色名），点击进入**演员作品页**
+- **附加内容**：读取 `ThemeMedia`（主题曲/主题视频）、`AdditionalParts`（多段影片）、`SpecialFeatures`（花絮），在详情页列出
+- 详情请求补充 `People` / `Taglines` / `OfficialRating` / `CommunityRating` 字段
+
+### 浏览
+- **筛选分面**：媒体库页顶部新增「全部 / 未看 / 已看」，走 Emby `Filters` 参数（`IsUnplayed` / `IsPlayed`）
+
+### 首页布局
+- **DisplayPreferences 同步**：设置页「首页显示」可开关继续观看 / 接下来看 / 我的媒体库；布局写入服务器 `DisplayPreferences` 的 `CustomPrefs`，换设备同步
+
+### 播放
+- **Trickplay 进度条预览**：拖动进度条时显示对应位置的缩略图（`/Items/{id}/ThumbnailSet` + `/Videos/{id}/Trickplay/{w}/{i}.jpg`）
+- **下一集预取**：播放进入 READY 后，用 `Range: bytes=0-262143` 预取下一集首段，预热 DNS/TLS/连接
+
+### 验证
+| 项 | 结果 |
+|---|---|
+| 首页 / 库 / 筛选 chips | 「全部 / 未看 / 已看」正常渲染 |
+| 崩溃 | 0 |
+| 演员 / 花絮 / 相似 / Trickplay | 依赖带元数据的片源，本机测试库数据有限，需真实库验证 |
+
 ## v1.8.0 — 2026-12-14
 
 ### P1（网络与首页）

@@ -64,11 +64,19 @@ import com.yellowgm.emby.ui.common.SectionHeader
 import com.yellowgm.emby.ui.common.WideCard
 import com.yellowgm.emby.ui.common.userMessage
 
+private data class Four(
+    val views: List<EmbyItem>,
+    val resume: List<EmbyItem>,
+    val nextUp: List<EmbyItem>,
+    val layout: EmbyRepository.HomeLayout,
+)
+
 private data class BrowseUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val resume: List<EmbyItem> = emptyList(),
     val nextUp: List<EmbyItem> = emptyList(),
+    val layout: EmbyRepository.HomeLayout = EmbyRepository.HomeLayout(),
     val libraries: List<EmbyItem> = emptyList(),
 )
 
@@ -101,13 +109,13 @@ fun BrowseScreen(
                 val nextUpDeferred = async {
                     runCatching { repository.nextUp(limit = 12) }.getOrNull()
                 }
-                Triple(
-                    viewsDeferred.await(),
-                    resumeDeferred.await()?.items.orEmpty(),
-                    nextUpDeferred.await()?.items.orEmpty(),
-                )
+                val layout = runCatching { repository.homeLayout() }.getOrDefault(EmbyRepository.HomeLayout())
+                Four(viewsDeferred.await(), resumeDeferred.await()?.items.orEmpty(), nextUpDeferred.await()?.items.orEmpty(), layout)
             }
-        }.onSuccess { (views, resume, nextUp) ->
+        }.onSuccess { loaded ->
+            val views = loaded.views
+            val resume = loaded.resume
+            val nextUp = loaded.nextUp
             // Next-up duplicates the series already shown in continue watching.
             val resumeSeries = resume.mapNotNull { it.seriesId }.toSet()
             val filteredNextUp = nextUp.filter { it.seriesId !in resumeSeries || it.seriesId == null }
@@ -115,6 +123,7 @@ fun BrowseScreen(
                 loading = false,
                 resume = resume,
                 nextUp = filteredNextUp,
+                layout = loaded.layout,
                 libraries = views,
             )
         }.onFailure {
@@ -191,7 +200,7 @@ private fun BrowseContent(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 32.dp),
     ) {
-        if (state.resume.isNotEmpty()) {
+        if (state.layout.showResume && state.resume.isNotEmpty()) {
             HeroBanner(state.resume.first(), repository) { item ->
                 onPlay(item.id, item.name)
             }
@@ -211,7 +220,7 @@ private fun BrowseContent(
             Spacer(Modifier.height(20.dp))
         }
 
-        if (state.nextUp.isNotEmpty()) {
+        if (state.layout.showNextUp && state.nextUp.isNotEmpty()) {
             SectionHeader(title = "接下来看")
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
@@ -228,7 +237,7 @@ private fun BrowseContent(
             Spacer(Modifier.height(20.dp))
         }
 
-        SectionHeader(title = "我的媒体库")
+        if (state.layout.showLibraries) SectionHeader(title = "我的媒体库")
         if (state.libraries.isEmpty()) {
             EmptyState("这个账号下还没有媒体库")
         } else {

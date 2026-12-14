@@ -177,6 +177,56 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(18.dp))
+            Text("首页显示", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            SettingsCard {
+                var layout by remember { mutableStateOf<EmbyRepository.HomeLayout?>(null) }
+                LaunchedEffect(session?.serverUrl, session?.userId) {
+                    layout = runCatching { repository.homeLayout() }.getOrNull()
+                }
+                val current = layout ?: EmbyRepository.HomeLayout()
+                fun update(next: EmbyRepository.HomeLayout) {
+                    layout = next
+                    scope.launch { repository.saveHomeLayout(next) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("继续观看", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = current.showResume,
+                        onCheckedChange = { update(current.copy(showResume = it)) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("接下来看", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = current.showNextUp,
+                        onCheckedChange = { update(current.copy(showNextUp = it)) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("我的媒体库", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = current.showLibraries,
+                        onCheckedChange = { update(current.copy(showLibraries = it)) },
+                    )
+                }
+                Text(
+                    "布局保存在服务器（DisplayPreferences），换设备也会同步",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
             Text("播放器与手势", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
@@ -322,7 +372,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby 1.8.0",
+                "Emby 1.8.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

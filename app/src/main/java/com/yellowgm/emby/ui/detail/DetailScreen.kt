@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.CircleShape
 import com.yellowgm.emby.ui.common.PosterCard
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +78,7 @@ class DetailViewModel(
         val item: EmbyItem? = null,
         val children: List<EmbyItem> = emptyList(),
         val similar: List<EmbyItem> = emptyList(),
+        val attachments: List<com.yellowgm.emby.data.MediaAttachment> = emptyList(),
         val playTarget: EmbyItem? = null,
     )
 
@@ -83,6 +86,7 @@ class DetailViewModel(
         val item: EmbyItem,
         val children: List<EmbyItem>,
         val similar: List<EmbyItem>,
+        val attachments: List<com.yellowgm.emby.data.MediaAttachment>,
         val target: EmbyItem?,
     )
 
@@ -145,6 +149,7 @@ class DetailViewModel(
                     else -> emptyList()
                 }
                 val similar = runCatching { repository.similar(item.id, limit = 12) }.getOrNull()?.items.orEmpty()
+                val attachments = repository.attachments(item.id)
                 val target = when {
                     item.isPlayable -> item
                     else -> {
@@ -152,7 +157,7 @@ class DetailViewModel(
                         resume ?: children.firstOrNull { it.isPlayable }
                     }
                 }
-                Fourth(item, children, similar, target)
+                Fourth(item, children, similar, attachments, target)
             }.onSuccess { loaded ->
                 state.value = UiState(
                     loading = false,
@@ -175,6 +180,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onOpenDetail: (id: String) -> Unit,
     onPlay: (id: String, title: String) -> Unit,
+    onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
 ) {
     val vm: DetailViewModel = viewModel(
         key = "detail-$itemId",
@@ -199,6 +205,7 @@ fun DetailScreen(
                     item = item,
                     children = state.children,
                     similar = state.similar,
+                    attachments = state.attachments,
                     playTarget = state.playTarget,
                     repository = repository,
                     onBack = onBack,
@@ -206,6 +213,7 @@ fun DetailScreen(
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = { vm.toggleFavorite() },
                     onTogglePlayed = { vm.togglePlayed() },
+                    onOpenPerson = onOpenPerson,
                 )
             }
         }
@@ -217,6 +225,7 @@ private fun DetailContent(
     item: EmbyItem,
     children: List<EmbyItem>,
     similar: List<EmbyItem>,
+    attachments: List<com.yellowgm.emby.data.MediaAttachment>,
     playTarget: EmbyItem?,
     repository: EmbyRepository,
     onBack: () -> Unit,
@@ -224,6 +233,7 @@ private fun DetailContent(
     onOpenDetail: (id: String) -> Unit,
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
+    onOpenPerson: (String, String) -> Unit,
 ) {
     val imageUrl = repository.posterUrl(item, maxHeight = 900)
     LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -366,6 +376,99 @@ private fun DetailContent(
                             onOpenDetail(child.id)
                         }
                     },
+                )
+            }
+        }
+
+        if (item.people.isNotEmpty()) {
+            item {
+                Text(
+                    text = "演员",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+            item {
+                androidx.compose.foundation.lazy.LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(item.people.take(20), key = { "${it.id}-${it.name}" }) { person ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(84.dp)
+                                .clickable(enabled = person.id != null) {
+                                    person.id?.let { onOpenPerson(it, person.name ?: "") }
+                                },
+                        ) {
+                            val avatar = person.id?.let { repository.personImageUrl(it, person.primaryImageTag) }
+                            if (avatar != null) {
+                                AsyncImage(
+                                    model = avatar,
+                                    contentDescription = person.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = (person.name ?: "?").take(1),
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = person.name.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                            person.role?.takeIf { it.isNotBlank() }?.let { role ->
+                                Text(
+                                    text = role,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (attachments.isNotEmpty()) {
+            item {
+                Text(
+                    text = "附加内容",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+            items(attachments, key = { it.id ?: it.name.orEmpty() }) { attachment ->
+                ChildRow(
+                    item = EmbyItem(
+                        id = attachment.id.orEmpty(),
+                        name = attachment.name ?: "附加内容",
+                        type = attachment.type ?: "Video",
+                    ),
+                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容") } },
                 )
             }
         }

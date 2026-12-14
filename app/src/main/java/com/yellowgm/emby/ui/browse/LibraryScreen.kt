@@ -3,6 +3,10 @@ package com.yellowgm.emby.ui.browse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -58,6 +62,8 @@ data class LibraryLevel(
     val title: String,
     val includeItemTypes: String? = null,
     val sortBy: String? = "SortName",
+    /** Emby `Filters` value: IsUnplayed / IsPlayed / IsFavorite. */
+    val filters: String? = null,
 )
 
 class LibraryViewModel(
@@ -155,6 +161,7 @@ class LibraryViewModel(
                     sortBy = level.sortBy,
                     recursive = false,
                     forceRefresh = forceRefresh,
+                    filters = level.filters,
                 )
                 if (currentRequestId != requestId) return@launch
                 val merged = if (reset) result.items else _state.value.items + result.items
@@ -201,6 +208,7 @@ class LibraryViewModel(
                     limit = EmbyRepository.PAGE_SIZE,
                     sortBy = level.sortBy,
                     recursive = false,
+                    filters = level.filters,
                 )
             }.getOrNull() ?: return@launch
             if (currentRequestId != requestId || stack.last().id != level.id) return@launch
@@ -218,6 +226,15 @@ class LibraryViewModel(
             levelCache[level.id] = CachedLevel(merged, result.totalRecordCount, startIndex, merged.size < result.totalRecordCount)
         }
     }
+
+    /** Applies a quick filter and reloads the current level from scratch. */
+    fun setFilter(filters: String?) {
+        val current = stack.removeLast()
+        stack.addLast(current.copy(filters = filters))
+        load(reset = true, forceRefresh = true)
+    }
+
+    val activeFilter: String? get() = stack.last().filters
 
     fun loadMore() = load(reset = false)
 
@@ -318,6 +335,37 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    null to "全部",
+                    "IsUnplayed" to "未看",
+                    "IsPlayed" to "已看",
+                ).forEach { (value, label) ->
+                    val selected = state.level.filters == value
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+                                else Color.White.copy(alpha = 0.10f),
+                            )
+                            .clickable { vm.setFilter(value) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
             PullToRefreshBox(
                 isRefreshing = state.loading,
                 onRefresh = { vm.load(reset = true, forceRefresh = true) },
@@ -362,6 +410,7 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
             }
             }
         }

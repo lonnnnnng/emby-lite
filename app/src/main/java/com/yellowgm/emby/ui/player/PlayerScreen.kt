@@ -74,6 +74,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
@@ -261,6 +263,21 @@ class PlayerViewModel(
         reload(forceTranscode = true)
     }
 
+    suspend fun trickplayInfo(): com.yellowgm.emby.data.TrickplayInfo? {
+        val plan = _state.value.plan ?: return null
+        return repository.trickplayInfo(plan.itemId, width = 320)
+    }
+
+    fun trickplayTileUrl(width: Int, tileIndex: Int): String? {
+        val plan = _state.value.plan ?: return null
+        return repository.trickplayTileUrl(plan.itemId, width, tileIndex)
+    }
+
+    fun prefetchNextEpisode() {
+        val plan = _state.value.plan ?: return
+        repository.prefetchNextEpisode(plan.itemId)
+    }
+
     fun onReady(positionMs: Long) {
         val plan = _state.value.plan ?: return
         if (started) return
@@ -445,8 +462,13 @@ private fun PlayerStage(
     var pressStartAt by remember { mutableStateOf<Long?>(null) }
     var pressMoved by remember { mutableStateOf(false) }
     var pressToken by remember { mutableIntStateOf(0) }
+    var trickplay by remember { mutableStateOf<com.yellowgm.emby.data.TrickplayInfo?>(null) }
     // Stays visible for the whole long press; the transient [hint] is for one-shot toasts.
     var holdSpeedHint by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(plan.itemId) {
+        trickplay = runCatching { vm.trickplayInfo() }.getOrNull()
+    }
 
     // Long-press to speed up: a timer watches the press instead of pointer events, because
     // a stationary finger produces no events at all.
@@ -574,7 +596,10 @@ private fun PlayerStage(
                     "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
                         "dur=${player.duration} reason=${player.playerError?.message}",
                 )
-                if (playbackState == Player.STATE_READY) vm.onReady(player.currentPosition)
+                if (playbackState == Player.STATE_READY) {
+                    vm.onReady(player.currentPosition)
+                    vm.prefetchNextEpisode()
+                }
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -894,17 +919,42 @@ private fun PlayerStage(
         }
 
         if (seekPreview != null) {
+            val info = trickplay
+            val thumb = info?.locate(seekPreview!!)?.let { (tile, _, _) ->
+                vm.trickplayTileUrl(info.width, tile)
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = (-72).dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+            if (thumb != null && info != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .size(width = 240.dp, height = (240 * info.height / info.width.coerceAtLeast(1)).dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.6f)),
+                ) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             Text(
                 text = "${formatClock(seekPreview!!)} / ${formatClock(durationMs)}",
                 color = Color.White,
                 fontSize = 18.sp,
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = (-72).dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black.copy(alpha = 0.62f))
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             )
+            }
         }
 
         if (controlsVisible && !inPip && !locked) {

@@ -422,8 +422,9 @@ class EmbyRepository(
         sortBy: String? = "SortName",
         recursive: Boolean = false,
         forceRefresh: Boolean = false,
+        filters: String? = null,
     ): QueryResult {
-        val key = "$parentId|$includeItemTypes|$startIndex|$limit|$sortBy|$recursive"
+        val key = "$parentId|$includeItemTypes|$startIndex|$limit|$sortBy|$recursive|$filters"
         if (!forceRefresh) {
             itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
                 return it.result
@@ -437,6 +438,7 @@ class EmbyRepository(
             limit = limit,
             sortBy = sortBy,
             recursive = recursive,
+            filters = filters,
         )
         itemsCache[key] = ItemsCacheEntry(result)
         return result
@@ -458,6 +460,148 @@ class EmbyRepository(
     suspend fun resume(limit: Int = 16): QueryResult = api.resume(requireSession(), limit)
 
     suspend fun nextUp(limit: Int = 12): QueryResult = api.nextUp(requireSession(), limit)
+
+    /** Primary image for a person (cast avatar). */
+    fun personImageUrl(personId: String, tag: String?, maxHeight: Int = 240): String? {
+        val session = _session.value ?: return null
+        return buildString {
+            append(session.serverUrl)
+            append("/Items/")
+            append(personId)
+            append("/Images/Primary?maxHeight=")
+            append(maxHeight)
+            append("&quality=90&api_key=")
+            append(session.token)
+            if (!tag.isNullOrBlank()) {
+                append("&tag=")
+                append(tag)
+            }
+        }
+    }
+
+    /** Home rows the user can hide; stored in DisplayPreferences CustomPrefs. */
+    data class HomeLayout(
+        val showResume: Boolean = true,
+        val showNextUp: Boolean = true,
+        val showLibraries: Boolean = true,
+    ) {
+        fun encode(): String = listOf(
+            "resume=" to showResume,
+            "nextup=" to showNextUp,
+            "libraries=" to showLibraries,
+        ).joinToString("|") { (key, on) -> "$key${if (on) 1 else 0}" }
+
+        companion object {
+            private const val KEY = "homeSections"
+
+            fun decode(raw: String?): HomeLayout {
+                if (raw.isNullOrBlank()) return HomeLayout()
+                var resume = true
+                var nextUp = true
+                var libraries = true
+                raw.split("|").forEach { entry ->
+                    val key = entry.substringBefore("=")
+                    val on = entry.substringAfter("=", "").startsWith("1")
+                    when (key) {
+                        "resume" -> resume = on
+                        "nextup" -> nextUp = on
+                        "libraries" -> libraries = on
+                    }
+                }
+                return HomeLayout(resume, nextUp, libraries)
+            }
+
+            fun keyName(): String = KEY
+        }
+    }
+
+    /** Tile image URL for the scrub preview. */
+    fun trickplayTileUrl(itemId: String, width: Int, tileIndex: Int): String? {
+        val session = _session.value ?: return null
+        return buildString {
+            append(session.serverUrl)
+            append("/Videos/")
+            append(itemId)
+            append("/Trickplay/")
+            append(width)
+            append("/")
+            append(tileIndex)
+            append(".jpg?api_key=")
+            append(session.token)
+        }
+    }
+
+    suspend fun trickplayInfo(itemId: String, width: Int = 320): TrickplayInfo? {
+        val session = _session.value ?: return null
+        return api.trickplayInfo(session, itemId, width)
+    }
+
+    /** Warms the next episode's stream so the following play starts faster. */
+    fun prefetchNextEpisode(currentItemId: String) {
+        val session = _session.value ?: return
+        scope.launch {
+            runCatching {
+                val episodes = api.episodes(session, currentItemId, limit = 4).items
+                val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
+                val next = episodes.getOrNull(currentIndex + 1) ?: episodes.firstOrNull { it.id != currentItemId }
+                next ?: return@runCatching
+                val info = api.playbackInfo(
+                    session = session,
+                    itemId = next.id,
+                    forceTranscode = false,
+                )
+                val source = info.mediaSources.firstOrNull() ?: return@runCatching
+                val url = api.absoluteUrl(
+                    session,
+                    source.directStreamUrl ?: api.directStreamUrl(session, next.id, source.id, info.playSessionId, source.etag),
+                )
+                // Pull only the first chunk: enough to warm DNS/TLS/connection and the
+                // server's file handle without downloading the whole episode.
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("Range", "bytes=0-262143")
+                    .build()
+                httpClient.newCall(request).execute().use { it.body?.bytes() }
+            }
+        }
+    }
+
+    suspend fun homeLayout(): HomeLayout {
+        val session = _session.value ?: return HomeLayout()
+        val prefs = runCatching { api.displayPreferences(session) }.getOrNull() ?: return HomeLayout()
+        return HomeLayout.decode(prefs.customPrefs[HomeLayout.keyName()])
+    }
+
+    suspend fun saveHomeLayout(layout: HomeLayout) {
+        val session = _session.value ?: return
+        val existing = runCatching { api.displayPreferences(session) }.getOrNull()
+        val merged = DisplayPreferences(
+            id = existing?.id ?: "EmbyLite-home",
+            client = "EmbyLite",
+            sortBy = existing?.sortBy,
+            customPrefs = (existing?.customPrefs ?: emptyMap()) + (HomeLayout.keyName() to layout.encode()),
+        )
+        runCatching { api.saveDisplayPreferences(session, merged) }
+    }
+
+    suspend fun attachments(itemId: String): List<MediaAttachment> =
+        runCatching { api.attachments(requireSession(), itemId) }.getOrDefault(emptyList())
+
+    /** Items a person took part in, for the cast screen. */
+    suspend fun personItems(personId: String, limit: Int = 60): QueryResult = api.items(
+        session = requireSession(),
+        parentId = null,
+        includeItemTypes = null,
+        startIndex = 0,
+        limit = limit,
+        sortBy = "PremiereDate",
+        recursive = true,
+    ).let { result ->
+        // The generic items call cannot express PersonIds, so query it directly.
+        runCatching {
+            api.personItems(requireSession(), personId, limit)
+        }.getOrElse { result }
+    }
 
     suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
         api.similar(requireSession(), itemId, limit)

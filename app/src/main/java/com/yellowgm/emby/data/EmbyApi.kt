@@ -177,6 +177,7 @@ class EmbyApi(
         sortOrder: String = "Ascending",
         recursive: Boolean = false,
         searchTerm: String? = null,
+        filters: String? = null,
     ): QueryResult {
         val request = Request.Builder()
             .url(
@@ -184,6 +185,7 @@ class EmbyApi(
                     session.serverUrl,
                     "/Users/${session.userId}/Items",
                     "ParentId" to parentId,
+                    "Filters" to filters,
                     "IncludeItemTypes" to includeItemTypes,
                     "Recursive" to if (recursive) "true" else "false",
                     "StartIndex" to startIndex.toString(),
@@ -296,6 +298,132 @@ class EmbyApi(
     }
 
     /** Items similar to the given one, used by the detail screen. */
+    /** Trailers, theme songs and featurettes shown under the detail screen. */
+    suspend fun attachments(session: Session, itemId: String): List<MediaAttachment> {
+        val results = mutableListOf<MediaAttachment>()
+        runCatching {
+            val themeRequest = Request.Builder()
+                .url(
+                    url(
+                        session.serverUrl,
+                        "/Items/$itemId/ThemeMedia",
+                        "UserId" to session.userId,
+                        "InheritFromParent" to "true",
+                        "api_key" to session.token,
+                    ),
+                )
+                .get()
+                .build()
+            val theme = decode(themeRequest, ThemeMediaResult.serializer())
+            theme.themeVideos.forEach { results += it }
+            theme.themeSongs.forEach { results += it }
+        }
+        runCatching {
+            val partsRequest = Request.Builder()
+                .url(
+                    url(
+                        session.serverUrl,
+                        "/Videos/$itemId/AdditionalParts",
+                        "UserId" to session.userId,
+                        "Fields" to "RunTimeTicks",
+                        "api_key" to session.token,
+                    ),
+                )
+                .get()
+                .build()
+            results += decode(partsRequest, QueryResult.serializer()).items
+                .map { MediaAttachment(id = it.id, name = it.name, type = it.type) }
+        }
+        runCatching {
+            val specialRequest = Request.Builder()
+                .url(
+                    url(
+                        session.serverUrl,
+                        "/Items/$itemId/SpecialFeatures",
+                        "UserId" to session.userId,
+                        "Fields" to "RunTimeTicks",
+                        "api_key" to session.token,
+                    ),
+                )
+                .get()
+                .build()
+            results += decode(specialRequest, QueryResult.serializer()).items
+                .map { MediaAttachment(id = it.id, name = it.name, type = it.type) }
+        }
+        return results.filter { it.id != null }
+    }
+
+    /** Reads the per-user home layout Emby stores under DisplayPreferences. */
+    /** Trickplay thumbnail metadata: tile size and position interval. */
+    suspend fun trickplayInfo(session: Session, itemId: String, width: Int = 320): TrickplayInfo? {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Items/$itemId/ThumbnailSet",
+                    "Width" to width.toString(),
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return runCatching { decode(request, TrickplayInfo.serializer()) }.getOrNull()
+    }
+
+    suspend fun displayPreferences(session: Session, client: String = "EmbyLite"): DisplayPreferences? {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/DisplayPreferences/EmbyLite-home",
+                    "UserId" to session.userId,
+                    "Client" to client,
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return runCatching { decode(request, DisplayPreferences.serializer()) }.getOrNull()
+    }
+
+    /** Persists the home layout back to the server (best effort). */
+    suspend fun saveDisplayPreferences(session: Session, prefs: DisplayPreferences, client: String = "EmbyLite") {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/DisplayPreferences/EmbyLite-home",
+                    "UserId" to session.userId,
+                    "Client" to client,
+                    "api_key" to session.token,
+                ),
+            )
+            .post(json.encodeToString(DisplayPreferences.serializer(), prefs).toRequestBody(JSON_MEDIA))
+            .build()
+        runCatching { execute(request) }
+    }
+
+    suspend fun personItems(session: Session, personId: String, limit: Int = 60): QueryResult {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items",
+                    "PersonIds" to personId,
+                    "Recursive" to "true",
+                    "IncludeItemTypes" to "Movie,Series,Episode",
+                    "SortBy" to "PremiereDate",
+                    "SortOrder" to "Descending",
+                    "Limit" to limit.toString(),
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "api_key" to session.token,
+                ),
+            )
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
     suspend fun similar(session: Session, itemId: String, limit: Int = 12): QueryResult {
         val request = Request.Builder()
             .url(
@@ -379,7 +507,7 @@ class EmbyApi(
                 url(
                     session.serverUrl,
                     "/Users/${session.userId}/Items/$itemId",
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Taglines,OfficialRating,CommunityRating,MediaSources",
                     "api_key" to session.token,
                 ),
             )
@@ -815,7 +943,7 @@ class EmbyApi(
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         const val CLIENT_NAME = "Emby"
         const val DEVICE_NAME = "Android"
-        const val CLIENT_VERSION = "1.8.0"
+        const val CLIENT_VERSION = "1.8.1"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = "{}".toRequestBody(JSON_MEDIA)
 

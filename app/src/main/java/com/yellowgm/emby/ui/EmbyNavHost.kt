@@ -33,6 +33,7 @@ object Routes {
     const val ADD_ACCOUNT = "add-account"
     const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
+    const val PERSON = "person/{personId}?name={name}"
 
     fun library(libraryId: String, title: String, type: String): String {
         val encodedTitle = URLEncoder.encode(title, "UTF-8")
@@ -41,6 +42,11 @@ object Routes {
     }
 
     fun detail(itemId: String): String = "detail/$itemId"
+
+    fun person(personId: String, name: String): String {
+        val encodedName = URLEncoder.encode(name, "UTF-8")
+        return "person/$personId?name=$encodedName"
+    }
 
     fun player(itemId: String, title: String): String {
         val encodedTitle = URLEncoder.encode(title, "UTF-8")
@@ -117,6 +123,25 @@ fun EmbyNavHost(repository: EmbyRepository) {
             DetailScreen(
                 repository = repository,
                 itemId = itemId,
+                onBack = { navController.popBackStack() },
+                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
+                onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
+            )
+        }
+        composable(
+            route = Routes.PERSON,
+            arguments = listOf(
+                navArgument("personId") { type = NavType.StringType },
+                navArgument("name") { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) { entry ->
+            val personId = entry.arguments?.getString("personId").orEmpty()
+            val name = entry.arguments?.getString("name").orEmpty()
+            com.yellowgm.emby.ui.person.PersonScreen(
+                repository = repository,
+                personId = personId,
+                personName = name,
                 onBack = { navController.popBackStack() },
                 onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
                 onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
