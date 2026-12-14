@@ -92,6 +92,10 @@ data class PlaybackPrefs(
     val preferredHeight: Int = 0,
     /** Rotate the activity to landscape while a video is playing. */
     val autoLandscape: Boolean = true,
+    /** Last chosen playback speed, restored on the next video. */
+    val lastSpeed: Float = 1f,
+    /** Reapply [lastSpeed] automatically instead of resetting to 1x. */
+    val rememberSpeed: Boolean = true,
 )
 
 data class StoredState(
@@ -127,6 +131,8 @@ class SessionStore(private val context: Context) {
         val PREF_MAX_BITRATE = stringPreferencesKey("pref_max_bitrate")
         val PREF_PREFERRED_HEIGHT = stringPreferencesKey("pref_preferred_height")
         val PREF_AUTO_LANDSCAPE = booleanPreferencesKey("pref_auto_landscape")
+        val PREF_LAST_SPEED = stringPreferencesKey("pref_last_speed")
+        val PREF_REMEMBER_SPEED = booleanPreferencesKey("pref_remember_speed")
 
         // legacy single-account keys (pre 1.2)
         val LEGACY_SERVER = stringPreferencesKey("server_input")
@@ -166,6 +172,8 @@ class SessionStore(private val context: Context) {
             maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
             preferredHeight = prefs[Keys.PREF_PREFERRED_HEIGHT]?.toIntOrNull() ?: 0,
             autoLandscape = prefs[Keys.PREF_AUTO_LANDSCAPE] ?: true,
+            lastSpeed = prefs[Keys.PREF_LAST_SPEED]?.toFloatOrNull() ?: 1f,
+            rememberSpeed = prefs[Keys.PREF_REMEMBER_SPEED] ?: true,
         )
     }
 
@@ -183,6 +191,8 @@ class SessionStore(private val context: Context) {
             p[Keys.PREF_MAX_BITRATE] = prefs.maxBitrateMbps.toString()
             p[Keys.PREF_PREFERRED_HEIGHT] = prefs.preferredHeight.toString()
             p[Keys.PREF_AUTO_LANDSCAPE] = prefs.autoLandscape
+            p[Keys.PREF_LAST_SPEED] = prefs.lastSpeed.toString()
+            p[Keys.PREF_REMEMBER_SPEED] = prefs.rememberSpeed
         }
     }
 

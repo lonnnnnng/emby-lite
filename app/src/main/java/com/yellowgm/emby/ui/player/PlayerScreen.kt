@@ -332,7 +332,9 @@ private fun PlayerStage(
                 ?: plan.defaultSubtitleIndex,
         )
     }
-    var speed by remember { mutableFloatStateOf(1f) }
+    var speed by remember {
+        mutableFloatStateOf(if (prefs.rememberSpeed) prefs.lastSpeed else 1f)
+    }
 
     // Applies the current audio/subtitle choices to ExoPlayer's track groups.
     // Called from the track listener and from the pickers; never re-requests the stream.
@@ -403,6 +405,8 @@ private fun PlayerStage(
     var timerRemainingMs by remember { mutableLongStateOf(0L) }
     var introSkipped by remember { mutableStateOf(false) }
     var outroDismissed by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
+    var miniMode by remember { mutableStateOf(false) }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val configuration = LocalConfiguration.current
@@ -592,7 +596,17 @@ private fun PlayerStage(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = if (miniMode) {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 96.dp)
+                    .width(300.dp)
+                    .height(169.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black)
+            } else {
+                Modifier.fillMaxSize()
+            },
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
@@ -671,6 +685,16 @@ private fun PlayerStage(
                     },
                 ),
         )
+
+        if (locked) {
+            LockOverlay(
+                modifier = Modifier.fillMaxSize(),
+                onUnlock = {
+                    locked = false
+                    controlsVisible = true
+                },
+            )
+        }
 
         val introWindow = prefs.skipIntro && !introSkipped && plan.startPositionMs < prefs.introSeconds * 1000L &&
             positionMs in 1_000..(prefs.introSeconds * 1000L)
@@ -783,7 +807,7 @@ private fun PlayerStage(
             )
         }
 
-        if (controlsVisible && !inPip) {
+        if (controlsVisible && !inPip && !locked) {
             // Top bar
             Row(
                 modifier = Modifier
@@ -818,15 +842,16 @@ private fun PlayerStage(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable(onClick = enterPip)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text("画中画", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                TopBarAction("锁定") {
+                    locked = true
+                    controlsVisible = false
                 }
+                Spacer(Modifier.width(6.dp))
+                TopBarAction(if (miniMode) "全屏" else "小窗") {
+                    miniMode = !miniMode
+                }
+                Spacer(Modifier.width(6.dp))
+                TopBarAction("画中画") { enterPip() }
                 Spacer(Modifier.width(8.dp))
             }
 
@@ -972,6 +997,9 @@ private fun PlayerStage(
                     onToggleLandscape = { enabled ->
                         vm.updatePrefs { it.copy(autoLandscape = enabled) }
                     },
+                    onToggleRememberSpeed = { enabled ->
+                        vm.updatePrefs { it.copy(rememberSpeed = enabled) }
+                    },
                     onClose = { morePanel = false },
                 )
             }
@@ -1029,6 +1057,7 @@ private fun PlayerStage(
                     onSpeed = { value ->
                         speed = value
                         vm.setSpeed(value)
+                        vm.updatePrefs { it.copy(lastSpeed = value) }
                         trackPanel = TrackPanel.NONE
                     },
                     onClose = { trackPanel = TrackPanel.NONE },
@@ -1162,6 +1191,19 @@ private fun OptionRow(
         if (selected) {
             Text("✓", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodyMedium)
         }
+    }
+}
+
+@Composable
+private fun TopBarAction(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
     }
 }
 

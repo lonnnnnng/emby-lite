@@ -136,6 +136,7 @@ fun PlayerMorePanel(
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
     onToggleLandscape: (Boolean) -> Unit,
+    onToggleRememberSpeed: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -175,6 +176,11 @@ fun PlayerMorePanel(
                 )
             }
         }
+        OptionRow(
+            label = "记住上次倍速（${prefs.lastSpeed}x）",
+            selected = prefs.rememberSpeed,
+            onClick = { onToggleRememberSpeed(!prefs.rememberSpeed) },
+        )
 
         SectionTitle("播放")
         OptionRow(
