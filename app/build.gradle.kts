@@ -27,26 +27,8 @@ android {
         applicationId = "com.yellowgm.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.6.0"
-
-        // Optional local defaults for the login form. Kept out of the repository:
-        // set them in ~/.gradle/gradle.properties if you want the app to prefill your own server.
-        buildConfigField(
-            "String",
-            "DEFAULT_SERVER",
-            "\"${providers.gradleProperty("embyLiteDefaultServer").orNull.orEmpty()}\"",
-        )
-        buildConfigField(
-            "String",
-            "DEFAULT_USER",
-            "\"${providers.gradleProperty("embyLiteDefaultUser").orNull.orEmpty()}\"",
-        )
-        buildConfigField(
-            "String",
-            "DEFAULT_PASSWORD",
-            "\"${providers.gradleProperty("embyLiteDefaultPassword").orNull.orEmpty()}\"",
-        )
+        versionCode = 12
+        versionName = "1.6.1"
     }
 
     buildTypes {
@@ -70,7 +52,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     packaging {

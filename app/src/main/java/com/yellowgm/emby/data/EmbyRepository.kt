@@ -1,6 +1,5 @@
 package com.yellowgm.emby.data
 
-import com.yellowgm.emby.BuildConfig
 import com.yellowgm.emby.data.ServerRoute
 import kotlinx.coroutines.CoroutineScope
 import java.util.UUID
@@ -15,10 +14,11 @@ class EmbyRepository(
     private val scope: CoroutineScope,
 ) {
 
+    /** Reserved for future first-run hints; the login form now starts empty on purpose. */
     data class Prefill(
-        val serverInput: String = BuildConfig.DEFAULT_SERVER,
-        val username: String = BuildConfig.DEFAULT_USER,
-        val password: String = BuildConfig.DEFAULT_PASSWORD,
+        val serverInput: String = "",
+        val username: String = "",
+        val password: String = "",
     )
 
     private val _accounts = MutableStateFlow<List<StoredAccount>>(emptyList())
@@ -50,11 +50,8 @@ class EmbyRepository(
             val stored = runCatching { store.read() }.getOrDefault(StoredState())
             _autoTranscode.value = stored.autoTranscode
             _playbackPrefs.value = runCatching { store.playbackPrefs() }.getOrDefault(PlaybackPrefs())
-            _prefill.value = Prefill(
-                serverInput = BuildConfig.DEFAULT_SERVER,
-                username = BuildConfig.DEFAULT_USER,
-                password = BuildConfig.DEFAULT_PASSWORD,
-            )
+            // Login form stays blank: no credentials are prefilled anywhere.
+            _prefill.value = Prefill()
             _accounts.value = stored.accounts
             val active = stored.accounts.firstOrNull { it.id == stored.activeId }
                 ?: stored.accounts.firstOrNull()

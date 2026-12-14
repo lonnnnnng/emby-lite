@@ -59,7 +59,6 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(repository: EmbyRepository) {
-    val prefill by repository.prefill.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     val authError by repository.authError.collectAsStateWithLifecycle()
@@ -72,11 +71,6 @@ fun LoginScreen(repository: EmbyRepository) {
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(prefill) {
-        if (server.isBlank()) server = prefill.serverInput
-        if (username.isBlank()) username = prefill.username
-        if (password.isBlank()) password = prefill.password
-    }
     LaunchedEffect(accounts) {
         if (accounts.isEmpty()) showForm = true
     }

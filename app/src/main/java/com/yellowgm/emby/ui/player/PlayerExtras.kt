@@ -5,6 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,89 +137,175 @@ fun PlayerMorePanel(
     modifier: Modifier = Modifier,
     onTimerSelected: (Int) -> Unit,
     onScalingSelected: (Int) -> Unit,
-    onLongPressSpeedSelected: (Float) -> Unit,
     onToggleSkipIntro: (Boolean) -> Unit,
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
-    onOrientationMode: (Int) -> Unit,
-    onToggleRememberSpeed: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF15171F).copy(alpha = 0.96f))
-            .heightIn(max = 420.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp),
+            .widthIn(max = 560.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF16181F).copy(alpha = 0.97f))
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .verticalScroll(rememberScrollState()),
     ) {
-        SectionTitle("定时关闭" + if (timerMinutes > 0) " · 剩余约 ${timerRemainingMinutes.coerceAtLeast(1)} 分钟" else "")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(horizontal = 12.dp)) {
-            listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
-                Pill(
-                    text = if (minutes == 0) "关闭" else "${minutes}分",
-                    selected = timerMinutes == minutes,
-                    onClick = { onTimerSelected(minutes) },
-                )
-            }
-        }
-
-        SectionTitle("画面比例")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(horizontal = 12.dp)) {
-            listOf("适应", "裁剪", "拉伸").forEachIndexed { index, label ->
-                Pill(text = label, selected = scaling == index, onClick = { onScalingSelected(index) })
-            }
-        }
-
-        SectionTitle("长按倍速")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(horizontal = 12.dp)) {
-            listOf(1.5f, 2f, 3f).forEach { factor ->
-                Pill(
-                    text = "${factor}x",
-                    selected = prefs.longPressSpeed == factor,
-                    onClick = { onLongPressSpeedSelected(factor) },
-                )
-            }
-        }
-        OptionRow(
-            label = "记住上次倍速（${prefs.lastSpeed}x）",
-            selected = prefs.rememberSpeed,
-            onClick = { onToggleRememberSpeed(!prefs.rememberSpeed) },
+        // Drag handle: hints that this is a dismissible sheet.
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(bottom = 12.dp)
+                .size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.22f)),
         )
 
-        SectionTitle("播放")
-        OptionRow(
-            label = "跳过片头（前 ${prefs.introSeconds} 秒）",
-            selected = prefs.skipIntro,
-            onClick = { onToggleSkipIntro(!prefs.skipIntro) },
-        )
-        OptionRow(
-            label = if (statsVisible) "隐藏播放统计" else "显示播放统计",
-            selected = statsVisible,
-            onClick = onToggleStats,
-        )
-        SectionTitle("屏幕方向")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(horizontal = 12.dp)) {
-            listOf("跟随视频", "始终横屏", "始终竖屏").forEachIndexed { index, label ->
-                Pill(
-                    text = label,
-                    selected = prefs.orientationMode == index,
-                    onClick = { onOrientationMode(index) },
-                )
-            }
-        }
-        OptionRow(
-            label = if (chapterCount > 0) "章节（$chapterCount）" else "章节（无）",
-            selected = false,
-            enabled = chapterCount > 0,
-            onClick = onOpenChapters,
-        )
-        androidx.compose.material3.TextButton(
-            onClick = onClose,
-            modifier = Modifier.padding(start = 8.dp),
+        PanelSection(
+            title = "定时关闭" +
+                if (timerMinutes > 0) " · 剩余约 ${timerRemainingMinutes.coerceAtLeast(1)} 分钟" else "",
         ) {
-            Text("收起", style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
+                    ChoicePill(
+                        text = if (minutes == 0) "关闭" else "${minutes}分",
+                        selected = timerMinutes == minutes,
+                        onClick = { onTimerSelected(minutes) },
+                    )
+                }
+            }
+        }
+
+        PanelSection(title = "画面比例") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("适应", "裁剪", "拉伸").forEachIndexed { index, label ->
+                    ChoicePill(
+                        text = label,
+                        selected = scaling == index,
+                        onClick = { onScalingSelected(index) },
+                    )
+                }
+            }
+        }
+
+        PanelSection(title = "本片设置") {
+            SwitchRow(
+                title = "跳过片头",
+                subtitle = "前 ${prefs.introSeconds} 秒显示跳过按钮",
+                checked = prefs.skipIntro,
+                onCheckedChange = { onToggleSkipIntro(it) },
+            )
+            SwitchRow(
+                title = "播放统计",
+                subtitle = "显示编码、码率、色彩等信息",
+                checked = statsVisible,
+                onCheckedChange = { onToggleStats() },
+            )
+            ListRow(
+                title = if (chapterCount > 0) "章节" else "章节",
+                subtitle = if (chapterCount > 0) "$chapterCount 个章节" else "当前媒体没有章节",
+                enabled = chapterCount > 0,
+                onClick = onOpenChapters,
+            )
+        }
+
+        TextButton(
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        ) {
+            Text("收起", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+        }
+    }
+}
+
+@Composable
+private fun PanelSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Text(
+            text = title,
+            color = Color.White.copy(alpha = 0.45f),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun ChoicePill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.10f)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = text,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp)
+            Text(subtitle, color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                uncheckedBorderColor = Color.Transparent,
+            ),
+            modifier = Modifier.padding(start = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun ListRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (enabled) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.35f),
+                fontSize = 14.sp,
+            )
+            Text(subtitle, color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
+        }
+        if (enabled) {
+            Text("›", color = Color.White.copy(alpha = 0.5f), fontSize = 20.sp)
         }
     }
 }

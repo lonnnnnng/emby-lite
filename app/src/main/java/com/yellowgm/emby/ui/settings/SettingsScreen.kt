@@ -139,6 +139,58 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(18.dp))
+            Text("播放器与手势", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            SettingsCard {
+                Text("屏幕方向", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                    listOf("跟随视频", "始终横屏", "始终竖屏").forEachIndexed { index, label ->
+                        Button(
+                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(orientationMode = index) } } },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (playbackPrefs.orientationMode == index) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+                Text("长按倍速", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                    listOf(1.5f, 2f, 3f).forEach { factor ->
+                        Button(
+                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(longPressSpeed = factor) } } },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (playbackPrefs.longPressSpeed == factor) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("${factor}x", style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("记住上次倍速", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "当前 ${playbackPrefs.lastSpeed}x",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = playbackPrefs.rememberSpeed,
+                        onCheckedChange = { enabled ->
+                            scope.launch { repository.updatePlaybackPrefs { it.copy(rememberSpeed = enabled) } }
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
             Text("流媒体与画质", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
@@ -205,7 +257,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby Lite 1.6.0",
+                "Emby Lite 1.6.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

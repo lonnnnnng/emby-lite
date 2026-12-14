@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -537,8 +539,9 @@ private fun PlayerStage(
     }
 
     // Auto-hide controls while playing.
-    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel) {
-        if (controlsVisible && playing && seekPreview == null && trackPanel == TrackPanel.NONE) {
+    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible) {
+        val anyPanelOpen = trackPanel != TrackPanel.NONE || morePanel || chaptersVisible
+        if (controlsVisible && playing && seekPreview == null && !anyPanelOpen) {
             delay(3500)
             controlsVisible = false
         }
@@ -704,9 +707,14 @@ private fun PlayerStage(
             )
         }
 
-        val introWindow = prefs.skipIntro && !introSkipped && plan.startPositionMs < prefs.introSeconds * 1000L &&
+        // Only offer the skip chips when the clip is long enough that an intro/outro
+        // window makes sense; otherwise a 60s test clip would show "skip outro" forever.
+        val introUsable = durationMs > prefs.introSeconds * 2_000L
+        val outroUsable = durationMs > prefs.outroSeconds * 2_000L
+        val introWindow = prefs.skipIntro && !introSkipped && introUsable &&
+            plan.startPositionMs < prefs.introSeconds * 1000L &&
             positionMs in 1_000..(prefs.introSeconds * 1000L)
-        val outroWindow = !outroDismissed && durationMs > 0 &&
+        val outroWindow = !outroDismissed && outroUsable &&
             positionMs in (durationMs - prefs.outroSeconds * 1000L)..(durationMs - 1_000L)
 
         if (introWindow) {
@@ -1033,10 +1041,6 @@ private fun PlayerStage(
                         vm.updatePrefs { it.copy(scaling = index) }
                         morePanel = false
                     },
-                    onLongPressSpeedSelected = { factor ->
-                        vm.updatePrefs { it.copy(longPressSpeed = factor) }
-                        morePanel = false
-                    },
                     onToggleSkipIntro = { enabled ->
                         vm.updatePrefs { it.copy(skipIntro = enabled) }
                     },
@@ -1047,12 +1051,6 @@ private fun PlayerStage(
                     onOpenChapters = {
                         chaptersVisible = true
                         morePanel = false
-                    },
-                    onOrientationMode = { mode ->
-                        vm.updatePrefs { it.copy(orientationMode = mode) }
-                    },
-                    onToggleRememberSpeed = { enabled ->
-                        vm.updatePrefs { it.copy(rememberSpeed = enabled) }
                     },
                     onClose = { morePanel = false },
                 )
@@ -1137,12 +1135,19 @@ private fun TrackPanelContent(
 ) {
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF15171F).copy(alpha = 0.96f))
-            .padding(vertical = 10.dp),
+            .widthIn(max = 560.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF16181F).copy(alpha = 0.97f))
+            .padding(horizontal = 18.dp, vertical = 10.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(bottom = 10.dp)
+                .size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.22f)),
+        )
         when (panel) {
             TrackPanel.AUDIO -> {
                 PanelTitle("音轨")
@@ -1199,9 +1204,9 @@ private fun TrackPanelContent(
 private fun PanelTitle(text: String) {
     Text(
         text = text,
-        color = Color.White.copy(alpha = 0.6f),
-        style = MaterialTheme.typography.labelSmall,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        color = Color.White.copy(alpha = 0.45f),
+        fontSize = 11.sp,
+        modifier = Modifier.padding(bottom = 6.dp),
     )
 }
 
@@ -1209,9 +1214,9 @@ private fun PanelTitle(text: String) {
 private fun PanelEmpty(text: String) {
     Text(
         text = text,
-        color = Color.White.copy(alpha = 0.45f),
-        style = MaterialTheme.typography.labelSmall,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        color = Color.White.copy(alpha = 0.42f),
+        fontSize = 12.sp,
+        modifier = Modifier.padding(vertical = 8.dp),
     )
 }
 
@@ -1225,25 +1230,28 @@ private fun OptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            color = if (!enabled) {
-                Color.White.copy(alpha = 0.35f)
-            } else if (selected) {
-                MaterialTheme.colorScheme.secondary
-            } else {
-                Color.White
+            color = when {
+                !enabled -> Color.White.copy(alpha = 0.32f)
+                selected -> Color.White
+                else -> Color.White.copy(alpha = 0.88f)
             },
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 14.sp,
             modifier = Modifier.weight(1f),
             maxLines = 1,
         )
         if (selected) {
-            Text("✓", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodyMedium)
+            Text("✓", color = MaterialTheme.colorScheme.secondary, fontSize = 14.sp)
         }
     }
 }
