@@ -301,7 +301,7 @@ private fun AccountPicker(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = account.userName.take(1).uppercase().ifBlank { "?" },
+                        text = account.displayName.take(1).uppercase().ifBlank { "?" },
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                     )
@@ -309,13 +309,16 @@ private fun AccountPicker(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = account.userName,
+                        text = account.displayName,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = listOfNotNull(account.serverName, account.serverUrl.replace("http://", "").replace("https://", ""))
-                            .joinToString(" · "),
+                        text = listOfNotNull(
+                            account.alias.takeIf { it.isNotBlank() }?.let { account.userName },
+                            account.serverName,
+                            account.serverUrl.replace("http://", "").replace("https://", ""),
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

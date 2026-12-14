@@ -27,7 +27,11 @@ data class StoredAccount(
     val token: String = "",
     val deviceId: String = "",
     val lastUsedAt: Long = 0,
+    /** Optional user-defined label shown instead of the account name. */
+    val alias: String = "",
 ) {
+    val displayName: String get() = alias.ifBlank { userName }
+
     fun toSession(): Session = Session(
         serverUrl = serverUrl,
         userId = userId,

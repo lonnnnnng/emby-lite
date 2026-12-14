@@ -10,6 +10,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.ui.accounts.AddAccountScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
 import com.yellowgm.emby.ui.browse.LibraryScreen
 import com.yellowgm.emby.ui.detail.DetailScreen
@@ -28,6 +29,7 @@ object Routes {
     const val PLAYER = "player/{itemId}?title={title}"
     const val SETTINGS = "settings"
     const val SEARCH = "search"
+    const val ADD_ACCOUNT = "add-account"
     const val FAVORITES = "favorites"
 
     fun library(libraryId: String, title: String, type: String): String {
@@ -137,6 +139,14 @@ fun EmbyNavHost(repository: EmbyRepository) {
             SettingsScreen(
                 repository = repository,
                 onBack = { navController.popBackStack() },
+                onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
+            )
+        }
+        composable(Routes.ADD_ACCOUNT) {
+            AddAccountScreen(
+                repository = repository,
+                onBack = { navController.popBackStack() },
+                onAdded = { navController.popBackStack() },
             )
         }
         composable(Routes.SEARCH) {

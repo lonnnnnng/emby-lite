@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -55,12 +56,17 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(repository: EmbyRepository, onBack: () -> Unit) {
+fun SettingsScreen(
+    repository: EmbyRepository,
+    onBack: () -> Unit,
+    onAddAccount: () -> Unit = {},
+) {
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val autoTranscode by repository.autoTranscode.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     var removeTarget by remember { mutableStateOf<StoredAccount?>(null) }
+    var renameTarget by remember { mutableStateOf<StoredAccount?>(null) }
     val scope = rememberCoroutineScope()
 
     BackHandler { onBack() }
@@ -101,8 +107,13 @@ fun SettingsScreen(repository: EmbyRepository, onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("账号管理", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { scope.launch { repository.signOut() } }) {
-                    Text("退出当前", style = MaterialTheme.typography.labelSmall)
+                Row {
+                    TextButton(onClick = onAddAccount) {
+                        Text("+ 添加", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = { scope.launch { repository.signOut() } }) {
+                        Text("退出当前", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -116,6 +127,7 @@ fun SettingsScreen(repository: EmbyRepository, onBack: () -> Unit) {
                         busy = busy,
                         onSwitch = { scope.launch { repository.switchTo(account.id) } },
                         onRemove = { removeTarget = account },
+                        onRename = { renameTarget = account },
                     )
                 }
             }
@@ -148,11 +160,45 @@ fun SettingsScreen(repository: EmbyRepository, onBack: () -> Unit) {
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby Lite 1.2.0",
+                "Emby Lite 1.3.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+
+    renameTarget?.let { target ->
+        var draft by remember(target.id) { mutableStateOf(target.alias) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("设置备注名") },
+            text = {
+                Column {
+                    Text(
+                        "只影响本机列表显示，不会修改服务器上的用户名。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        label = { Text("备注名") },
+                        placeholder = { Text(target.userName) },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch { repository.renameAccount(target.id, draft) }
+                    renameTarget = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+        )
     }
 
     removeTarget?.let { target ->
@@ -182,6 +228,7 @@ private fun AccountRow(
     busy: Boolean,
     onSwitch: () -> Unit,
     onRemove: () -> Unit,
+    onRename: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -211,13 +258,16 @@ private fun AccountRow(
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = account.userName,
+                text = account.displayName,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = listOfNotNull(account.serverName, account.serverUrl.replace("http://", "").replace("https://", ""))
-                    .joinToString(" · "),
+                text = listOfNotNull(
+                    account.alias.takeIf { it.isNotBlank() }?.let { account.userName },
+                    account.serverName,
+                    account.serverUrl.replace("http://", "").replace("https://", ""),
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -240,6 +290,9 @@ private fun AccountRow(
                         color = MaterialTheme.colorScheme.secondary,
                     )
                     Spacer(Modifier.width(4.dp))
+                }
+                TextButton(onClick = onRename) {
+                    Text("备注", style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(onClick = onRemove) {
                     Text("移除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)

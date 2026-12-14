@@ -56,11 +56,11 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`releases/emby-lite-v1.2.0.apk`（正式签名，2.7 MB）
+- 最新：`releases/emby-lite-v1.3.0.apk`（正式签名，2.7 MB）
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-adb install releases/emby-lite-v1.2.0.apk
+adb install releases/emby-lite-v1.3.0.apk
 ```
 
 ## 构建 & 安装
@@ -96,6 +96,7 @@ adb shell am start -n com.yellowgm.emby/.MainActivity
 - 搜索（输入 Peppa 命中大量单集）✅
 - 收藏/取消（服务端 IsFavorite 翻转，收藏页列表联动）✅
 - 多账号：手动录入（错误地址报「连接被拒绝」）、登录保存、退出后账号列表、一键切换、重复登录去重、移除账号、重启自动恢复 ✅
+- 设置页添加服务器 + 账号备注名（含空格，列表/选择器均显示备注名，副标题保留真实用户名）✅
 - 手势：双击快进 +10s、横向拖动 seek、音量 5→9/13、亮度 0.5→0.75 ✅
 - 画中画：按钮手动进入 + Home 键自动进入（`mLastReportedPictureInPictureMode=true`）✅
 - 字幕渲染管线：用本地 HTTP SRT/VTT 侧载验证，ExoPlayer `onCues` 收到 `SRT CUE VISIBLE` / `VTT PIPELINE OK` ✅（该服务器媒体本身无字幕轨，面板正确显示"没有内嵌或外挂字幕"）

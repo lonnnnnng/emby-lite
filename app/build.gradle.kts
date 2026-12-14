@@ -27,8 +27,8 @@ android {
         applicationId = "com.yellowgm.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         // Optional local defaults for the login form. Kept out of the repository:
         // set them in ~/.gradle/gradle.properties if you want the app to prefill your own server.

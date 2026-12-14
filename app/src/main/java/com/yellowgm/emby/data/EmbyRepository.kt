@@ -117,8 +117,10 @@ class EmbyRepository(
                 deviceId = deviceId,
                 lastUsedAt = System.currentTimeMillis(),
             )
-            upsert(account, active = true)
-            val session = account.toSession()
+            val existingAlias = _accounts.value.firstOrNull { it.id == account.id }?.alias.orEmpty()
+            val merged = account.copy(alias = existingAlias)
+            upsert(merged, active = true)
+            val session = merged.toSession()
             _session.value = session
             return session
         } catch (t: Throwable) {
@@ -171,6 +173,18 @@ class EmbyRepository(
         _session.value = null
         scope.launch { store.setActiveId(null) }
     }
+
+    /** Renames the account with a custom label; blank clears it back to the user name. */
+    suspend fun renameAccount(accountId: String, alias: String) {
+        val list = _accounts.value.map {
+            if (it.id == accountId) it.copy(alias = alias.trim()) else it
+        }
+        _accounts.value = list
+        store.saveAccounts(list, activeAccountId())
+    }
+
+    private fun activeAccountId(): String? =
+        _session.value?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
 
     suspend fun removeAccount(accountId: String) {
         val remaining = _accounts.value.filterNot { it.id == accountId }
