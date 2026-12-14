@@ -505,14 +505,45 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        /** Accepts "ip:port", "http://host:8096" or a URL with trailing slashes. */
+        /**
+         * Accepts "ip:port", "http://host:8096" or a URL with trailing slashes.
+         *
+         * When the scheme is missing we pick one instead of always assuming plain http:
+         * LAN/loopback addresses keep http (Emby's default 8096), while public domains
+         * default to https so a reverse proxy served over TLS is not hit with a wrong
+         * request (which surfaces as HTTP 405).
+         */
         fun normalizeBase(input: String): String {
             val trimmed = input.trim().trimEnd('/')
             return when {
                 trimmed.startsWith("http://", ignoreCase = true) ||
                     trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-                else -> "http://$trimmed"
+                trimmed.isBlank() -> trimmed
+                looksLikeLocalHost(trimmed) -> "http://$trimmed"
+                else -> "https://$trimmed"
             }
+        }
+
+        /** True for IPs in private ranges, loopback, and hostnames without a dot. */
+        private fun looksLikeLocalHost(value: String): Boolean {
+            val host = value
+                .substringAfter("://")
+                .substringBefore('/')
+                .substringBefore(':')
+                .lowercase()
+            if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan")) return true
+            val octets = host.split('.').mapNotNull { it.toIntOrNull() }
+            if (octets.size == 4 && octets.all { it in 0..255 }) {
+                val first = octets[0]
+                val second = octets[1]
+                return first == 10 ||
+                    first == 127 ||
+                    (first == 192 && second == 168) ||
+                    (first == 172 && second in 16..31) ||
+                    (first == 169 && second == 254)
+            }
+            // bare hostnames such as "emby" or "nas" are LAN names
+            return !host.contains('.')
         }
     }
 }

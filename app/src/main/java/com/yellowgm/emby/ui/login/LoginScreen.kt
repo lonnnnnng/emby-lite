@@ -155,7 +155,6 @@ fun LoginScreen(repository: EmbyRepository) {
                     value = server,
                     onValueChange = { server = it },
                     label = { Text("服务器地址") },
-                    placeholder = { Text("192.168.1.100:8096") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),

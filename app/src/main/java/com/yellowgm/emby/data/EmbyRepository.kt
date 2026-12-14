@@ -115,6 +115,14 @@ class EmbyRepository(
             }
     }
 
+    /** True when the failure is likely caused by the scheme rather than the credentials. */
+    private fun schemeLooksWrong(error: Throwable): Boolean = when (error) {
+        is EmbyException -> error.code in 400..405 || error.code == 501
+        is javax.net.ssl.SSLException -> true
+        is java.io.IOException -> error.message?.contains("SSL", ignoreCase = true) == true
+        else -> false
+    }
+
     private suspend fun signOutIfCurrent(accountId: String, message: String? = null) {
         if (currentAccountId() == accountId) {
             _session.value = null
@@ -127,9 +135,22 @@ class EmbyRepository(
         _busy.value = true
         _authError.value = null
         try {
-            val base = EmbyApi.normalizeBase(serverInput)
+            var base = EmbyApi.normalizeBase(serverInput)
             require(base.isNotBlank()) { "请填写服务器地址" }
-            val info = api.publicInfo(base)
+            val info = run {
+                val first = runCatching { api.publicInfo(base) }
+                val error = first.exceptionOrNull()
+                if (error != null && base.startsWith("https://", ignoreCase = true) && schemeLooksWrong(error)) {
+                    // Reverse proxies often accept only one scheme; retry the other one once
+                    // instead of surfacing a confusing HTTP 405.
+                    val fallback = "http://" + base.removePrefix("https://")
+                    android.util.Log.w("EmbyDebug", "https failed (${error.message}), retrying $fallback")
+                    base = fallback
+                    api.publicInfo(fallback)
+                } else {
+                    first.getOrThrow()
+                }
+            }
             val deviceId = store.deviceId()
             val auth = api.authenticate(base, username.trim(), password, deviceId)
             val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", base)
