@@ -16,9 +16,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +70,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -846,17 +850,25 @@ private fun PlayerStage(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                TopBarAction("锁定") {
-                    locked = true
-                    controlsVisible = false
+                TopBarIcon(
+                    description = "锁定",
+                    onClick = {
+                        locked = true
+                        controlsVisible = false
+                    },
+                ) { tint ->
+                    LockGlyph(Modifier.size(20.dp), tint)
+                }
+                TopBarIcon(
+                    description = if (miniMode) "全屏" else "小窗",
+                    onClick = { miniMode = !miniMode },
+                ) { tint ->
+                    MiniWindowGlyph(Modifier.size(20.dp), tint, expanded = miniMode)
+                }
+                TopBarIcon(description = "画中画", onClick = { enterPip() }) { tint ->
+                    PictureInPictureGlyph(Modifier.size(20.dp), tint)
                 }
                 Spacer(Modifier.width(6.dp))
-                TopBarAction(if (miniMode) "全屏" else "小窗") {
-                    miniMode = !miniMode
-                }
-                Spacer(Modifier.width(6.dp))
-                TopBarAction("画中画") { enterPip() }
-                Spacer(Modifier.width(8.dp))
             }
 
             // Center play/pause
@@ -886,78 +898,116 @@ private fun PlayerStage(
                     .padding(horizontal = 18.dp)
                     .padding(top = 24.dp, bottom = 14.dp),
             ) {
+                // Progress row: current time, thin seek bar, duration (GSY-style compact row).
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = formatClock(seekPreview ?: positionMs),
                         color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 12.sp,
+                        modifier = Modifier.width(58.dp),
+                    )
+                    SeekTrack(
+                        progress = if (durationMs > 0) {
+                            ((seekPreview ?: positionMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f,
+                        buffered = 0f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                            .padding(horizontal = 4.dp),
+                        onSeek = { fraction ->
+                            val target = (fraction * durationMs).toLong()
+                            seekPreview = target
+                            player.seekTo(target)
+                        },
+                        onSeekFinished = {
+                            seekPreview = null
+                            controlsVisible = true
+                        },
                     )
                     Text(
                         text = formatClock(durationMs),
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.width(58.dp),
+                        textAlign = TextAlign.End,
                     )
                 }
-                Slider(
-                    value = (seekPreview ?: positionMs).toFloat(),
-                    onValueChange = {
-                        seekPreview = it.toLong()
-                        player.seekTo(it.toLong())
-                    },
-                    onValueChangeFinished = {
-                        seekPreview = null
-                        controlsVisible = true
-                    },
-                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                    ),
-                )
+
+                Spacer(Modifier.height(4.dp))
+
+                // Action row: icon buttons with small labels, mirroring GSY's control bar.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ControlChip(
-                        label = "音轨",
-                        value = plan.audioTracks.firstOrNull { it.index == selectedAudio }?.label?.substringAfter("· ")?.trim()
-                            ?: "默认",
-                        enabled = true,
+                    ControlIconButton(
+                        label = plan.audioTracks.firstOrNull { it.index == selectedAudio }?.language
+                            ?.uppercase()
+                            ?.takeIf { it != "UND" }
+                            ?: "音轨",
+                        active = trackPanel == TrackPanel.AUDIO,
                         onClick = {
                             trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
                         },
-                    )
-                    ControlChip(
-                        label = "字幕",
-                        value = plan.subtitleTracks.firstOrNull { it.index == selectedSubtitle }?.label
-                            ?: if (plan.subtitleTracks.isEmpty()) "无" else "关",
-                        enabled = true,
+                    ) { tint ->
+                        AudioTrackGlyph(Modifier.size(22.dp), tint)
+                    }
+                    Spacer(Modifier.width(18.dp))
+                    ControlIconButton(
+                        label = if (plan.subtitleTracks.isEmpty()) "字幕" else if (selectedSubtitle == null) "关" else "开",
+                        active = selectedSubtitle != null,
                         onClick = {
                             trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
                         },
-                    )
-                    ControlChip(
-                        label = "倍速",
-                        value = formatSpeed(speed),
-                        enabled = true,
+                    ) { tint ->
+                        SubtitleGlyph(Modifier.size(22.dp), tint)
+                    }
+                    Spacer(Modifier.width(18.dp))
+                    ControlIconButton(
+                        label = formatSpeed(speed),
+                        active = speed != 1f,
                         onClick = {
                             trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
                         },
-                    )
-                    ControlChip(
+                    ) { tint ->
+                        Text(
+                            text = formatSpeed(speed).removeSuffix("x"),
+                            color = tint,
+                            fontSize = 12.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (timerMinutes > 0) {
+                        Text(
+                            text = "定时 ${timerMinutes}分",
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    ControlIconButton(
                         label = "更多",
-                        value = if (timerMinutes > 0) "${timerMinutes}分" else "⋯",
-                        enabled = true,
+                        active = morePanel,
                         onClick = {
                             morePanel = !morePanel
                             chaptersVisible = false
                         },
-                    )
-                    Spacer(Modifier.weight(1f))
+                    ) { tint ->
+                        Canvas(Modifier.size(22.dp)) {
+                            val r = size.width * 0.12f
+                            val cx = size.width / 2f
+                            listOf(0.25f, 0.5f, 0.75f).forEach { ratio ->
+                                drawCircle(tint, r, Offset(cx, size.height * ratio))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1199,15 +1249,94 @@ private fun OptionRow(
 }
 
 @Composable
-private fun TopBarAction(label: String, onClick: () -> Unit) {
+private fun TopBarIcon(
+    description: String,
+    onClick: () -> Unit,
+    content: @Composable (tint: Color) -> Unit,
+) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .size(34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.12f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+        content(Color.White.copy(alpha = 0.92f))
+    }
+}
+
+/** Compact seek bar: 4dp rounded track, tiny thumb, drag anywhere to scrub. */
+@Composable
+private fun SeekTrack(
+    progress: Float,
+    buffered: Float,
+    modifier: Modifier = Modifier,
+    onSeek: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    BoxWithConstraints(
+        modifier = modifier.pointerInput(Unit) {
+            // Press anywhere to seek, keep scrubbing while dragged.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                onSeek(down.position.x / size.width.toFloat())
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        onSeekFinished()
+                        break
+                    }
+                    onSeek(change.position.x / size.width.toFloat())
+                    change.consume()
+                }
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawSeekTrack(
+                progress = progress,
+                buffered = buffered,
+                trackColor = Color.White.copy(alpha = 0.24f),
+                bufferedColor = Color.White.copy(alpha = 0.38f),
+                progressColor = primary,
+                thumbColor = Color.White,
+                trackHeight = 4.dp.toPx(),
+                thumbRadius = 6.dp.toPx(),
+            )
+        }
+    }
+}
+
+/** Player action button: small glyph above a compact label, GSY-style. */
+@Composable
+private fun ControlIconButton(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    content: @Composable (tint: Color) -> Unit,
+) {
+    val tint = if (active) MaterialTheme.colorScheme.secondary else Color.White
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            content(tint)
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = tint.copy(alpha = if (active) 1f else 0.82f),
+            fontSize = 10.sp,
+            maxLines = 1,
+        )
     }
 }
 
