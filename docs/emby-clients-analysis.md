@@ -1,7 +1,7 @@
 # Emby Android 开源客户端 · 接口实现分析
 
 调研日期：2026-12-14
-样本：9 个开源客户端（全部浅克隆到 `/tmp/emby-clients/`，`--depth 1`）
+样本：9 个开源客户端（浅克隆，`--depth 1`；源码现放在仓库根目录的 `refs/`，已加入 `.gitignore` 不入库）
 目的：梳理各家 Emby HTTP 接口用法与播放实现，找出本项目（`com.lonnnnnng.emby`，代号 Emby Lite）可借鉴的点。
 
 ---
@@ -305,8 +305,12 @@
 
 ## 6. 复现方式
 
+源码位置：`refs/`（本地参考，不参与版本控制；`refs/README.md` 有索引与许可证说明）
+
+如需重新克隆：
+
 ```bash
-mkdir -p /tmp/emby-clients && cd /tmp/emby-clients
+mkdir -p refs && cd refs
 git clone --depth 1 https://github.com/Moonfin-Client/Moonfin-Core moonfin
 git clone --depth 1 https://github.com/GhostenEditor/Ghosten-Player ghosten
 git clone --depth 1 https://github.com/zzzwannasleep/LinPlayer linplayer

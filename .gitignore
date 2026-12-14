@@ -32,3 +32,6 @@ Thumbs.db
 # Release artifacts (built APKs are published to GitHub Releases, never committed)
 releases/
 *.apk
+
+# Reference implementations (cloned for study only, never committed)
+refs/
