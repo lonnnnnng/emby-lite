@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package com.yellowgm.emby.ui.player
 
 import android.app.Activity
@@ -21,7 +23,6 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -95,7 +96,9 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.ui.common.ErrorState
@@ -107,8 +110,8 @@ import com.yellowgm.emby.ui.player.PlayerMorePanel
 import com.yellowgm.emby.ui.player.SkipChip
 import com.yellowgm.emby.ui.player.StatsOverlay
 import com.yellowgm.emby.ui.player.buildStats
-import com.yellowgm.emby.data.PlaybackPrefs
-import com.yellowgm.emby.data.ChapterMarker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -139,6 +142,8 @@ class PlayerViewModel(
     private var item: com.yellowgm.emby.data.EmbyItem? = null
     private var started = false
     private var forceTranscodeNext = repository.autoTranscode.value
+    private var resolveJob: Job? = null
+    private var resolveRequestId = 0L
 
     init {
         reload(forceTranscode = repository.shouldForceTranscode())
@@ -148,19 +153,46 @@ class PlayerViewModel(
         forceTranscodeNext = forceTranscode
         _state.value = _state.value.copy(loading = true, error = null, notice = null)
         started = false
-        viewModelScope.launch {
-            runCatching {
+        resolvePlayback(
+            forceTranscode = forceTranscode,
+            audioIndex = _state.value.selectedAudioIndex,
+            subtitleIndex = _state.value.selectedSubtitleIndex,
+        )
+    }
+
+    private fun resolvePlayback(
+        forceTranscode: Boolean,
+        audioIndex: Int?,
+        subtitleIndex: Int?,
+        resumePositionMs: Long? = null,
+    ) {
+        val requestId = ++resolveRequestId
+        resolveJob?.cancel()
+        resolveJob = viewModelScope.launch {
+            try {
                 val detail = item ?: repository.item(itemId).also { item = it }
-                repository.resolvePlayback(
+                val plan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
-                    audioStreamIndex = _state.value.selectedAudioIndex,
-                    subtitleStreamIndex = _state.value.selectedSubtitleIndex,
+                    audioStreamIndex = audioIndex,
+                    subtitleStreamIndex = subtitleIndex,
                 )
-            }.onSuccess { plan ->
-                _state.value = _state.value.copy(loading = false, plan = plan)
-            }.onFailure {
-                _state.value = _state.value.copy(loading = false, error = it.userMessage())
+                if (requestId != resolveRequestId) return@launch
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = null,
+                    plan = if (resumePositionMs != null) {
+                        plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
+                    } else {
+                        plan
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestId == resolveRequestId) {
+                    _state.value = _state.value.copy(loading = false, error = error.userMessage())
+                }
             }
         }
     }
@@ -177,24 +209,12 @@ class PlayerViewModel(
             resumePositionMs = currentPositionMs,
         )
         started = false
-        viewModelScope.launch {
-            runCatching {
-                val detail = item ?: repository.item(itemId).also { item = it }
-                repository.resolvePlayback(
-                    item = detail,
-                    forceTranscode = forceTranscodeNext || plan.transcode,
-                    audioStreamIndex = audioIndex,
-                    subtitleStreamIndex = subtitleIndex,
-                )
-            }.onSuccess { newPlan ->
-                _state.value = _state.value.copy(
-                    loading = false,
-                    plan = newPlan.copy(startPositionMs = currentPositionMs.coerceAtLeast(0)),
-                )
-            }.onFailure {
-                _state.value = _state.value.copy(loading = false, error = it.userMessage())
-            }
-        }
+        resolvePlayback(
+            forceTranscode = forceTranscodeNext || plan.transcode,
+            audioIndex = audioIndex,
+            subtitleIndex = subtitleIndex,
+            resumePositionMs = currentPositionMs,
+        )
     }
 
     fun clearResume() {
@@ -1295,7 +1315,7 @@ private fun SeekTrack(
     onSeekFinished: () -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    BoxWithConstraints(
+    Box(
         modifier = modifier.pointerInput(Unit) {
             // Press anywhere to seek, keep scrubbing while dragged.
             awaitEachGesture {

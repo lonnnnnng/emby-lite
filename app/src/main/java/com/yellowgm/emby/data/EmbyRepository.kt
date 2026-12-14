@@ -72,22 +72,28 @@ class EmbyRepository(
         val session = account.toSession()
         runCatching { api.currentUser(session) }
             .onSuccess { user ->
-                runCatching { api.publicInfo(session.serverUrl) }.onSuccess { info ->
-                    _session.value = _session.value?.copy(
-                        serverName = info.serverName,
-                        serverVersion = info.version,
-                        serverId = info.id,
-                    )
-                }
-                val refreshed = account.copy(userName = user.name ?: account.userName, lastUsedAt = System.currentTimeMillis())
+                val info = runCatching { api.publicInfo(session.serverUrl) }.getOrNull()
+                val refreshed = account.copy(
+                    userName = user.name ?: account.userName,
+                    serverName = info?.serverName ?: account.serverName,
+                    serverVersion = info?.version ?: account.serverVersion,
+                    serverId = info?.id ?: account.serverId,
+                    lastUsedAt = System.currentTimeMillis(),
+                )
                 upsert(refreshed, active = true)
-                _session.value = refreshed.copy().toSession()
+                _session.value = refreshed.toSession()
             }
             .onFailure { error ->
                 if (error is EmbyException && (error.code == 401 || error.code == 403)) {
                     if (account.password.isNotBlank()) {
                         runCatching { api.authenticate(account.serverUrl, account.userName, account.password, account.deviceId) }
-                            .onSuccess { auth -> persistLogin(account, auth) }
+                            .onSuccess { auth ->
+                                if (auth.accessToken.isBlank()) {
+                                    signOutIfCurrent(account.id, "登录响应缺少 AccessToken")
+                                } else {
+                                    persistLogin(account, auth)
+                                }
+                            }
                             .onFailure { signOutIfCurrent(account.id, "登录已过期，请重新输入密码") }
                     } else {
                         signOutIfCurrent(account.id, "登录已过期，请重新输入密码")
@@ -97,7 +103,7 @@ class EmbyRepository(
     }
 
     private suspend fun signOutIfCurrent(accountId: String, message: String? = null) {
-        if (_session.value?.let { accountId == StoredAccount.idOf(it.serverUrl, it.userId) } == true) {
+        if (currentAccountId() == accountId) {
             _session.value = null
         }
         if (message != null) _authError.value = message
@@ -164,6 +170,7 @@ class EmbyRepository(
             val info = runCatching { api.publicInfo(current.serverUrl) }.getOrNull()
             val auth = api.authenticate(current.serverUrl, current.userName, current.password, deviceId)
             val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", current.serverUrl)
+            check(auth.accessToken.isNotBlank()) { "登录响应缺少 AccessToken" }
             current = current.copy(
                 token = auth.accessToken,
                 deviceId = deviceId,
@@ -197,12 +204,19 @@ class EmbyRepository(
         store.saveAccounts(list, activeAccountId())
     }
 
-    private fun activeAccountId(): String? =
-        _session.value?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
+    private fun accountIdForSession(session: Session): String =
+        _accounts.value.firstOrNull { account ->
+            account.userId == session.userId &&
+                (account.serverUrl == session.serverUrl || account.routes.any { it.url == session.serverUrl })
+        }?.id ?: StoredAccount.idOf(session.serverUrl, session.userId)
+
+    private fun currentAccountId(): String? = _session.value?.let(::accountIdForSession)
+
+    private fun activeAccountId(): String? = currentAccountId()
 
     suspend fun removeAccount(accountId: String) {
         val remaining = _accounts.value.filterNot { it.id == accountId }
-        val currentId = _session.value?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
+        val currentId = currentAccountId()
         val activeId = if (currentId == accountId) null else currentId
         _accounts.value = remaining
         if (currentId == accountId) _session.value = null
@@ -215,14 +229,14 @@ class EmbyRepository(
      */
     fun scopeSwitchForOpen(accountId: String, action: () -> Unit) {
         val current = _session.value
-        val currentId = current?.let { StoredAccount.idOf(it.serverUrl, it.userId) }
+        val currentId = current?.let(::accountIdForSession)
         if (currentId == accountId) {
             action()
             return
         }
         scope.launch {
             switchTo(accountId)
-            if (session.value != null) action()
+            if (currentAccountId() == accountId) action()
         }
     }
 
@@ -242,12 +256,13 @@ class EmbyRepository(
 
     suspend fun removeRoute(accountId: String, routeId: String) {
         val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
+        val isCurrentAccount = currentAccountId() == account.id
         val updated = account.copy(
             routes = account.routes.filterNot { it.id == routeId },
             activeRouteId = account.activeRouteId?.takeIf { it != routeId },
         )
-        upsert(updated, active = _session.value?.let { it.serverUrl == account.serverUrl } ?: false)
-        if (_session.value?.serverUrl == account.effectiveUrl || _session.value != null) {
+        upsert(updated, active = isCurrentAccount)
+        if (isCurrentAccount) {
             _session.value = updated.toSession()
         }
     }
@@ -268,9 +283,13 @@ class EmbyRepository(
             if (pwd.isNotBlank()) {
                 runCatching { api.authenticate(target.serverUrl, updated.userName, pwd, updated.deviceId) }
                     .onSuccess { auth ->
-                        val refreshed = updated.copy(token = auth.accessToken)
-                        upsert(refreshed, active = true)
-                        _session.value = refreshed.toSession()
+                        if (auth.accessToken.isBlank()) {
+                            _authError.value = "登录响应缺少 AccessToken"
+                        } else {
+                            val refreshed = updated.copy(token = auth.accessToken)
+                            upsert(refreshed, active = true)
+                            _session.value = refreshed.toSession()
+                        }
                     }
                     .onFailure { err -> _authError.value = err.message }
             } else {
@@ -297,10 +316,12 @@ class EmbyRepository(
     }
 
     private suspend fun upsert(account: StoredAccount, active: Boolean) {
+        // 更新非当前账号线路时仍保留当前会话对应的 ID，避免重启后恢复到错误账号。
+        val currentId = currentAccountId()
         val list = _accounts.value.filterNot { it.id == account.id } + account
         val sorted = list.sortedByDescending { it.lastUsedAt }
         _accounts.value = sorted
-        store.saveAccounts(sorted, if (active) account.id else null)
+        store.saveAccounts(sorted, if (active) account.id else currentId)
     }
 
     private suspend fun persistLogin(account: StoredAccount, auth: AuthResult) {
@@ -499,7 +520,7 @@ class EmbyRepository(
             serverVersion = info.version,
             serverId = info.id,
         )
-        val accountId = StoredAccount.idOf(session.serverUrl, session.userId)
+        val accountId = accountIdForSession(session)
         _accounts.value.firstOrNull { it.id == accountId }?.let { account ->
             upsert(
                 account.copy(

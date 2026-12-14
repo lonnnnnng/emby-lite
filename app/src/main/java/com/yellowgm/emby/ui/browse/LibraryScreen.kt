@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -48,6 +49,7 @@ import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -68,6 +70,7 @@ class LibraryViewModel(
         val loading: Boolean = true,
         val loadingMore: Boolean = false,
         val error: String? = null,
+        val loadMoreError: String? = null,
         val items: List<EmbyItem> = emptyList(),
         val total: Int = 0,
         val canLoadMore: Boolean = false,
@@ -81,6 +84,7 @@ class LibraryViewModel(
     val state: androidx.compose.runtime.State<UiState> get() = _state
 
     private var job: Job? = null
+    private var requestId = 0L
 
     init {
         load(reset = true)
@@ -88,17 +92,25 @@ class LibraryViewModel(
 
     fun load(reset: Boolean) {
         val level = stack.last()
+        if (!reset && (_state.value.loadingMore || !_state.value.canLoadMore)) return
+        val currentRequestId = ++requestId
+        job?.cancel()
         if (reset) {
             startIndex = 0
-            _state.value = _state.value.copy(loading = true, loadingMore = false, error = null, level = level, canGoUp = stack.size > 1)
+            _state.value = _state.value.copy(
+                loading = true,
+                loadingMore = false,
+                error = null,
+                loadMoreError = null,
+                level = level,
+                canGoUp = stack.size > 1,
+            )
         } else {
-            if (_state.value.loadingMore || !_state.value.canLoadMore) return
-            _state.value = _state.value.copy(loadingMore = true)
+            _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
         }
-        job?.cancel()
         job = viewModelScope.launch {
-            runCatching {
-                repository.items(
+            try {
+                val result = repository.items(
                     parentId = level.id,
                     includeItemTypes = level.includeItemTypes,
                     startIndex = startIndex,
@@ -106,21 +118,27 @@ class LibraryViewModel(
                     sortBy = level.sortBy,
                     recursive = false,
                 )
-            }.onSuccess { result ->
+                if (currentRequestId != requestId) return@launch
                 val merged = if (reset) result.items else _state.value.items + result.items
                 startIndex = merged.size
                 _state.value = _state.value.copy(
                     loading = false,
                     loadingMore = false,
+                    error = null,
+                    loadMoreError = null,
                     items = merged,
                     total = result.totalRecordCount,
                     canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
                 )
-            }.onFailure {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (currentRequestId != requestId) return@launch
                 _state.value = _state.value.copy(
                     loading = false,
                     loadingMore = false,
-                    error = it.userMessage(),
+                    error = if (reset) error.userMessage() else null,
+                    loadMoreError = if (reset) null else error.userMessage(),
                 )
             }
         }
@@ -265,7 +283,7 @@ fun LibraryScreen(
                     }
                     if (state.canLoadMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            LaunchedMore(state.loadingMore) { vm.loadMore() }
+                            LaunchedMore(state.loadingMore, state.loadMoreError) { vm.loadMore() }
                         }
                     }
                 }
@@ -276,7 +294,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun LaunchedMore(loading: Boolean, onTrigger: () -> Unit) {
+private fun LaunchedMore(loading: Boolean, error: String?, onTrigger: () -> Unit) {
     androidx.compose.runtime.LaunchedEffect(Unit) { onTrigger() }
     Box(
         modifier = Modifier
@@ -289,6 +307,8 @@ private fun LaunchedMore(loading: Boolean, onTrigger: () -> Unit) {
                 modifier = Modifier.height(22.dp),
                 color = MaterialTheme.colorScheme.primary,
             )
+        } else if (error != null) {
+            TextButton(onClick = onTrigger) { Text("加载失败，点击重试") }
         } else {
             Spacer(Modifier.height(22.dp))
         }
