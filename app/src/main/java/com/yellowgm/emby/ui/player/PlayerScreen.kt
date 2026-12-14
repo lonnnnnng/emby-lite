@@ -3,6 +3,8 @@ package com.yellowgm.emby.ui.player
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
@@ -61,6 +63,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -402,7 +405,12 @@ private fun PlayerStage(
     var outroDismissed by remember { mutableStateOf(false) }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val resizeMode = when (scaling) {
+    val configuration = LocalConfiguration.current
+    val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+    // Cropping a landscape video inside a portrait window zooms it past the edges,
+    // which reads as "stretched fullscreen"; fall back to letterboxing in portrait.
+    val effectiveScaling = if (isPortrait && scaling == 1) 0 else scaling
+    val resizeMode = when (effectiveScaling) {
         1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -438,6 +446,24 @@ private fun PlayerStage(
                 prefs.brightness
             }
             else -> attrs?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+        }
+    }
+
+    // A landscape video belongs in a landscape window; restore the activity's original
+    // orientation (not the one we forced) when leaving or when the toggle is switched off.
+    val originalOrientation = remember(activity) {
+        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    DisposableEffect(activity, prefs.autoLandscape, originalOrientation) {
+        if (activity != null) {
+            activity.requestedOrientation = if (prefs.autoLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                originalOrientation
+            }
+        }
+        onDispose {
+            activity?.requestedOrientation = originalOrientation
         }
     }
 
@@ -942,6 +968,9 @@ private fun PlayerStage(
                     onOpenChapters = {
                         chaptersVisible = true
                         morePanel = false
+                    },
+                    onToggleLandscape = { enabled ->
+                        vm.updatePrefs { it.copy(autoLandscape = enabled) }
                     },
                     onClose = { morePanel = false },
                 )

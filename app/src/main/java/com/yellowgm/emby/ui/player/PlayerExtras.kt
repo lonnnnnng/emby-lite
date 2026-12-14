@@ -135,6 +135,7 @@ fun PlayerMorePanel(
     onToggleSkipIntro: (Boolean) -> Unit,
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
+    onToggleLandscape: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -185,6 +186,11 @@ fun PlayerMorePanel(
             label = if (statsVisible) "隐藏播放统计" else "显示播放统计",
             selected = statsVisible,
             onClick = onToggleStats,
+        )
+        OptionRow(
+            label = "自动横屏",
+            selected = prefs.autoLandscape,
+            onClick = { onToggleLandscape(!prefs.autoLandscape) },
         )
         OptionRow(
             label = if (chapterCount > 0) "章节（$chapterCount）" else "章节（无）",

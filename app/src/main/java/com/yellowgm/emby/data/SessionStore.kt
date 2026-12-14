@@ -90,6 +90,8 @@ data class PlaybackPrefs(
     val maxBitrateMbps: Int = 120,
     /** 0 = source resolution, otherwise cap height (1080 / 720). */
     val preferredHeight: Int = 0,
+    /** Rotate the activity to landscape while a video is playing. */
+    val autoLandscape: Boolean = true,
 )
 
 data class StoredState(
@@ -124,6 +126,7 @@ class SessionStore(private val context: Context) {
         val PREF_TRANSCODE_MODE = stringPreferencesKey("pref_transcode_mode")
         val PREF_MAX_BITRATE = stringPreferencesKey("pref_max_bitrate")
         val PREF_PREFERRED_HEIGHT = stringPreferencesKey("pref_preferred_height")
+        val PREF_AUTO_LANDSCAPE = booleanPreferencesKey("pref_auto_landscape")
 
         // legacy single-account keys (pre 1.2)
         val LEGACY_SERVER = stringPreferencesKey("server_input")
@@ -162,6 +165,7 @@ class SessionStore(private val context: Context) {
             transcodeMode = prefs[Keys.PREF_TRANSCODE_MODE]?.toIntOrNull() ?: 0,
             maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
             preferredHeight = prefs[Keys.PREF_PREFERRED_HEIGHT]?.toIntOrNull() ?: 0,
+            autoLandscape = prefs[Keys.PREF_AUTO_LANDSCAPE] ?: true,
         )
     }
 
@@ -178,6 +182,7 @@ class SessionStore(private val context: Context) {
             p[Keys.PREF_TRANSCODE_MODE] = prefs.transcodeMode.toString()
             p[Keys.PREF_MAX_BITRATE] = prefs.maxBitrateMbps.toString()
             p[Keys.PREF_PREFERRED_HEIGHT] = prefs.preferredHeight.toString()
+            p[Keys.PREF_AUTO_LANDSCAPE] = prefs.autoLandscape
         }
     }
 
