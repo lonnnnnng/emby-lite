@@ -1,5 +1,21 @@
 # 更新日志
 
+## v1.7.4 — 2026-12-14
+
+### 修复（远程 Emby 无法播放）
+定位并修复三处客户端兼容问题，这类服务器会在前置网关做播放鉴权：
+
+- **注册会话能力**：登录、恢复会话、每次解析播放源前调用 `POST /Sessions/Capabilities/Full`。部分服务器在客户端注册前会直接拒绝 `PlaybackInfo`（503 `playback client identity unavailable`）
+- **PlaybackInfo 携带设备身份**：请求补上 `DeviceId` 参数与 `X-Emby-Authorization` 头，与已注册会话保持一致
+- **HLS 请求带鉴权头**：播放器改用共享 OkHttp 数据源（`OkHttpDataSource`）并注入 `X-Emby-Token`。此前网关对 `main.m3u8`、`ts` 分片等子请求要求 token，而 ExoPlayer 默认不带，导致 401/500
+- **不再让服务器烧录字幕**：PlaybackInfo 默认传 `SubtitleStreamIndex = -1`。此前服务器自动选中字幕后会以 `TranscodeReasons=SubtitleCodecNotSupported` 触发整片转码，在这类 ffmpeg 不可用的服务器上直接导致无法播放；字幕改由客户端渲染
+
+### 诊断能力
+- 新增 `EmbyDebug` / `StreamHttp` 日志：请求 URL 与状态码、播放器状态、轨道格式，便于远程服务器问题定位
+
+### 已知服务端问题（非客户端）
+- 测试服务器 `emby.misaka.si` 的 ffmpeg 转码不可用：分片请求返回 500，正文 `Error starting ffmpeg`。所有被判为需要转码的片源在该服务器上都无法播放，需服务器管理员修复 ffmpeg
+
 ## v1.7.3 — 2026-12-14
 
 ### 稳定性

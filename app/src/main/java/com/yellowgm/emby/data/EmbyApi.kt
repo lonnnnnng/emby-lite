@@ -62,6 +62,41 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         return decode(request, UserInfo.serializer())
     }
 
+    /**
+     * Announces this client's playback capabilities. Some servers (or the gateway in front of
+     * them) reject PlaybackInfo with 503 "playback client identity unavailable" until the
+     * session has been registered here.
+     */
+    suspend fun registerCapabilities(session: Session) {
+        val payload = buildJsonObject {
+            putJsonArray("PlayableMediaTypes") {
+                add(kotlinx.serialization.json.JsonPrimitive("Video"))
+                add(kotlinx.serialization.json.JsonPrimitive("Audio"))
+            }
+            putJsonArray("SupportedCommands") {
+                add(kotlinx.serialization.json.JsonPrimitive("Play"))
+                add(kotlinx.serialization.json.JsonPrimitive("Pause"))
+                add(kotlinx.serialization.json.JsonPrimitive("Seek"))
+                add(kotlinx.serialization.json.JsonPrimitive("Stop"))
+            }
+            put("SupportsMediaControl", true)
+            put("SupportsPersistentIdentifier", true)
+        }
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Sessions/Capabilities/Full",
+                    "api_key" to session.token,
+                ),
+            )
+            .header("X-Emby-Token", session.token)
+            .header("X-Emby-Authorization", authorization(session.deviceId))
+            .post(json.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON_MEDIA))
+            .build()
+        execute(request)
+    }
+
     suspend fun views(session: Session): QueryResult {
         val request = Request.Builder()
             .url(
@@ -235,10 +270,12 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
                     session.serverUrl,
                     "/Items/$itemId/PlaybackInfo",
                     "UserId" to session.userId,
+                    "DeviceId" to session.deviceId,
                     "api_key" to session.token,
                 ),
             )
             .header("X-Emby-Token", session.token)
+            .header("X-Emby-Authorization", authorization(session.deviceId))
             .post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
             .build()
         return decode(request, PlaybackInfoResponse.serializer())
@@ -330,7 +367,10 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         put("EnableDirectStream", !forceTranscode)
         put("EnableTranscoding", true)
         audioStreamIndex?.let { put("AudioStreamIndex", it) }
-        subtitleStreamIndex?.let { put("SubtitleStreamIndex", it) }
+        // -1 tells Emby not to burn subtitles into the stream. Burning forces a full video
+        // transcode (TranscodeReasons=SubtitleCodecNotSupported) and is unusable on servers
+        // whose ffmpeg is unavailable; the client renders subtitles itself instead.
+        put("SubtitleStreamIndex", subtitleStreamIndex ?: -1)
         put(
             "DeviceProfile",
             deviceProfile(
@@ -432,8 +472,13 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
 
     private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
         client.newCall(request).execute().use { response ->
+            android.util.Log.d("EmbyDebug", "-> ${request.method} ${request.url} = ${response.code}")
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                android.util.Log.w(
+                    "EmbyDebug",
+                    "HTTP ${response.code} ${request.url} body=${text.take(240)}",
+                )
                 throw EmbyException(response.code, text.take(400), request.url.toString())
             }
             text

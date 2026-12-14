@@ -28,5 +28,5 @@ class AppContainer(context: Context, scope: CoroutineScope) {
     private val api = EmbyApi(httpClient, json)
     private val store = SessionStore(applicationContext)
 
-    val repository = EmbyRepository(api, store, scope)
+    val repository = EmbyRepository(api, store, scope, httpClient)
 }

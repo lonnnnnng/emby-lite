@@ -27,8 +27,8 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.7.3"
+        versionCode = 18
+        versionName = "1.7.4"
     }
 
     buildTypes {
@@ -84,6 +84,7 @@ dependencies {
 
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.ui)
 
     implementation(libs.okhttp)

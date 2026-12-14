@@ -227,11 +227,28 @@ class PlayerViewModel(
         _state.value = _state.value.copy(speed = speed)
     }
 
+    /** Headers every media request must carry; some gateways validate HLS sub-requests too. */
+    fun streamClient(): okhttp3.OkHttpClient = repository.streamClient()
+
+    fun streamRequestHeaders(): Map<String, String> {
+        val session = repository.session.value ?: return emptyMap()
+        return mapOf(
+            "X-Emby-Token" to session.token,
+            "X-Emby-Authorization" to
+                "MediaBrowser Client=\"Emby\", Device=\"Android\", DeviceId=\"${session.deviceId}\", Version=\"1.7.3\"",
+        )
+    }
+
     fun updatePrefs(transform: (com.yellowgm.emby.data.PlaybackPrefs) -> com.yellowgm.emby.data.PlaybackPrefs) {
         viewModelScope.launch { repository.updatePlaybackPrefs(transform) }
     }
 
-    fun onPlayerError() {
+    fun onPlayerError(error: Throwable? = null) {
+        android.util.Log.e(
+            "EmbyDebug",
+            "player error plan=${_state.value.plan?.url?.take(160)}",
+            error,
+        )
         val plan = _state.value.plan ?: return
         if (plan.transcode) {
             _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
@@ -333,7 +350,16 @@ private fun PlayerStage(
     val activity = context as? Activity
 
     val player = remember(plan.url) {
-        ExoPlayer.Builder(context).build().apply {
+        val headers = vm.streamRequestHeaders()
+        // Reuse the API's OkHttp client: connection pooling, HTTP/2 and longer read timeouts
+        // keep large HLS segments from timing out on remote servers.
+        val httpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(vm.streamClient())
+            .setDefaultRequestProperties(headers)
+            .setUserAgent("Emby/1.7.3 (Android)")
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
             setMediaItem(buildMediaItem(plan, subtitleIndex = null))
             if (plan.startPositionMs > 0) seekTo(plan.startPositionMs)
             prepare()
@@ -536,11 +562,27 @@ private fun PlayerStage(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                android.util.Log.d(
+                    "EmbyDebug",
+                    "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
+                        "dur=${player.duration} reason=${player.playerError?.message}",
+                )
                 if (playbackState == Player.STATE_READY) vm.onReady(player.currentPosition)
             }
 
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                tracks.groups.forEach { g ->
+                    val formats = (0 until g.length).map { i ->
+                        val f = g.mediaTrackGroup.getFormat(i)
+                        "${f.sampleMimeType}/${f.codecs}/${f.width}x${f.height}"
+                    }
+                    android.util.Log.d("EmbyDebug", "track type=${g.type} supported=${g.isSupported} $formats")
+                }
+            }
+
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                vm.onPlayerError()
+                android.util.Log.e("EmbyDebug", "exo error ${error.errorCodeName}: ${error.message}", error)
+                vm.onPlayerError(error)
             }
         }
         player.addListener(listener)

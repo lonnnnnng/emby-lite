@@ -12,7 +12,19 @@ class EmbyRepository(
     private val api: EmbyApi,
     private val store: SessionStore,
     private val scope: CoroutineScope,
+    private val httpClient: okhttp3.OkHttpClient,
 ) {
+    /** Shared OkHttp client so media downloads reuse the API connection pool. */
+    fun streamClient(): okhttp3.OkHttpClient = httpClient.newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (request.url.encodedPath.contains("/videos/")) {
+                android.util.Log.d("StreamHttp", "${request.url} -> ${response.code}")
+            }
+            response
+        }
+        .build()
 
     /** Reserved for future first-run hints; the login form now starts empty on purpose. */
     data class Prefill(
@@ -82,6 +94,7 @@ class EmbyRepository(
                 )
                 upsert(refreshed, active = true)
                 _session.value = refreshed.toSession()
+                ensureCapabilities(refreshed.toSession())
             }
             .onFailure { error ->
                 if (error is EmbyException && (error.code == 401 || error.code == 403)) {
@@ -389,6 +402,7 @@ class EmbyRepository(
         prefs: PlaybackPrefs = _playbackPrefs.value,
     ): PlaybackPlan {
         val session = requireSession()
+        ensureCapabilities(session)
         val bitrate = when {
             prefs.maxBitrateMbps == 0 -> EmbyApi.UNLIMITED_BITRATE
             prefs.maxBitrateMbps in 1..200 -> prefs.maxBitrateMbps.toLong() * 1_000_000L
@@ -532,6 +546,11 @@ class EmbyRepository(
             )
         }
         return ServerStatus(true, latency, info.version, info.serverName)
+    }
+
+    /** Registers playback capabilities so gateways that require a client identity accept PlaybackInfo. */
+    suspend fun ensureCapabilities(session: Session) {
+        runCatching { api.registerCapabilities(session) }
     }
 
     /** Whether this item should be forced through the server transcoder. */
