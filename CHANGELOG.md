@@ -1,5 +1,23 @@
 # 更新日志
 
+## v1.7.6 — 2026-12-14
+
+参照 Emby 官方客户端的接口契约，对齐请求形状（对带网关/严格校验的服务器更兼容）：
+
+### 请求身份
+- **7 个身份头双写**：同源请求同时把 `X-Emby-Authorization`、`X-Emby-Client`、`X-Emby-Device-Name`、`X-Emby-Device-Id`、`X-Emby-Client-Version`、`X-Emby-Language`、`X-Emby-Token` 写进 URL query 与真实 header（官方客户端做法），部分网关据此判定客户端身份
+- **避免重复参数**：query 里已存在的参数不再追加。重复的 `UserId` 会让 Emby 直接 500（`Guid should contain 32 digits with 4 dashes`）
+
+### 播放契约
+- **PlaybackInfo 参数搬到 query**：`IsPlayback`、`MaxStreamingBitrate`、`AudioStreamIndex`、`SubtitleStreamIndex`、`DeviceId` 走 query，body 只留 `DeviceProfile`
+- **声明字幕能力**：`DeviceProfile` 增加 `SubtitleProfiles`（srt/subrip/ass/ssa/vtt/webvtt/ttml/mov_text，`Method=External`），服务器因此交付外挂字幕而不是烧录转码
+- **直连 URL 对齐**：`Static=true`（官方用大写首字母）+ `deviceId` + `Tag=<ETag>`，便于服务端缓存校验
+
+### 验证（真机，Emby 4.10.3.0 家庭服务器）
+- PlaybackInfo → 200
+- 直连流 → 206（含 Range），解码 757 帧，画面正常
+- 位置与时长显示正确（11:49 / 46:10），零崩溃
+
 ## v1.7.5 — 2026-12-14
 
 ### 登录体验

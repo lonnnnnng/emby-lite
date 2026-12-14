@@ -21,7 +21,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * Minimal Emby REST client. Every call is stateless; the [Session] carries server, token and device identity.
  * Direct stream + HLS transcode paths are resolved through PlaybackInfo, mirroring what Emby's own clients do.
  */
-class EmbyApi(private val client: OkHttpClient, private val json: Json) {
+class EmbyApi(
+    private val client: OkHttpClient,
+    private val json: Json,
+    /** Current session, used to mirror Emby's identity headers on every same-origin request. */
+    private val currentSession: () -> Session? = { null },
+    private val clientName: String = CLIENT_NAME,
+    private val clientVersion: String = CLIENT_VERSION,
+) {
 
     suspend fun publicInfo(serverInput: String): PublicSystemInfo {
         val request = Request.Builder()
@@ -256,26 +263,32 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         subtitleStreamIndex: Int? = null,
         maxHeight: Int? = null,
     ): PlaybackInfoResponse {
-        val body = playbackInfoBody(
-            session = session,
-            forceTranscode = forceTranscode,
-            maxBitrate = maxBitrate,
-            audioStreamIndex = audioStreamIndex,
-            subtitleStreamIndex = subtitleStreamIndex,
-            maxHeight = maxHeight,
-        )
+        // Emby clients put every business parameter in the query string and send only the
+        // DeviceProfile in the body; some gateways reject requests that differ from that shape.
+        val body = buildJsonObject {
+            put(
+                "DeviceProfile",
+                deviceProfile(
+                    allowDirectPlay = !forceTranscode,
+                    maxBitrate = maxBitrate,
+                    maxHeight = maxHeight,
+                ),
+            )
+        }
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Items/$itemId/PlaybackInfo",
                     "UserId" to session.userId,
+                    "IsPlayback" to "true",
+                    "MaxStreamingBitrate" to maxBitrate.toString(),
+                    "AudioStreamIndex" to audioStreamIndex?.toString(),
+                    "SubtitleStreamIndex" to (subtitleStreamIndex ?: -1).toString(),
                     "DeviceId" to session.deviceId,
                     "api_key" to session.token,
                 ),
             )
-            .header("X-Emby-Token", session.token)
-            .header("X-Emby-Authorization", authorization(session.deviceId))
             .post(json.encodeToString(JsonObject.serializer(), body).toRequestBody(JSON_MEDIA))
             .build()
         return decode(request, PlaybackInfoResponse.serializer())
@@ -329,13 +342,16 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         itemId: String,
         mediaSourceId: String?,
         playSessionId: String?,
+        etag: String? = null,
     ): String = url(
         session.serverUrl,
         "/videos/$itemId/stream",
-        "static" to "true",
+        // Emby clients build this URL with a capitalised "Static" and include the ETag.
+        "Static" to "true",
         "mediaSourceId" to mediaSourceId,
         "PlaySessionId" to playSessionId,
         "DeviceId" to session.deviceId,
+        "Tag" to etag,
         "api_key" to session.token,
     ).toString()
 
@@ -437,6 +453,17 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
                     put("Context", "Streaming")
                 }
             }
+            // Declare text subtitle support so Emby serves them as external tracks instead of
+            // burning them into the video (burning forces a full transcode).
+            putJsonArray("SubtitleProfiles") {
+                listOf("srt", "subrip", "ass", "ssa", "vtt", "webvtt", "ttml", "mov_text").forEach { format ->
+                    addJsonObject {
+                        put("Format", format)
+                        put("Method", "External")
+                        put("Protocol", "File")
+                    }
+                }
+            }
             putJsonArray("CodecProfiles") {
                 if (maxHeight != null) {
                     addJsonObject {
@@ -470,9 +497,51 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         return json.decodeFromString(serializer, text)
     }
 
+    /**
+     * Emby clients send the same identity both as query parameters and as headers, and some
+     * gateways only accept requests that carry a full client identity. Mirrored here for
+     * every same-origin request once a session exists.
+     */
+    private fun identityHeaders(session: Session): Map<String, String> = mapOf(
+        "X-Emby-Authorization" to authorization(session.deviceId),
+        "X-Emby-Client" to clientName,
+        "X-Emby-Device-Name" to DEVICE_NAME,
+        "X-Emby-Device-Id" to session.deviceId,
+        "X-Emby-Client-Version" to clientVersion,
+        "X-Emby-Language" to "zh-cn",
+        "X-Emby-Token" to session.token,
+    )
+
+    private fun withIdentity(request: Request): Request {
+        val session = currentSession() ?: return request
+        if (!sameOrigin(session.serverUrl, request.url.toString())) return request
+        val url = request.url
+        val queryBuilder = url.newBuilder()
+        // Duplicated query parameters make Emby fail with "Guid should contain 32 digits",
+        // so only add what the request does not already carry.
+        if (url.queryParameter("UserId") == null) {
+            queryBuilder.addQueryParameter("UserId", session.userId)
+        }
+        identityHeaders(session).forEach { (name, value) ->
+            if (url.queryParameter(name) == null) queryBuilder.addQueryParameter(name, value)
+        }
+        val builder = request.newBuilder().url(queryBuilder.build())
+        identityHeaders(session).forEach { (name, value) ->
+            if (name != "User-Agent" || request.header("User-Agent") == null) builder.header(name, value)
+        }
+        return builder.build()
+    }
+
+    private fun sameOrigin(base: String, target: String): Boolean {
+        val a = runCatching { normalizeBase(base).toHttpUrl() }.getOrNull() ?: return false
+        val b = runCatching { target.toHttpUrl() }.getOrNull() ?: return false
+        return a.host == b.host && a.port == b.port && a.scheme == b.scheme
+    }
+
     private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
-        client.newCall(request).execute().use { response ->
-            android.util.Log.d("EmbyDebug", "-> ${request.method} ${request.url} = ${response.code}")
+        val finalRequest = withIdentity(request)
+        client.newCall(finalRequest).execute().use { response ->
+            android.util.Log.d("EmbyDebug", "-> ${finalRequest.method} ${finalRequest.url} = ${response.code}")
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 android.util.Log.w(
@@ -486,7 +555,8 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
     }
 
     private fun authorization(deviceId: String): String =
-        "MediaBrowser Client=\"EmbyLite\", Device=\"Android\", DeviceId=\"$deviceId\", Version=\"1.0.0\""
+        "MediaBrowser Client=\"$clientName\", Device=\"$DEVICE_NAME\", DeviceId=\"$deviceId\", " +
+            "Version=\"$clientVersion\""
 
     @Serializable
     private data class LoginBody(
@@ -503,6 +573,9 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
 
         /** Sent when the user picks "unlimited": effectively no cap for Emby. */
         const val UNLIMITED_BITRATE: Long = 500_000_000L
+        const val CLIENT_NAME = "Emby"
+        const val DEVICE_NAME = "Android"
+        const val CLIENT_VERSION = "1.7.6"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /**

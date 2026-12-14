@@ -97,6 +97,7 @@ data class MediaSource(
     @SerialName("DefaultSubtitleStreamIndex") val defaultSubtitleStreamIndex: Int? = null,
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
+    @SerialName("ETag") val etag: String? = null,
 )
 
 @Serializable

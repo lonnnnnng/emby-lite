@@ -13,6 +13,7 @@ class EmbyRepository(
     private val store: SessionStore,
     private val scope: CoroutineScope,
     private val httpClient: okhttp3.OkHttpClient,
+    private val sessionHolder: java.util.concurrent.atomic.AtomicReference<Session?>? = null,
 ) {
     /** Shared OkHttp client so media downloads reuse the API connection pool. */
     fun streamClient(): okhttp3.OkHttpClient = httpClient.newBuilder()
@@ -68,7 +69,7 @@ class EmbyRepository(
             val active = stored.accounts.firstOrNull { it.id == stored.activeId }
                 ?: stored.accounts.firstOrNull()
             if (active != null) {
-                _session.value = active.toSession()
+                publish(active.toSession())
                 scope.launch { restoreSession(active) }
             }
             _ready.value = true
@@ -93,7 +94,7 @@ class EmbyRepository(
                     lastUsedAt = System.currentTimeMillis(),
                 )
                 upsert(refreshed, active = true)
-                _session.value = refreshed.toSession()
+                publish(refreshed.toSession())
                 ensureCapabilities(refreshed.toSession())
             }
             .onFailure { error ->
@@ -125,7 +126,7 @@ class EmbyRepository(
 
     private suspend fun signOutIfCurrent(accountId: String, message: String? = null) {
         if (currentAccountId() == accountId) {
-            _session.value = null
+            publish(null)
         }
         if (message != null) _authError.value = message
     }
@@ -173,7 +174,7 @@ class EmbyRepository(
             val merged = account.copy(alias = existingAlias)
             upsert(merged, active = true)
             val session = merged.toSession()
-            _session.value = session
+            publish(session)
             return session
         } catch (t: Throwable) {
             _authError.value = t.message
@@ -194,7 +195,7 @@ class EmbyRepository(
                 val session = current.toSession()
                 val valid = runCatching { api.currentUser(session) }
                 if (valid.isSuccess) {
-                    _session.value = session
+                    publish(session)
                     upsert(current.copy(lastUsedAt = System.currentTimeMillis()), active = true)
                     return
                 }
@@ -215,7 +216,7 @@ class EmbyRepository(
                 lastUsedAt = System.currentTimeMillis(),
             )
             upsert(current, active = true)
-            _session.value = current.toSession()
+            publish(current.toSession())
         } catch (t: Throwable) {
             _authError.value = t.message
         } finally {
@@ -225,7 +226,7 @@ class EmbyRepository(
 
     /** Signs out of the current account but keeps it saved for later switching. */
     suspend fun signOut() {
-        _session.value = null
+        publish(null)
         scope.launch { store.setActiveId(null) }
     }
 
@@ -245,6 +246,12 @@ class EmbyRepository(
         }?.id ?: StoredAccount.idOf(session.serverUrl, session.userId)
 
     private fun currentAccountId(): String? = _session.value?.let(::accountIdForSession)
+
+    /** Mirrors the active session into the API layer so identity headers can be injected. */
+    private fun publish(session: Session?) {
+        _session.value = session
+        sessionHolder?.set(session)
+    }
 
     private fun activeAccountId(): String? = currentAccountId()
 
@@ -285,7 +292,7 @@ class EmbyRepository(
         )
         val updated = account.copy(routes = account.routes + route)
         upsert(updated, active = true)
-        _session.value = updated.toSession()
+        publish(updated.toSession())
     }
 
     suspend fun removeRoute(accountId: String, routeId: String) {
@@ -297,7 +304,7 @@ class EmbyRepository(
         )
         upsert(updated, active = isCurrentAccount)
         if (isCurrentAccount) {
-            _session.value = updated.toSession()
+            publish(updated.toSession())
         }
     }
 
@@ -311,7 +318,7 @@ class EmbyRepository(
             api.currentUser(target)
         }.onSuccess {
             upsert(updated, active = true)
-            _session.value = target
+            publish(target)
         }.onFailure {
             val pwd = updated.password
             if (pwd.isNotBlank()) {
@@ -322,7 +329,7 @@ class EmbyRepository(
                         } else {
                             val refreshed = updated.copy(token = auth.accessToken)
                             upsert(refreshed, active = true)
-                            _session.value = refreshed.toSession()
+                            publish(refreshed.toSession())
                         }
                     }
                     .onFailure { err -> _authError.value = err.message }
@@ -365,7 +372,7 @@ class EmbyRepository(
             lastUsedAt = System.currentTimeMillis(),
         )
         upsert(refreshed, active = true)
-        _session.value = refreshed.toSession()
+        publish(refreshed.toSession())
     }
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
@@ -441,7 +448,7 @@ class EmbyRepository(
         val source = response.mediaSources.firstOrNull()
             ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
         val canDirectPlay = source.supportsDirectPlay && !forceTranscode
-        val directUrl = api.directStreamUrl(session, item.id, source.id, response.playSessionId)
+        val directUrl = api.directStreamUrl(session, item.id, source.id, response.playSessionId, source.etag)
         val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
         val url = if (canDirectPlay || transcodeUrl == null) directUrl else transcodeUrl
         val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
@@ -550,11 +557,11 @@ class EmbyRepository(
         val info = runCatching { api.publicInfo(session.serverUrl) }.getOrNull()
             ?: return ServerStatus(false)
         val latency = System.currentTimeMillis() - started
-        _session.value = session.copy(
+        publish(session.copy(
             serverName = info.serverName,
             serverVersion = info.version,
             serverId = info.id,
-        )
+        ))
         val accountId = accountIdForSession(session)
         _accounts.value.firstOrNull { it.id == accountId }?.let { account ->
             upsert(
