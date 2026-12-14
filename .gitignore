@@ -28,3 +28,7 @@ Thumbs.db
 
 # Kotlin
 .kotlin/
+
+# Release artifacts (built APKs are published to GitHub Releases, never committed)
+releases/
+*.apk
