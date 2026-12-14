@@ -480,17 +480,17 @@ class EmbyRepository(
         val canDirectPlay = source.supportsDirectPlay && !forceTranscode
         val directUrl = api.directStreamUrl(session, item.id, source.id, response.playSessionId, source.etag)
         val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
-        // STRM files resolved by the server may expose no stream URL; fall back to the
-        // item's own path when it already points at an http(s) resource.
-        val strmFallback = source.path
-            ?.takeIf { it.endsWith(".strm", ignoreCase = true) || it.startsWith("http://") || it.startsWith("https://") }
-            ?.let { path ->
-                if (path.startsWith("http://") || path.startsWith("https://")) path else null
-            }
+        // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
+        // directly (like Emby clients' strmDirectLinkPlay) avoids a pointless transcode that
+        // many servers fail to start.
+        val directLink = source.path?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
         val url = when {
+            directLink != null && !forceTranscode -> directLink
             canDirectPlay || transcodeUrl == null -> directUrl
             else -> transcodeUrl
-        }.ifBlank { strmFallback ?: "" }
+        }
         val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
         val videoLabel = video?.let { stream ->
             buildString {

@@ -618,7 +618,7 @@ class EmbyApi(
         const val UNLIMITED_BITRATE: Long = 500_000_000L
         const val CLIENT_NAME = "Emby"
         const val DEVICE_NAME = "Android"
-        const val CLIENT_VERSION = "1.7.7"
+        const val CLIENT_VERSION = "1.7.8"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /**
