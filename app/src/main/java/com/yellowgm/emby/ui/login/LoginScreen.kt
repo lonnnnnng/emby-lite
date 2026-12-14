@@ -127,7 +127,7 @@ fun LoginScreen(repository: EmbyRepository) {
                 modifier = Modifier.size(76.dp),
             )
             Spacer(Modifier.height(12.dp))
-            Text("Emby Lite", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Emby", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text(
                 "连接你的媒体库，随时开播",
                 style = MaterialTheme.typography.bodyMedium,
@@ -239,13 +239,6 @@ fun LoginScreen(repository: EmbyRepository) {
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
-            Text(
-                "Emby Server 4.x · 局域网直连 / 自动转码",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

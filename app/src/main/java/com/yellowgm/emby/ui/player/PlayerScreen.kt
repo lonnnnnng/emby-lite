@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
@@ -390,19 +391,32 @@ private fun PlayerStage(
     var brightness by remember { mutableFloatStateOf(0.5f) }
     var scaling by remember { mutableIntStateOf(prefs.scaling) }
     var longPressSpeedOn by remember { mutableStateOf(false) }
+    var pressStartAt by remember { mutableStateOf<Long?>(null) }
+    var pressMoved by remember { mutableStateOf(false) }
+    var pressToken by remember { mutableIntStateOf(0) }
+    // Stays visible for the whole long press; the transient [hint] is for one-shot toasts.
+    var holdSpeedHint by remember { mutableStateOf<String?>(null) }
 
-    // Long-press speed: restore the user's chosen speed when the press ends.
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && longPressSpeedOn) {
-                    longPressSpeedOn = false
-                    player.setPlaybackSpeed(speed)
-                }
-            }
+    // Long-press to speed up: a timer watches the press instead of pointer events, because
+    // a stationary finger produces no events at all.
+    LaunchedEffect(pressToken, pressMoved, pressStartAt) {
+        val started = pressStartAt ?: return@LaunchedEffect
+        if (pressMoved) return@LaunchedEffect
+        delay(420)
+        if (pressStartAt == started && !pressMoved) {
+            longPressSpeedOn = true
+            player.setPlaybackSpeed(prefs.longPressSpeed)
+            holdSpeedHint = "倍速 ${prefs.longPressSpeed}x 播放中"
         }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+    }
+
+    // Restore as soon as the finger leaves (or if the release event was lost).
+    LaunchedEffect(pressStartAt) {
+        if (pressStartAt == null && longPressSpeedOn) {
+            longPressSpeedOn = false
+            player.setPlaybackSpeed(speed)
+            holdSpeedHint = null
+        }
     }
     var morePanel by remember { mutableStateOf(false) }
     var statsVisible by remember { mutableStateOf(false) }
@@ -681,19 +695,13 @@ private fun PlayerStage(
                         seekPreview = null
                         vm.updatePrefs { it.copy(brightness = brightness) }
                     },
-                    onLongPressStart = {
-                        if (!longPressSpeedOn) {
-                            longPressSpeedOn = true
-                            player.setPlaybackSpeed(prefs.longPressSpeed)
-                            hint = "长按倍速 ${prefs.longPressSpeed}x"
-                        }
+                    onPressStart = {
+                        pressToken += 1
+                        pressStartAt = SystemClock.uptimeMillis()
+                        pressMoved = false
                     },
-                    onLongPressEnd = {
-                        if (longPressSpeedOn) {
-                            longPressSpeedOn = false
-                            player.setPlaybackSpeed(speed)
-                        }
-                    },
+                    onPressMove = { pressMoved = true },
+                    onPressEnd = { pressStartAt = null },
                 ),
         )
 
@@ -780,20 +788,22 @@ private fun PlayerStage(
             )
         }
 
-        if (hint != null) {
+        val activeHint = holdSpeedHint ?: hint
+        if (activeHint != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .offset(y = (-72).dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.Black.copy(alpha = 0.62f))
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(hint!!, color = Color.White, fontSize = 16.sp)
+                Text(activeHint, color = Color.White, fontSize = 16.sp)
                 Spacer(Modifier.height(6.dp))
                 val fraction = when {
-                    hint!!.startsWith("音量") -> volume
-                    hint!!.startsWith("亮度") -> brightness
+                    activeHint.startsWith("音量") -> volume
+                    activeHint.startsWith("亮度") -> brightness
                     else -> null
                 }
                 if (fraction != null) {
@@ -817,6 +827,7 @@ private fun PlayerStage(
                 fontSize = 18.sp,
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .offset(y = (-72).dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black.copy(alpha = 0.62f))
                     .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1455,8 +1466,9 @@ private fun Modifier.playerGestures(
     onDragSeek: (Float) -> Unit,
     onDragVertical: (DragMode, Float) -> Unit,
     onDragEnd: () -> Unit,
-    onLongPressStart: () -> Unit,
-    onLongPressEnd: () -> Unit,
+    onPressStart: () -> Unit,
+    onPressMove: () -> Unit,
+    onPressEnd: () -> Unit,
 ): Modifier = this.pointerInput(Unit) {
     var lastTapTime = 0L
     var lastTapPos = Offset.Zero
@@ -1475,18 +1487,14 @@ private fun Modifier.playerGestures(
             last = down.position
             accumulated = Offset.Zero
             dragging = false
-            var longFired = false
-            val downTime = SystemClock.uptimeMillis()
+            onPressStart()
 
             while (true) {
                 val event = awaitPointerEvent()
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
                 if (!change.pressed) {
-                    if (longFired) {
-                        onLongPressEnd()
-                        break
-                    }
+                    onPressEnd()
                     if (dragging) {
                         onDragEnd()
                     } else {
@@ -1506,17 +1514,10 @@ private fun Modifier.playerGestures(
                     break
                 }
 
-                if (!longFired && !dragging &&
-                    SystemClock.uptimeMillis() - downTime >= 500 &&
-                    accumulated.getDistance() < 12f
-                ) {
-                    longFired = true
-                    onLongPressStart()
-                }
-
                 val delta = change.position - last
                 last = change.position
                 accumulated += delta
+                if (accumulated.getDistance() > 8f) onPressMove()
 
                 if (!dragging && accumulated.getDistance() > viewConfiguration.touchSlop) {
                     dragging = true

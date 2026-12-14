@@ -1,4 +1,4 @@
-# Emby Lite · 安卓原生客户端
+# Emby · 安卓原生客户端
 
 自建 Emby 服务器的最小可用安卓客户端：登录 → 浏览媒体库 → 详情 → 播放（直连 / 转码）。
 已在本机真机（POCO F2 Pro / Android 16）对接 `192.168.1.2:8096` 跑通全流程。
@@ -56,11 +56,11 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`releases/emby-lite-v1.6.1.apk`（正式签名，2.8 MB）
+- 最新：`releases/emby-v1.7.0.apk`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-adb install releases/emby-lite-v1.6.1.apk
+adb install releases/emby-v1.7.0.apk
 ```
 
 
