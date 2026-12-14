@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -306,27 +307,36 @@ private fun PlayerStage(
     var selectedSubtitle by remember(plan.url) { mutableStateOf<Int?>(plan.defaultSubtitleIndex) }
     var speed by remember { mutableFloatStateOf(1f) }
 
-    // Apply the subtitle selection by swapping the media item (side-loaded text track).
-    LaunchedEffect(selectedSubtitle) {
-        val current = selectedSubtitle ?: return@LaunchedEffect
-        if (plan.subtitleUrls[current] == null) return@LaunchedEffect
-        val position = player.currentPosition
-        val wasPlaying = player.playWhenReady
-        player.setMediaItem(buildMediaItem(plan, current), position)
-        player.prepare()
-        player.playWhenReady = wasPlaying
-    }
+    // Applies the current audio/subtitle choices to ExoPlayer's track groups.
+    // Called from the track listener and from the pickers; never re-requests the stream.
+    var lastAppliedSelection by remember { mutableStateOf("") }
+    fun applyTrackSelection() {
+        val groups = player.currentTracks.groups
+        // Emby media often arrives as one TrackGroup per stream, so flatten before indexing.
+        val audioFlattened = groups
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
+        val textFlattened = groups
+            .filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
+        val audioPos = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
+        val subtitlePos = plan.subtitleTracks.indexOfFirst { it.index == selectedSubtitle }
+        val signature = "$audioPos/$subtitlePos/${audioFlattened.size}/${textFlattened.size}"
+        if (signature == lastAppliedSelection) return
+        lastAppliedSelection = signature
 
-    // Apply the audio selection on ExoPlayer's audio track group.
-    LaunchedEffect(selectedAudio, player) {
-        val audioGroup = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
-            ?: return@LaunchedEffect
-        val position = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
-        if (position < 0) return@LaunchedEffect
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setOverrideForType(TrackSelectionOverride(audioGroup.mediaTrackGroup, position))
-            .build()
+        val params = player.trackSelectionParameters.buildUpon()
+        audioFlattened.getOrNull(audioPos)?.let { (group, trackIndex) ->
+            params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
+        }
+        when {
+            selectedSubtitle == null -> params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            else -> textFlattened.getOrNull(subtitlePos)?.let { (group, trackIndex) ->
+                params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(group, trackIndex))
+            }
+        }
+        player.trackSelectionParameters = params.build()
     }
 
     LaunchedEffect(speed) {
@@ -756,13 +766,25 @@ private fun PlayerStage(
                     onAudio = { idx ->
                         selectedAudio = idx
                         trackPanel = TrackPanel.NONE
-                        vm.selectTrack(idx, selectedSubtitle, player.currentPosition)
+                        applyTrackSelection()
                     },
                     onSubtitle = { idx ->
                         selectedSubtitle = idx
                         trackPanel = TrackPanel.NONE
-                        if (idx != null && plan.subtitleUrls.containsKey(idx)) {
-                            // Side-loaded subtitle applied locally by buildMediaItem effect.
+                        val textGroup = player.currentTracks.groups
+                            .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+                        val position = plan.subtitleTracks.indexOfFirst { it.index == idx }
+                        if (idx != null && (textGroup == null || position !in 0 until textGroup.length) &&
+                            plan.subtitleUrls[idx] != null
+                        ) {
+                            val playhead = player.currentPosition
+                            val wasPlaying = player.playWhenReady
+                            player.setMediaItem(buildMediaItem(plan, idx))
+                            player.seekTo(playhead)
+                            player.prepare()
+                            player.playWhenReady = wasPlaying
+                        } else {
+                            applyTrackSelection()
                         }
                     },
                     onSpeed = { value ->

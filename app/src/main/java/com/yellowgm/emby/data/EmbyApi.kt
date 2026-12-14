@@ -46,12 +46,13 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
         return decode(request, AuthResult.serializer())
     }
 
+    /** Emby has no /Users/Me route; validating the token against the known user id is the portable check. */
     suspend fun currentUser(session: Session): UserInfo {
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
-                    "/Users/Me",
+                    "/Users/${session.userId}",
                     "api_key" to session.token,
                 ),
             )

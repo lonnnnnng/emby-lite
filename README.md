@@ -56,11 +56,11 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`releases/emby-lite-v1.3.0.apk`（正式签名，2.7 MB）
+- 最新：`releases/emby-lite-v1.3.1.apk`（正式签名，2.7 MB）
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-adb install releases/emby-lite-v1.3.0.apk
+adb install releases/emby-lite-v1.3.1.apk
 ```
 
 ## 构建 & 安装
