@@ -94,7 +94,7 @@ data class PlaybackPrefs(
     val outroSeconds: Int = 90,
     /** 0 = auto (direct when possible), 1 = prefer direct play, 2 = always transcode. */
     val transcodeMode: Int = 0,
-    /** Cap for streaming bitrate in Mbps; 0 = server default ceiling. */
+    /** Transcode target bitrate cap in Mbps; 0 = unlimited (direct play is never capped). */
     val maxBitrateMbps: Int = 120,
     /** 0 = source resolution, otherwise cap height (1080 / 720). */
     val preferredHeight: Int = 0,

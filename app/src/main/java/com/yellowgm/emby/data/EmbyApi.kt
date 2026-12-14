@@ -450,7 +450,14 @@ class EmbyApi(private val client: OkHttpClient, private val json: Json) {
     )
 
     companion object {
+        /** Default cap when the user has not chosen one: 4K remux friendly. */
         const val MAX_BITRATE: Long = 120_000_000L
+
+        /** Highest cap offered in settings. */
+        const val MAX_BITRATE_LIMIT: Long = 200_000_000L
+
+        /** Sent when the user picks "unlimited": effectively no cap for Emby. */
+        const val UNLIMITED_BITRATE: Long = 500_000_000L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /** Accepts "ip:port", "http://host:8096" or a URL with trailing slashes. */

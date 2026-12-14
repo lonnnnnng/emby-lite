@@ -368,7 +368,11 @@ class EmbyRepository(
         prefs: PlaybackPrefs = _playbackPrefs.value,
     ): PlaybackPlan {
         val session = requireSession()
-        val bitrate = if (prefs.maxBitrateMbps in 1..120) prefs.maxBitrateMbps.toLong() * 1_000_000L else EmbyApi.MAX_BITRATE
+        val bitrate = when {
+            prefs.maxBitrateMbps == 0 -> EmbyApi.UNLIMITED_BITRATE
+            prefs.maxBitrateMbps in 1..200 -> prefs.maxBitrateMbps.toLong() * 1_000_000L
+            else -> EmbyApi.MAX_BITRATE
+        }
         val response = api.playbackInfo(
             session = session,
             itemId = item.id,

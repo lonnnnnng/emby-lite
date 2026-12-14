@@ -245,12 +245,39 @@ fun SettingsScreen(
                         ) { Text(label, style = MaterialTheme.typography.labelSmall) }
                     }
                 }
-                Text("最大码率：${playbackPrefs.maxBitrateMbps} Mbps", style = MaterialTheme.typography.bodyMedium)
-                Slider(
-                    value = playbackPrefs.maxBitrateMbps.toFloat(),
-                    onValueChange = { scope.launch { repository.updatePlaybackPrefs { p -> p.copy(maxBitrateMbps = it.toInt().coerceIn(2, 120)) } } },
-                    valueRange = 2f..120f,
-                    steps = 8,
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("最大码率", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (playbackPrefs.maxBitrateMbps == 0) "不限制" else "${playbackPrefs.maxBitrateMbps} Mbps",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                ) {
+                    listOf(0, 8, 20, 50, 120, 200).forEach { mbps ->
+                        Button(
+                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(maxBitrateMbps = mbps) } } },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (playbackPrefs.maxBitrateMbps == mbps) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                            ),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (mbps == 0) "不限制" else "$mbps", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Text(
+                    "仅影响服务器转码的目标码率，直连原片不受限制",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("画质上限", style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
@@ -295,7 +322,7 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Emby 1.7.1",
+                "Emby 1.7.2",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
