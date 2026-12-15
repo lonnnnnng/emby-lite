@@ -263,14 +263,22 @@ private fun DetailContent(
             item {
                 SeasonSelector(seasons.keys.toList(), season, visibleEpisodes.size, { season = it }, { showAll = true })
                 key(season) {
-                    val first = visibleEpisodes.indexOfFirst { it.id == target?.id }.coerceAtLeast(0)
-                    LazyRow(
-                        state = rememberLazyListState(initialFirstVisibleItemIndex = first),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(visibleEpisodes, key = { it.id }) { child ->
-                            EpisodeCard(child, repository, Modifier.width(166.dp)) { playChild(child) }
+                    if (visibleEpisodes.size == 1) {
+                        // long：单集季无需预留横向浏览空间，展开封面卡片填满内容宽度，避免半屏空白。
+                        EpisodeCard(visibleEpisodes.single(), repository, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            playChild(visibleEpisodes.single())
+                        }
+                    } else {
+                        val first = visibleEpisodes.indexOfFirst { it.id == target?.id }.coerceAtLeast(0)
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            state = rememberLazyListState(initialFirstVisibleItemIndex = first),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(visibleEpisodes, key = { it.id }) { child ->
+                                EpisodeCard(child, repository, Modifier.width(166.dp)) { playChild(child) }
+                            }
                         }
                     }
                 }

@@ -447,13 +447,18 @@ private fun WatchRow(items: List<EmbyItem>, repository: EmbyRepository, onOpenDe
 }
 
 @Composable
-private fun LibraryShortcut(library: EmbyItem, repository: EmbyRepository, onClick: () -> Unit) {
+internal fun LibraryShortcut(
+    library: EmbyItem,
+    repository: EmbyRepository,
+    accountId: String? = null,
+    onClick: () -> Unit,
+) {
     Column(
         Modifier.width(166.dp)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         MediaCover(
-            library, repository.posterUrl(library, maxHeight = 300),
+            library, repository.posterUrl(library, maxHeight = 300, accountId = accountId),
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)),
         )
         Text(

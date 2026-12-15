@@ -1,196 +1,213 @@
 package com.yellowgm.emby.ui.aggregate
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
-import com.yellowgm.emby.ui.common.EmptyState
-import com.yellowgm.emby.ui.common.ErrorState
-import com.yellowgm.emby.ui.common.LoadingState
-import com.yellowgm.emby.ui.common.PosterCard
-import com.yellowgm.emby.ui.common.SectionHeader
-import com.yellowgm.emby.ui.common.WatchCard
-import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.data.EmbyRepository.Feed
+import com.yellowgm.emby.data.StoredAccount
+import com.yellowgm.emby.ui.browse.LibraryShortcut
+import com.yellowgm.emby.ui.common.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
-/**
- * Cross-server view: merges continue-watching, recent additions and favorites from
- * every saved account into one feed.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+private val tabs = linkedMapOf(Feed.RESUME to "继续观看", Feed.FAVORITES to "收藏", Feed.LIBRARIES to "媒体库")
+private data class SectionKey(val accountId: String, val feed: Feed)
+private data class Section(val items: List<EmbyItem> = emptyList(), val failed: Boolean = false)
+
+internal fun mediaMatches(item: EmbyItem, query: String): Boolean {
+    val term = query.trim()
+    return term.isEmpty() || listOfNotNull(item.name, item.seriesName, item.episodeLabel)
+        .any { it.contains(term, ignoreCase = true) }
+}
+
 @Composable
 fun AggregateScreen(
     repository: EmbyRepository,
-    onBack: () -> Unit,
-    onOpenItem: (accountId: String, item: EmbyItem) -> Unit,
+    onOpenItem: (EmbyItem) -> Unit,
+    onOpenLibrary: (EmbyItem) -> Unit,
 ) {
     val accounts by repository.accounts.collectAsStateWithLifecycle()
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var resume by remember { mutableStateOf<List<EmbyRepository.AggregatedItem>>(emptyList()) }
-    var recent by remember { mutableStateOf<List<EmbyRepository.AggregatedItem>>(emptyList()) }
-    var favorites by remember { mutableStateOf<List<EmbyRepository.AggregatedItem>>(emptyList()) }
-    var reloadKey by remember { mutableStateOf(0) }
-
-    // long：账号数量不变时也可能换了服务器或线路，聚合结果和图片必须随来源一起更新。
-    LaunchedEffect(reloadKey, accounts) {
-        loading = true
-        error = null
-        runCatching {
-            Triple(
-                repository.aggregateResume(),
-                repository.aggregateRecent(),
-                repository.aggregateFavorites(),
-            )
-        }.onSuccess { (r, rec, fav) ->
-            resume = r
-            recent = rec
-            favorites = fav
-            loading = false
-        }.onFailure {
-            error = it.userMessage()
-            loading = false
-        }
+    var selected by rememberSaveable { mutableStateOf(Feed.RESUME) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    val visible = accounts.filter { it.id == filter }.ifEmpty { accounts }
+    val sections = remember(accounts) { mutableStateMapOf<SectionKey, Section>() }
+    val busy by repository.busy.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val resumeState = rememberLazyGridState()
+    val favoriteState = rememberLazyGridState()
+    val libraryState = rememberLazyGridState()
+    val scroll = when (selected) {
+        Feed.RESUME -> resumeState
+        Feed.FAVORITES -> favoriteState
+        else -> libraryState
     }
 
-    BackHandler { onBack() }
+    fun search(value: String) {
+        query = value
+        scope.launch { scroll.scrollToItem(0) }
+    }
+    fun closeSearch() {
+        searching = false
+        search("")
+    }
+
+    // long：只加载已经打开过的分段。最近添加跟在各自媒体库后面，单个服务不可用时仍能浏览其他来源。
+    val feeds = if (selected == Feed.LIBRARIES) listOf(selected, Feed.RECENT) else listOf(selected)
+    visible.forEach { account ->
+        feeds.forEach { feed ->
+            val request = SectionKey(account.id, feed)
+            if (request !in sections) {
+                key(request) {
+                    LaunchedEffect(account, request) {
+                        sections[request] = try {
+                            Section(items = repository.feedItems(account.id, feed))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            Section(failed = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    BackHandler(enabled = searching || filter != null) {
+        if (searching) closeSearch() else filter = null
+    }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = 80.dp)) },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onBackground)
+            Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                if (searching) {
+                    val focus = remember { FocusRequester() }
+                    OutlinedTextField(
+                        value = query, onValueChange = ::search, singleLine = true, shape = CircleShape,
+                        modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .fillMaxWidth().focusRequester(focus),
+                        placeholder = { Text("搜索当前列表") },
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        trailingIcon = {
+                            IconButton(onClick = { if (query.isEmpty()) closeSearch() else search("") }) {
+                                Icon(Icons.Filled.Close, if (query.isEmpty()) "关闭搜索" else "清除")
+                            }
+                        },
+                    )
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                } else {
+                    HillsTopBar("聚合视界") {
+                        IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, "搜索当前列表") }
+                        ServerFilter(accounts, filter, onFilter = {
+                            filter = it
+                            scope.launch { scroll.scrollToItem(0) }
+                        }, onRefresh = { sections.clear() })
                     }
-                },
-                title = {
-                    Column {
-                        Text("聚合视界", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "${accounts.size} 个账号 · 跨服务器汇总",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
+                }
+                FeedTabs(selected) { selected = it }
+            }
         },
     ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(if (selected == Feed.FAVORITES) 112.dp else 148.dp),
+            // long：外层 safeDrawing 已包含输入法高度，网格若再留一次边距会截断搜索结果。
+            state = scroll, modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 100.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            when {
-                loading -> LoadingState(label = "正在汇总各服务器…")
-                error != null -> ErrorState(error!!, onRetry = { reloadKey++ })
-                resume.isEmpty() && recent.isEmpty() && favorites.isEmpty() -> EmptyState(
-                    "还没有可汇总的内容。先在多个服务器上播放或收藏一些内容。",
-                )
-                else -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        // long: 底部胶囊覆盖在聚合流之上，预留滚动尾部空间供最后一张卡完整操作。
-                        .padding(bottom = 112.dp),
-                ) {
-                    if (resume.isNotEmpty()) {
-                        SectionHeader(title = "继续观看 · 全部服务器")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            if (visible.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { EmptyState("暂时没有已连接的服务器") }
+            }
+            visible.forEach { account ->
+                val name = account.feedName(accounts)
+                feeds.forEach { feed ->
+                    val id = SectionKey(account.id, feed)
+                    val section = sections[id]
+                    val entries = section?.items.orEmpty().filter { mediaMatches(it, query) }
+                    val recent = feed == Feed.RECENT
+                    item(key = "heading:${feed.name}:${account.id}", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 38.dp)
+                                .clickable(enabled = !recent && accounts.size > 1) {
+                                    filter = if (filter == account.id) null else account.id
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            items(resume, key = { it.accountId + it.item.id }) { entry ->
-                                Column(modifier = Modifier.width(184.dp)) {
-                                    WatchCard(
-                                        item = entry.item,
-                                        imageUrl = repository.previewImageUrl(entry.item, accountId = entry.accountId),
-                                        onOpenDetail = { onOpenItem(entry.accountId, entry.item) },
-                                    )
-                                    ServerBadge(entry.serverName)
-                                }
+                            Text(if (recent) "最近添加" else name, style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (!recent && accounts.size > 1) {
+                                if (filter == account.id) Icon(Icons.Filled.Close, "显示全部服务器", Modifier.size(16.dp))
+                                else HillsChevron()
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
                     }
-
-                    if (favorites.isNotEmpty()) {
-                        SectionHeader(title = "收藏 · 全部服务器")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(favorites, key = { it.accountId + it.item.id }) { entry ->
-                                Column {
-                                    PosterCard(
-                                        item = entry.item,
-                                        posterUrl = repository.posterUrl(entry.item, accountId = entry.accountId),
-                                        onClick = { onOpenItem(entry.accountId, entry.item) },
-                                    )
-                                    ServerBadge(entry.serverName)
+                    if (entries.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            when {
+                                section == null -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                section.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(onClick = { sections.remove(id) }) { Text("重试") }
                                 }
+                                else -> Text(
+                                    when {
+                                        query.isNotBlank() -> "没有匹配的内容"
+                                        feed == Feed.RESUME -> "还没有看到一半的影片"
+                                        feed == Feed.FAVORITES -> "还没有收藏的影片"
+                                        recent -> "暂无最近添加的影片"
+                                        else -> "暂无媒体库"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
                     }
-
-                    if (recent.isNotEmpty()) {
-                        SectionHeader(title = "最近添加 · 全部服务器")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(recent, key = { it.accountId + it.item.id }) { entry ->
-                                Column {
-                                    PosterCard(
-                                        item = entry.item,
-                                        posterUrl = repository.posterUrl(entry.item, accountId = entry.accountId),
-                                        onClick = { onOpenItem(entry.accountId, entry.item) },
-                                    )
-                                    ServerBadge(entry.serverName)
-                                }
+                    items(entries, key = { "${feed.name}:${account.id}:${it.id}" }) { item ->
+                        // long：媒体库和分集 ID 只在来源账号内有效。切换失败时保留当前网格，不能误开同 ID 的作品。
+                        val open: () -> Unit = {
+                            if (!busy) scope.launch {
+                                if (repository.activateForOpen(account.id)) {
+                                    if (feed == Feed.LIBRARIES) onOpenLibrary(item) else onOpenItem(item)
+                                } else snackbar.showSnackbar("无法连接到 $name")
                             }
+                        }
+                        when (feed) {
+                            Feed.RESUME -> WatchCard(item, repository.previewImageUrl(item, accountId = account.id), open)
+                            Feed.LIBRARIES -> LibraryShortcut(item, repository, accountId = account.id, onClick = open)
+                            else -> PosterCard(item, repository.posterUrl(item, accountId = account.id), open, catalog = true)
                         }
                     }
                 }
@@ -199,17 +216,73 @@ fun AggregateScreen(
     }
 }
 
+internal fun StoredAccount.feedName(accounts: List<StoredAccount>): String {
+    val name = serverName?.takeIf { it.isNotBlank() } ?: serverUrl
+    // long：同一服务器的多个账号必须能在聚合列表和筛选菜单中区分。
+    return if (accounts.count { (it.serverName?.takeIf(String::isNotBlank) ?: it.serverUrl) == name } > 1)
+        "$name · $displayName" else name
+}
+
 @Composable
-private fun ServerBadge(name: String) {
-    Text(
-        text = name,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.labelSmall,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .padding(top = 4.dp)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
+private fun FeedTabs(selected: Feed, onSelect: (Feed) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(CircleShape).background(colors.surface).padding(3.dp).selectableGroup(),
+    ) {
+        tabs.forEach { (feed, title) ->
+            val active = selected == feed
+            Box(
+                Modifier.clip(CircleShape).background(if (active) colors.secondaryContainer else Color.Transparent)
+                    .selectable(active, role = Role.Tab) { onSelect(feed) }
+                    .widthIn(min = 78.dp).heightIn(min = 32.dp).padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(title, color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerFilter(
+    accounts: List<StoredAccount>, filter: String?, onFilter: (String?) -> Unit, onRefresh: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            val color = LocalContentColor.current
+            Canvas(
+                Modifier.size(20.dp).semantics {
+                    contentDescription = filter?.let { id ->
+                        val selected = accounts.firstOrNull { it.id == id }?.feedName(accounts)
+                        "筛选服务器：${selected ?: "全部服务器"}"
+                    } ?: "筛选服务器与刷新"
+                },
+            ) {
+                repeat(3) { row ->
+                    val y = size.height * (.18f + .32f * row)
+                    drawLine(color, Offset(1.dp.toPx(), y), Offset(size.width - 1.dp.toPx(), y), 1.4.dp.toPx(), StrokeCap.Round)
+                    drawCircle(color, 2.3.dp.toPx(), Offset(size.width * (if (row == 1) .30f else .7f), y))
+                }
+            }
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            if (accounts.size > 1) {
+                (listOf<StoredAccount?>(null) + accounts).forEach { account ->
+                    DropdownMenuItem(
+                        text = { Text(account?.feedName(accounts) ?: "全部服务器") },
+                        trailingIcon = { if (account?.id == filter) Icon(Icons.Filled.Check, "已选") },
+                        onClick = { expanded = false; onFilter(account?.id) },
+                    )
+                }
+                HillsDivider()
+            }
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Filled.Refresh, null) },
+                text = { Text("刷新") }, onClick = { expanded = false; onRefresh() },
+            )
+        }
+    }
 }

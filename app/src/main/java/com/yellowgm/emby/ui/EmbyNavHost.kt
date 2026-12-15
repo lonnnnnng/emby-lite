@@ -5,23 +5,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +52,8 @@ import com.yellowgm.emby.ui.login.LoginScreen
 import com.yellowgm.emby.ui.player.PlayerScreen
 import com.yellowgm.emby.ui.theme.PlayerTheme
 import com.yellowgm.emby.ui.settings.SettingsScreen
+import com.yellowgm.emby.ui.settings.SettingsPage
+import com.yellowgm.emby.ui.settings.ServersScreen
 import java.net.URLEncoder
 
 object Routes {
@@ -107,26 +117,36 @@ fun EmbyNavHost(repository: EmbyRepository) {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
+        AppDestinations(navController, repository, session == null)
+        RootTabBar(activeRoute, navController::selectTab)
+    }
+}
+
+@Composable
+private fun AppDestinations(
+    navController: androidx.navigation.NavHostController,
+    repository: EmbyRepository,
+    signedOut: Boolean,
+) {
     NavHost(
         navController = navController,
-        startDestination = if (session == null) Routes.LOGIN else Routes.BROWSE,
+        startDestination = if (signedOut) Routes.LOGIN else Routes.BROWSE,
     ) {
         composable(Routes.LOGIN) {
             LoginScreen(repository)
         }
         composable(Routes.BROWSE) {
-            RootTabFrame(navController, Routes.BROWSE, activeRoute) {
-                BrowseScreen(
-                    repository = repository,
-                    onOpenLibrary = { id, title, type ->
-                        navController.navigate(Routes.library(id, title, type))
-                    },
-                    onOpenDetail = { item -> navController.navigate(Routes.detail(item)) },
-                    onOpenServers = { navController.navigate(Routes.SERVERS) { launchSingleTop = true } },
-                    onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                    onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
-                )
-            }
+            BrowseScreen(
+                repository = repository,
+                onOpenLibrary = { id, title, type ->
+                    navController.navigate(Routes.library(id, title, type))
+                },
+                onOpenDetail = { item -> navController.navigate(Routes.detail(item)) },
+                onOpenServers = { navController.selectTab(Routes.SERVERS) },
+                onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
+            )
         }
         composable(
             route = Routes.LIBRARY,
@@ -204,13 +224,15 @@ fun EmbyNavHost(repository: EmbyRepository) {
             }
         }
         composable(Routes.SERVERS) {
-            RootTabFrame(navController, Routes.SERVERS, activeRoute) {
-                SettingsScreen(repository = repository, onBack = {}, onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) }, showServerManagement = true)
-            }
+            ServersScreen(repository, onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) })
         }
         composable(Routes.SETTINGS) {
-            RootTabFrame(navController, Routes.SETTINGS, activeRoute) {
-                SettingsScreen(repository = repository, onBack = {}, showServerManagement = false)
+            SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {},
+                onServers = { navController.selectTab(Routes.SERVERS) })
+        }
+        SettingsPage.entries.forEach { page ->
+            composable(page.route) {
+                SettingsScreen(repository, page, onBack = { navController.popBackStack() })
             }
         }
         composable(Routes.ADD_ACCOUNT) {
@@ -221,17 +243,13 @@ fun EmbyNavHost(repository: EmbyRepository) {
             )
         }
         composable(Routes.AGGREGATE) {
-            RootTabFrame(navController, Routes.AGGREGATE, activeRoute) {
-                AggregateScreen(
-                    repository = repository,
-                    onBack = { navController.popBackStack() },
-                    onOpenItem = { accountId, item ->
-                        repository.scopeSwitchForOpen(accountId) {
-                            navController.navigate(Routes.detail(item))
-                        }
-                    },
-                )
-            }
+            AggregateScreen(
+                repository = repository,
+                onOpenItem = { item -> navController.navigate(Routes.detail(item)) },
+                onOpenLibrary = { library ->
+                    navController.navigate(Routes.library(library.id, library.name, library.collectionType.orEmpty()))
+                },
+            )
         }
         composable(Routes.SEARCH) {
             SearchScreen(
@@ -252,57 +270,58 @@ fun EmbyNavHost(repository: EmbyRepository) {
     }
 }
 
+private val rootTabs = listOf(
+    Routes.BROWSE to "首页", Routes.AGGREGATE to "聚合视界", Routes.SERVERS to "服务器", Routes.SETTINGS to "设置",
+)
+
+private fun androidx.navigation.NavHostController.selectTab(route: String) {
+    if (currentDestination?.route == route) return
+    navigate(route) {
+        popUpTo(Routes.BROWSE) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @Composable
-private fun RootTabFrame(
-    navController: androidx.navigation.NavHostController,
-    selectedRoute: String,
-    activeRoute: String?,
-    content: @Composable () -> Unit,
-) {
-    Box(Modifier.fillMaxSize()) {
-        content()
-        if (activeRoute in setOf(Routes.BROWSE, Routes.AGGREGATE, Routes.SERVERS, Routes.SETTINGS)) {
-            val items = listOf(
-                Triple(Routes.BROWSE, "首页", Icons.Filled.Home),
-                Triple(Routes.AGGREGATE, "聚合", null),
-                Triple(Routes.SERVERS, "服务器", null),
-                Triple(Routes.SETTINGS, "设置", Icons.Filled.Settings),
-            )
-            Surface(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(28.dp)),
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items.forEach { (route, label, icon) ->
-                        val selected = selectedRoute == route
-                        Column(
-                            Modifier.widthIn(min = 70.dp).height(48.dp).clip(RoundedCornerShape(24.dp))
-                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                                .clickable {
-                                    navController.navigate(route) {
-                                        popUpTo(Routes.BROWSE) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                                .semantics { contentDescription = label }
-                                .padding(horizontal = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            val tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            when (route) {
-                                Routes.AGGREGATE -> Text("∞", fontSize = 22.sp, lineHeight = 22.sp, color = tint)
-                                Routes.SERVERS -> ServerTabGlyph(tint)
-                                else -> Icon(icon!!, contentDescription = null, modifier = Modifier.size(18.dp), tint = tint)
-                            }
-                            Text(label, fontSize = 11.sp, lineHeight = 14.sp, color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+private fun BoxScope.RootTabBar(activeRoute: String?, onSelect: (String) -> Unit) {
+    val index = rootTabs.indexOfFirst { it.first == activeRoute }
+    if (index < 0) return
+    val colors = MaterialTheme.colorScheme
+    // long：底栏一直留在根页面之上，只移动选中底色，避免切页时两条导航交叠。底部留白取手势区和设计间距的较大值。
+    BoxWithConstraints(
+        Modifier.align(Alignment.BottomCenter)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets(bottom = 17.dp)))
+            .padding(horizontal = 8.dp).widthIn(max = 292.dp).fillMaxWidth()
+            .clip(CircleShape).background(colors.surfaceContainer.copy(alpha = .94f)).padding(2.dp),
+    ) {
+        val tabWidth = maxWidth / rootTabs.size
+        val x by animateDpAsState(tabWidth * index, tween(210), label = "tab-offset")
+        Box(Modifier.matchParentSize()) {
+            Box(Modifier.offset { IntOffset(x.roundToPx(), 0) }
+                .width(tabWidth).fillMaxHeight().background(colors.secondaryContainer, CircleShape))
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            rootTabs.forEachIndexed { i, (route, label) ->
+                val selected = i == index
+                val tint = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+                Column(
+                    Modifier.weight(1f).heightIn(min = 49.dp).clip(CircleShape)
+                        .selectable(selected, role = Role.Tab) { onSelect(route) }.padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    when (route) {
+                        Routes.AGGREGATE -> FeedGlyph(tint)
+                        Routes.SERVERS -> ServerTabGlyph(tint)
+                        else -> Icon(
+                            if (route == Routes.BROWSE) Icons.Outlined.Home else Icons.Outlined.Settings,
+                            contentDescription = null, modifier = Modifier.size(20.dp), tint = tint,
+                        )
                     }
+                    Spacer(Modifier.height(3.dp))
+                    Text(label, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp,
+                        color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -310,18 +329,34 @@ private fun RootTabFrame(
 }
 
 @Composable
-private fun ServerTabGlyph(tint: androidx.compose.ui.graphics.Color) {
-    Canvas(Modifier.size(18.dp)) {
-        val stroke = 1.6.dp.toPx()
-        val left = size.width * 0.22f
-        val right = size.width * 0.78f
-        val centerY = size.height * 0.5f
-        drawLine(tint, Offset(left, centerY), Offset(right, centerY), stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(left, centerY), Offset(size.width * 0.5f, size.height * 0.22f), stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(left, centerY), Offset(size.width * 0.5f, size.height * 0.78f), stroke, cap = StrokeCap.Round)
-        drawCircle(tint, size.minDimension * 0.14f, Offset(left, centerY))
-        drawCircle(tint, size.minDimension * 0.14f, Offset(right, centerY))
-        drawCircle(tint, size.minDimension * 0.14f, Offset(size.width * 0.5f, size.height * 0.22f))
-        drawCircle(tint, size.minDimension * 0.14f, Offset(size.width * 0.5f, size.height * 0.78f))
+private fun FeedGlyph(tint: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val symbol = Path().apply {
+            moveTo(.50f * w, .50f * h)
+            cubicTo(.29f * w, .15f * h, .06f * w, .25f * h, .06f * w, .50f * h)
+            cubicTo(.06f * w, .75f * h, .29f * w, .85f * h, .50f * w, .50f * h)
+            cubicTo(.71f * w, .15f * h, .94f * w, .25f * h, .94f * w, .50f * h)
+            cubicTo(.94f * w, .75f * h, .71f * w, .85f * h, .50f * w, .50f * h)
+        }
+        drawPath(symbol, tint, style = Stroke(1.8.dp.toPx()))
+    }
+}
+
+@Composable
+private fun ServerTabGlyph(tint: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = 1.4.dp.toPx()
+        drawRoundRect(tint, Offset(4.dp.toPx(), 2.dp.toPx()), Size(14.dp.toPx(), 14.dp.toPx()),
+            CornerRadius(2.dp.toPx()), style = Stroke(stroke))
+        drawLine(tint, Offset(1.dp.toPx(), 5.dp.toPx()), Offset(1.dp.toPx(), 19.dp.toPx()), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(1.dp.toPx(), 19.dp.toPx()), Offset(15.dp.toPx(), 19.dp.toPx()), stroke, StrokeCap.Round)
+        drawPath(Path().apply {
+            moveTo(9.dp.toPx(), 5.5.dp.toPx())
+            lineTo(14.dp.toPx(), 9.dp.toPx())
+            lineTo(9.dp.toPx(), 12.5.dp.toPx())
+            close()
+        }, tint)
     }
 }

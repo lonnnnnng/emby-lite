@@ -314,21 +314,10 @@ class EmbyRepository(
         if (currentId == accountId) publish(null)
     }
 
-    /**
-     * Switches to [accountId] (when it is not already active) and then runs [action].
-     * Used when opening an item coming from the aggregated feed.
-     */
-    fun scopeSwitchForOpen(accountId: String, action: () -> Unit) {
-        val current = _session.value
-        val currentId = current?.let(::accountIdForSession)
-        if (currentId == accountId) {
-            action()
-            return
-        }
-        scope.launch {
-            switchTo(accountId)
-            if (currentAccountId() == accountId) action()
-        }
+    // long：账号切换交给当前页面的协程，用户离开聚合页后，迟到的响应不能再打开详情。
+    internal suspend fun activateForOpen(accountId: String): Boolean {
+        if (currentAccountId() != accountId) switchTo(accountId)
+        return currentAccountId() == accountId
     }
 
     /** Adds an alternative route only after reachability and authentication have both succeeded. */
@@ -981,55 +970,22 @@ class EmbyRepository(
 
     // ---------------------------------------------------------------- cross-server aggregation
 
-    data class AggregatedItem(
-        val accountId: String,
-        val serverName: String,
-        val item: EmbyItem,
-    )
+    internal enum class Feed { RESUME, FAVORITES, LIBRARIES, RECENT }
 
-    /** Runs [block] for every saved account, skipping ones whose token is unusable. */
-    private suspend fun <T> forEachAccount(
-        block: suspend (StoredAccount, Session) -> T?,
-    ): List<T> {
-        val results = mutableListOf<T>()
-        for (account in _accounts.value) {
-            if (account.token.isBlank()) continue
-            val session = account.toSession()
-            val value = runCatching { block(account, session) }.getOrNull() ?: continue
-            results.add(value)
-        }
-        return results
+    // long：一个分组只请求一个账号。失败由对应分组提供重试，不能把离线或登录过期解释成空媒体库。
+    internal suspend fun feedItems(accountId: String, feed: Feed): List<EmbyItem> {
+        val session = imageSessionFor(accountId, _session.value, _accounts.value)
+            ?: error("账号已失效，请重新登录")
+        return when (feed) {
+            Feed.RESUME -> api.resume(session, 30)
+            Feed.FAVORITES -> api.favorites(session, 60)
+            Feed.LIBRARIES -> api.views(session)
+            Feed.RECENT -> api.items(
+                session = session, parentId = null, includeItemTypes = "Movie,Episode,Series",
+                limit = 8, sortBy = "DateCreated", sortOrder = "Descending", recursive = true,
+            )
+        }.items.distinctBy { it.id }
     }
-
-    suspend fun aggregateResume(limitPerServer: Int = 6): List<AggregatedItem> =
-        forEachAccount { account, session ->
-            // long：由 Emby 先筛选可续播内容再限制条数，避免最近看完的影片挤掉仍有进度的剧集。
-            val items = api.resume(session, limitPerServer).items
-            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
-                .takeIf { it.isNotEmpty() }
-        }.flatten()
-
-    suspend fun aggregateRecent(limitPerServer: Int = 8): List<AggregatedItem> =
-        forEachAccount { account, session ->
-            val items = api.items(
-                session = session,
-                parentId = null,
-                includeItemTypes = "Movie,Episode,Series",
-                limit = limitPerServer,
-                sortBy = "DateCreated",
-                sortOrder = "Descending",
-                recursive = true,
-            ).items
-            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
-                .takeIf { it.isNotEmpty() }
-        }.flatten()
-
-    suspend fun aggregateFavorites(limitPerServer: Int = 8): List<AggregatedItem> =
-        forEachAccount { account, session ->
-            val items = api.favorites(session, limitPerServer).items
-            items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
-                .takeIf { it.isNotEmpty() }
-        }.flatten()
 
     private fun MediaStream.toTrackOption(position: Int): TrackOption {
         val isSubtitle = type == "Subtitle"
