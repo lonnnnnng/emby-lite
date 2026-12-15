@@ -2,6 +2,8 @@
 
 调研日期：2026-12-14
 样本：9 个开源客户端（浅克隆，`--depth 1`；源码现放在仓库根目录的 `refs/`，已加入 `.gitignore` 不入库）
+
+> **2026-12-15 更新**：`linplayer`、`serenity`、`emby-android` 三个项目已从 `refs/` 删除，**不再作为参考依据**（相关章节仅留档）。现存 6 个参考项目：moonfin、ghosten、swiftplayer、embyex、jellycine、openembytv。
 目的：梳理各家 Emby HTTP 接口用法与播放实现，找出本项目（`com.lonnnnnng.emby`，代号 Emby Lite）可借鉴的点。
 
 ---
@@ -51,7 +53,7 @@
 - 起播点 = `max(skipIntro, lastPlayedPosition)`，若 >95% 时长则回退，避免「继续观看」落在片尾。
 - 字幕相对路径自动补后端 baseUrl（让后端代理绕过鉴权/跨域）。
 
-### 2.3 LinPlayer（Go 核心 + Compose 壳）
+### 2.3 LinPlayer（Go 核心 + Compose 壳）〔已删除，不再参考〕
 
 **组织**：`core/emby/` 一个 `Client` + 一个 `Session`（只有 `Server/Token/UserID/DeviceID/SourceKind`）。所有请求过同一个 `do()`。
 
@@ -127,14 +129,14 @@
 - UDP 7359 发现 + TCP 扫 8096/8920/80/443（128 并发）双段式（`EmbyServerDiscovery.kt:26-45`）。
 - 上报：`EventName` 用 `timeupdate`/`Stopped`（Playing 不带）、`PlaybackStartTimeTicks` 用墙钟、9 秒节流。
 
-### 2.8 Serenity（老 TV 项目，MIT）
+### 2.8 Serenity（老 TV 项目，MIT）〔已删除，不再参考〕
 
 - Retrofit + Moshi，**无全局拦截器**：`headerMap()` 作为 `@HeaderMap` 每次显式传入，多服务器/多用户天然安全（`EmbyAPIClient.kt:166-175`）。
 - **没有 PlaybackInfo**：直链手拼 `/emby/Videos/{id}/stream.{container}?static=true&X-Emby-Token=`；转码手拼 `stream.mkv?...&StartTimeTicks=`。
 - **legacy `PlayingItems` 三连**：`POST /Users/{u}/PlayingItems/{id}`（返回 PlaySessionId）、`POST .../Progress`、`DELETE ...`（`UsersService.kt:117-144`）—— 老 Emby 只认这套，可作兼容兜底。
 - UDP 7359 发现（`EmbyServerDiscover.kt:30-111`）。
 
-### 2.9 Emby.Mobile 历史源码（Cordova，2017）
+### 2.9 Emby.Mobile 历史源码（Cordova，2017）〔已删除，不再参考〕
 
 - 三层：`emby-apiclient.js`（纯 HTTP SDK）→ `connectionmanager.js`（多服/Connect 登录）→ `playbackmanager.js`（2844 行播放决策）+ 播放器插件。
 - **`getUrl` 前缀自适应**：URL 已含 `/emby` 或 `/mediabrowser` 则不重复加（`apiclient.js:500-530`）。
@@ -313,16 +315,13 @@
 mkdir -p refs && cd refs
 git clone --depth 1 https://github.com/Moonfin-Client/Moonfin-Core moonfin
 git clone --depth 1 https://github.com/GhostenEditor/Ghosten-Player ghosten
-git clone --depth 1 https://github.com/zzzwannasleep/LinPlayer linplayer
 git clone --depth 1 https://github.com/cptbt22/SwiftPlayer-Android swiftplayer
 git clone --depth 1 https://github.com/DeFerence3/embyEx embyex
 git clone --depth 1 https://github.com/sureshfizzy/JellyCine jellycine
-git clone --depth 1 https://github.com/NineWorlds/serenity-android serenity
-git clone --depth 1 https://github.com/mathcals/emby-android emby-android
 git clone --depth 1 https://github.com/shareven/openemby_tv openembytv
 ```
 
-许可提示：Moonfin/Ghosten/LinPlayer/SwiftPlayer/EmbyEx/JellyCine 为 GPL/AGPL，Serenity 为 MIT，Emby.Mobile 历史源码为 GPL-2.0，OpenEmby TV 为 **CC BY-NC 4.0（禁止商业用途）**。参考实现思路时注意各自许可约束；本项目是自用客户端，不涉及分发。
+许可提示：Moonfin/Ghosten/SwiftPlayer/EmbyEx/JellyCine 为 GPL/AGPL，OpenEmby TV 为 **CC BY-NC 4.0（禁止商业用途）**。参考实现思路时注意各自许可约束；本项目是自用客户端，不涉及分发。
 
 ---
 
