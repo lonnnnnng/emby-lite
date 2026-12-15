@@ -1,5 +1,30 @@
 # 更新日志
 
+## v1.8.2 — 2026-12-15
+
+账号凭据与播放会话加固，线路验证补全。
+
+### 账号凭据
+- **本地账号加密存储**：账号 JSON 改用 AES-GCM 加密（密钥由 Android Keystore 生成，永不出 Keystore），存 `accounts_encrypted_v1`；旧的明文 `accounts_json` 读取时自动迁移并删除
+- **解密失败不静默回退**：密文被篡改、密钥丢失或格式未知时抛 `AccountCipherException`，原数据保留
+- **账号数据恢复入口**：解密失败时登录页出现「清除损坏的本机账号并重新登录」，确认后只清账号与活动 ID，保留播放偏好与设备 ID
+
+### 播放会话
+- **PlaybackHandle 会话绑定**：解析结果绑定 `Session` + `PlaybackPlan` + 请求序号，防旧播放器回调清理新会话
+- **过期计划及时清理**：被新请求取代的解析结果调用 `discard()`，释放它自己的服务端会话；不用伪造停止上报
+- **外部播放器接管**：`transferOwnership()` 后页面销毁不再停服务器会话
+- **清理顺序**：`reportStop` 失败仍会继续释放转码（`runPlaybackCleanup`），`CancellationException` 照常抛出
+- **`selectNextEpisode` 抽出**：下一集选择逻辑独立成函数（带索引回退）
+
+### 登录与线路
+- **不再把 HTTPS 降级到 HTTP**：原「https 失败自动改 http 重试」移除，只保留 `/emby` 前缀回退（`LoginEndpointPolicy`）
+- **线路验证**：新增线路前先探测可达性 + 认证，两者都通过才切过去；验证失败不写入线路列表
+
+### 加固
+- `StreamHttp` 日志不再打印含 `api_key` 的 URL，只保留 method 与状态码（`SafeHttpLog`）
+- 备份规则排除账号密文文件
+- 新增 20 个单元测试覆盖：会话存储加密、播放句柄、清理顺序、下一集选择、端点策略、登录安全
+
 ## v1.8.1 — 2026-12-14
 
 P2 剩余 6 项（不含 mpv 引擎与跨服 TMDB 对齐，两项另排期）。

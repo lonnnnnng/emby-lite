@@ -56,7 +56,7 @@ app/src/main/java/com/yellowgm/emby/
 
 ## 发布版本
 
-- 最新：`v1.8.1`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
+- 最新：`v1.8.2`（正式签名，2.8 MB，包名 `com.lonnnnnng.emby`）
 - 下载：<https://github.com/lonnnnnng/emby-lite/releases/latest>
 - 发行产物不入库：`releases/` 已在 `.gitignore` 中忽略，APK 仅发布到 GitHub Releases
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
@@ -64,7 +64,7 @@ app/src/main/java/com/yellowgm/emby/
 - 播放内核选型：保留 Media3，暂不引入 mpv（决策与理由见分析文档第 7 节）
 
 ```bash
-adb install emby-v1.8.1.apk   # 从 Releases 页面下载后执行
+adb install emby-v1.8.2.apk   # 从 Releases 页面下载后执行
 ```
 
 
