@@ -2,6 +2,7 @@ package com.yellowgm.emby.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -10,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -114,7 +116,12 @@ data class StoredState(
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "emby_lite_prefs")
 
-class SessionStore(private val context: Context) {
+class SessionStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val accountCipher: AccountCipher,
+) {
+
+    constructor(context: Context) : this(context.dataStore, AndroidKeystoreAccountCipher())
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -123,6 +130,7 @@ class SessionStore(private val context: Context) {
 
     private object Keys {
         val ACCOUNTS = stringPreferencesKey("accounts_json")
+        val ENCRYPTED_ACCOUNTS = stringPreferencesKey("accounts_encrypted_v1")
         val ACTIVE_ID = stringPreferencesKey("active_account_id")
         val AUTO_TRANSCODE = booleanPreferencesKey("auto_transcode")
         val DEVICE_ID = stringPreferencesKey("device_id")
@@ -150,14 +158,13 @@ class SessionStore(private val context: Context) {
         val LEGACY_TOKEN = stringPreferencesKey("token")
     }
 
-    private val flow: Flow<Preferences> = context.dataStore.data
+    private val flow: Flow<Preferences> = dataStore.data
 
     suspend fun read(): StoredState {
-        migrateLegacyIfNeeded()
-        val prefs = flow.first()
-        val accounts = prefs[Keys.ACCOUNTS]
-            ?.let { runCatching { json.decodeFromString(ListSerializer(StoredAccount.serializer()), it) }.getOrNull() }
-            .orEmpty()
+        var accounts = emptyList<StoredAccount>()
+        val prefs = dataStore.edit { preferences ->
+            accounts = readAndEncryptAccounts(preferences)
+        }
         return StoredState(
             accounts = accounts,
             activeId = prefs[Keys.ACTIVE_ID],
@@ -186,7 +193,7 @@ class SessionStore(private val context: Context) {
     }
 
     suspend fun savePlaybackPrefs(prefs: PlaybackPrefs) {
-        context.dataStore.edit { p ->
+        dataStore.edit { p ->
             p[Keys.PREF_BRIGHTNESS] = prefs.brightness.toString()
             p[Keys.PREF_SCALING] = prefs.scaling.toString()
             p[Keys.PREF_LONG_PRESS_SPEED] = prefs.longPressSpeed.toString()
@@ -205,20 +212,35 @@ class SessionStore(private val context: Context) {
     }
 
     suspend fun saveAccounts(accounts: List<StoredAccount>, activeId: String?) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.ACCOUNTS] = json.encodeToString(ListSerializer(StoredAccount.serializer()), accounts)
+        dataStore.edit { prefs ->
+            // long：先验证并迁移磁盘上的旧密文，只有验证成功才允许整表替换账号。
+            readAndEncryptAccounts(prefs)
+            val raw = encodeAccounts(accounts)
+            prefs[Keys.ENCRYPTED_ACCOUNTS] = encryptAccounts(raw)
+            prefs.remove(Keys.ACCOUNTS)
+            removeLegacyCredentials(prefs)
             if (activeId == null) prefs.remove(Keys.ACTIVE_ID) else prefs[Keys.ACTIVE_ID] = activeId
         }
     }
 
     suspend fun setActiveId(activeId: String?) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             if (activeId == null) prefs.remove(Keys.ACTIVE_ID) else prefs[Keys.ACTIVE_ID] = activeId
         }
     }
 
+    /** long：只移除无法解密的账号密文与活动 ID，保留播放偏好和设备身份，允许用户重新登录。 */
+    suspend fun clearAccountsForRecovery() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.ENCRYPTED_ACCOUNTS)
+            prefs.remove(Keys.ACCOUNTS)
+            prefs.remove(Keys.ACTIVE_ID)
+            removeLegacyCredentials(prefs)
+        }
+    }
+
     suspend fun setAutoTranscode(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_TRANSCODE] = enabled }
+        dataStore.edit { it[Keys.AUTO_TRANSCODE] = enabled }
     }
 
     /** Stable per-install device id, shared by every account on this device. */
@@ -226,16 +248,32 @@ class SessionStore(private val context: Context) {
         val existing = flow.first()[Keys.DEVICE_ID]
         if (!existing.isNullOrBlank()) return existing
         val generated = UUID.randomUUID().toString()
-        context.dataStore.edit { it[Keys.DEVICE_ID] = generated }
+        dataStore.edit { it[Keys.DEVICE_ID] = generated }
         return generated
     }
 
-    private suspend fun migrateLegacyIfNeeded() {
-        val prefs = flow.first()
-        if (prefs[Keys.ACCOUNTS] != null) return
-        val server = prefs[Keys.LEGACY_SERVER] ?: return
-        val userId = prefs[Keys.LEGACY_USER_ID] ?: return
-        val token = prefs[Keys.LEGACY_TOKEN] ?: return
+    private fun readAndEncryptAccounts(prefs: MutablePreferences): List<StoredAccount> {
+        val encrypted = prefs[Keys.ENCRYPTED_ACCOUNTS]
+        if (encrypted != null) {
+            val accounts = decodeAccounts(decryptAccounts(encrypted))
+            // long：先验证密文再清理迁移遗留项；解密失败会使整个 DataStore 事务回滚。
+            prefs.remove(Keys.ACCOUNTS)
+            removeLegacyCredentials(prefs)
+            return accounts
+        }
+
+        val plaintext = prefs[Keys.ACCOUNTS]
+        if (plaintext != null) {
+            val accounts = decodeAccounts(plaintext)
+            prefs[Keys.ENCRYPTED_ACCOUNTS] = encryptAccounts(plaintext)
+            prefs.remove(Keys.ACCOUNTS)
+            removeLegacyCredentials(prefs)
+            return accounts
+        }
+
+        val server = prefs[Keys.LEGACY_SERVER] ?: return emptyList()
+        val userId = prefs[Keys.LEGACY_USER_ID] ?: return emptyList()
+        val token = prefs[Keys.LEGACY_TOKEN] ?: return emptyList()
         val account = StoredAccount(
             id = StoredAccount.idOf(EmbyApi.normalizeBase(server), userId),
             serverUrl = EmbyApi.normalizeBase(server),
@@ -246,17 +284,41 @@ class SessionStore(private val context: Context) {
             deviceId = prefs[Keys.DEVICE_ID].orEmpty(),
             lastUsedAt = System.currentTimeMillis(),
         )
-        context.dataStore.edit { p ->
-            p[Keys.ACCOUNTS] = json.encodeToString(
-                ListSerializer(StoredAccount.serializer()),
-                listOf(account),
-            )
-            p[Keys.ACTIVE_ID] = account.id
-            p.remove(Keys.LEGACY_SERVER)
-            p.remove(Keys.LEGACY_USERNAME)
-            p.remove(Keys.LEGACY_PASSWORD)
-            p.remove(Keys.LEGACY_USER_ID)
-            p.remove(Keys.LEGACY_TOKEN)
-        }
+        val accounts = listOf(account)
+        prefs[Keys.ENCRYPTED_ACCOUNTS] = encryptAccounts(encodeAccounts(accounts))
+        prefs[Keys.ACTIVE_ID] = account.id
+        removeLegacyCredentials(prefs)
+        return accounts
+    }
+
+    private fun decodeAccounts(raw: String): List<StoredAccount> = try {
+        json.decodeFromString(ListSerializer(StoredAccount.serializer()), raw)
+    } catch (error: SerializationException) {
+        throw AccountCipherException("本地账号数据格式无效；原数据已保留", error)
+    } catch (error: IllegalArgumentException) {
+        throw AccountCipherException("本地账号数据格式无效；原数据已保留", error)
+    }
+
+    private fun encodeAccounts(accounts: List<StoredAccount>): String =
+        json.encodeToString(ListSerializer(StoredAccount.serializer()), accounts)
+
+    private fun encryptAccounts(raw: String): String = try {
+        accountCipher.encrypt(raw)
+    } catch (error: Exception) {
+        throw AccountCipherException("账号信息加密失败；原数据已保留", error)
+    }
+
+    private fun decryptAccounts(raw: String): String = try {
+        accountCipher.decrypt(raw)
+    } catch (error: Exception) {
+        throw AccountCipherException("本地账号数据无法解密；原数据已保留，请重试", error)
+    }
+
+    private fun removeLegacyCredentials(prefs: MutablePreferences) {
+        prefs.remove(Keys.LEGACY_SERVER)
+        prefs.remove(Keys.LEGACY_USERNAME)
+        prefs.remove(Keys.LEGACY_PASSWORD)
+        prefs.remove(Keys.LEGACY_USER_ID)
+        prefs.remove(Keys.LEGACY_TOKEN)
     }
 }

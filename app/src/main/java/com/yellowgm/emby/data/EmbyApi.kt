@@ -893,13 +893,6 @@ class EmbyApi(
         return builder.build()
     }
 
-    /** Removes credentials from URLs that end up in logcat. */
-    private fun redact(url: okhttp3.HttpUrl): String = redactText(url.toString())
-
-    private fun redactText(text: String): String = text
-        .replace(Regex("(api_key|X-Emby-Token|ApiKey)=[^&\\s\"]*"), "$1=***")
-        .replace(Regex("\"Token\":\"[^\"]*\""), "\"Token\":\"***\"")
-
     private fun sameOrigin(base: String, target: String): Boolean {
         val a = runCatching { normalizeBase(base).toHttpUrl() }.getOrNull() ?: return false
         val b = runCatching { target.toHttpUrl() }.getOrNull() ?: return false
@@ -909,14 +902,20 @@ class EmbyApi(
     private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
         val finalRequest = withIdentity(request)
         client.newCall(finalRequest).execute().use { response ->
-            android.util.Log.d("EmbyDebug", "-> ${finalRequest.method} ${redact(finalRequest.url)} = ${response.code}")
+            // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
+            android.util.Log.d("EmbyDebug", safeHttpLog(finalRequest, response.code))
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                android.util.Log.w(
-                    "EmbyDebug",
-                    "HTTP ${response.code} ${redact(request.url)} body=${redactText(text).take(240)}",
-                )
-                throw EmbyException(response.code, text.take(400), request.url.toString())
+                android.util.Log.w("EmbyDebug", "request failed status=${response.code}")
+                val safeUrl = request.url.newBuilder()
+                    .username("")
+                    .password("")
+                    .encodedPath("/")
+                    .query(null)
+                    .fragment(null)
+                    .build()
+                    .toString()
+                throw EmbyException(response.code, text.take(400), safeUrl)
             }
             text
         }

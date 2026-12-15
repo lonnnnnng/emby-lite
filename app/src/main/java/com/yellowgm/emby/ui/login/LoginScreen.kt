@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +63,7 @@ fun LoginScreen(repository: EmbyRepository) {
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     val authError by repository.authError.collectAsStateWithLifecycle()
+    val accountRecoveryAvailable by repository.accountRecoveryAvailable.collectAsStateWithLifecycle()
 
     // null = show account picker when saved accounts exist; otherwise the manual form.
     var showForm by remember { mutableStateOf(accounts.isEmpty()) }
@@ -73,6 +75,7 @@ fun LoginScreen(repository: EmbyRepository) {
     var diagnosis by remember { mutableStateOf<String?>(null) }
     var discovered by remember { mutableStateOf<List<com.yellowgm.emby.data.ServerDiscovery.DiscoveredServer>>(emptyList()) }
     var discovering by remember { mutableStateOf(false) }
+    var confirmRecovery by remember { mutableStateOf(false) }
 
     LaunchedEffect(accounts) {
         if (accounts.isEmpty()) showForm = true
@@ -144,6 +147,8 @@ fun LoginScreen(repository: EmbyRepository) {
                     accounts = accounts,
                     busy = busy,
                     authError = authError,
+                    accountRecoveryAvailable = accountRecoveryAvailable,
+                    onRecoverAccounts = { confirmRecovery = true },
                     onPick = { scope.launch { repository.switchTo(it.id) } },
                     onAddAnother = {
                         repository.clearAuthError()
@@ -233,14 +238,20 @@ fun LoginScreen(repository: EmbyRepository) {
                     },
                 )
 
-                if (error != null) {
+                val visibleError = error ?: authError
+                if (visibleError != null) {
                     Text(
-                        text = error.orEmpty(),
+                        text = visibleError,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = 12.dp),
                         textAlign = TextAlign.Center,
                     )
+                    if (accountRecoveryAvailable) {
+                        TextButton(
+                            onClick = { confirmRecovery = true },
+                        ) { Text("清除损坏的本机账号并重新登录") }
+                    }
                     if (diagnosis != null) {
                         Text(
                             text = diagnosis.orEmpty(),
@@ -293,6 +304,21 @@ fun LoginScreen(repository: EmbyRepository) {
 
         }
     }
+
+    if (confirmRecovery) {
+        AlertDialog(
+            onDismissRequest = { confirmRecovery = false },
+            title = { Text("清除本机账号？") },
+            text = { Text("这只会移除本机保存的账号和登录凭据，服务器数据与播放设置不会改变。清除后需要重新输入账号登录。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRecovery = false
+                    scope.launch { repository.recoverLocalAccounts() }
+                }) { Text("清除并重新登录") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -300,6 +326,8 @@ private fun AccountPicker(
     accounts: List<StoredAccount>,
     busy: Boolean,
     authError: String?,
+    accountRecoveryAvailable: Boolean,
+    onRecoverAccounts: () -> Unit,
     onPick: (StoredAccount) -> Unit,
     onAddAnother: () -> Unit,
 ) {
@@ -319,6 +347,11 @@ private fun AccountPicker(
             modifier = Modifier.padding(bottom = 8.dp),
             textAlign = TextAlign.Center,
         )
+        if (accountRecoveryAvailable) {
+            TextButton(onClick = onRecoverAccounts) {
+                Text("清除损坏的本机账号并重新登录")
+            }
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

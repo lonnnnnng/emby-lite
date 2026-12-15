@@ -2,11 +2,21 @@ package com.yellowgm.emby.data
 
 import com.yellowgm.emby.data.ServerRoute
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>): EmbyItem? {
+    val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
+    if (currentIndex >= 0) return episodes.getOrNull(currentIndex + 1)
+    return episodes
+        .filter { it.id != currentItemId }
+        .sortedWith(compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }.thenBy { it.indexNumber ?: Int.MAX_VALUE })
+        .firstOrNull()
+}
 
 class EmbyRepository(
     private val api: EmbyApi,
@@ -21,7 +31,8 @@ class EmbyRepository(
             val request = chain.request()
             val response = chain.proceed(request)
             if (request.url.encodedPath.contains("/videos/")) {
-                android.util.Log.d("StreamHttp", "${request.url} -> ${response.code}")
+                // long：播放 URL 含 api_key，日志只保留结果码，避免令牌进入 logcat。
+                android.util.Log.d("StreamHttp", safeHttpLog(request, response.code))
             }
             response
         }
@@ -49,6 +60,9 @@ class EmbyRepository(
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
 
+    private val _accountRecoveryAvailable = MutableStateFlow(false)
+    val accountRecoveryAvailable: StateFlow<Boolean> = _accountRecoveryAvailable.asStateFlow()
+
     private val _autoTranscode = MutableStateFlow(false)
     val autoTranscode: StateFlow<Boolean> = _autoTranscode.asStateFlow()
 
@@ -60,7 +74,16 @@ class EmbyRepository(
 
     init {
         scope.launch {
-            val stored = runCatching { store.read() }.getOrDefault(StoredState())
+            val stored = try {
+                store.read()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                _authError.value = error.message ?: "本地账号数据无法读取；原数据已保留，请重试"
+                _accountRecoveryAvailable.value = error is AccountCipherException
+                _ready.value = true
+                return@launch
+            }
             _autoTranscode.value = stored.autoTranscode
             _playbackPrefs.value = runCatching { store.playbackPrefs() }.getOrDefault(PlaybackPrefs())
             // Login form stays blank: no credentials are prefilled anywhere.
@@ -119,14 +142,6 @@ class EmbyRepository(
             }
     }
 
-    /** True when the failure is likely caused by the scheme rather than the credentials. */
-    private fun schemeLooksWrong(error: Throwable): Boolean = when (error) {
-        is EmbyException -> error.code in 400..405 || error.code == 501
-        is javax.net.ssl.SSLException -> true
-        is java.io.IOException -> error.message?.contains("SSL", ignoreCase = true) == true
-        else -> false
-    }
-
     private suspend fun signOutIfCurrent(accountId: String, message: String? = null) {
         if (currentAccountId() == accountId) {
             publish(null)
@@ -150,28 +165,14 @@ class EmbyRepository(
             require(base.isNotBlank()) { "请填写服务器地址" }
             val info = run {
                 val first = runCatching { api.publicInfo(base) }.recoverCatching { error ->
-                    // Legacy deployments only expose the /emby prefix.
-                    if (schemeLooksWrong(error) || (error is EmbyException && error.code in listOf(404, 500))) {
-                        val prefixed = base.trimEnd('/') + "/emby"
-                        android.util.Log.w("EmbyDebug", "retrying /emby prefix: $prefixed")
-                        val second = api.publicInfo(prefixed)
-                        base = prefixed
-                        second
-                    } else {
-                        throw error
-                    }
+                    val prefixed = legacyEndpointFallback(base, error) ?: throw error
+                    android.util.Log.w("EmbyDebug", "retrying legacy /emby endpoint")
+                    val second = api.publicInfo(prefixed)
+                    base = prefixed
+                    second
                 }
-                val error = first.exceptionOrNull()
-                if (error != null && base.startsWith("https://", ignoreCase = true) && schemeLooksWrong(error)) {
-                    // Reverse proxies often accept only one scheme; retry the other one once
-                    // instead of surfacing a confusing HTTP 405.
-                    val fallback = "http://" + base.removePrefix("https://")
-                    android.util.Log.w("EmbyDebug", "https failed (${error.message}), retrying $fallback")
-                    base = fallback
-                    api.publicInfo(fallback)
-                } else {
-                    first.getOrThrow()
-                }
+                // long：HTTPS 失败时不把账号密码降级发往明文 HTTP；局域网 HTTP 由用户显式填写。
+                first.getOrThrow()
             }
             val deviceId = store.deviceId()
             val auth = api.authenticate(base, username.trim(), password, deviceId)
@@ -196,6 +197,7 @@ class EmbyRepository(
             upsert(merged, active = true)
             val session = merged.toSession()
             publish(session)
+            _accountRecoveryAvailable.value = false
             return session
         } catch (t: Throwable) {
             _authError.value = t.message
@@ -251,13 +253,21 @@ class EmbyRepository(
         scope.launch { store.setActiveId(null) }
     }
 
+    suspend fun recoverLocalAccounts() {
+        store.clearAccountsForRecovery()
+        _accounts.value = emptyList()
+        publish(null)
+        _authError.value = null
+        _accountRecoveryAvailable.value = false
+    }
+
     /** Renames the account with a custom label; blank clears it back to the user name. */
     suspend fun renameAccount(accountId: String, alias: String) {
         val list = _accounts.value.map {
             if (it.id == accountId) it.copy(alias = alias.trim()) else it
         }
-        _accounts.value = list
         store.saveAccounts(list, activeAccountId())
+        _accounts.value = list
     }
 
     private fun accountIdForSession(session: Session): String =
@@ -280,9 +290,9 @@ class EmbyRepository(
         val remaining = _accounts.value.filterNot { it.id == accountId }
         val currentId = currentAccountId()
         val activeId = if (currentId == accountId) null else currentId
-        _accounts.value = remaining
-        if (currentId == accountId) _session.value = null
         store.saveAccounts(remaining, activeId)
+        _accounts.value = remaining
+        if (currentId == accountId) publish(null)
     }
 
     /**
@@ -302,18 +312,32 @@ class EmbyRepository(
         }
     }
 
-    /** Adds an alternative route to an existing account and switches the session to it. */
+    /** Adds an alternative route only after reachability and authentication have both succeeded. */
     suspend fun addRoute(accountId: String, name: String, url: String) {
         val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
         val normalized = EmbyApi.normalizeBase(url)
-        val route = ServerRoute(
-            id = UUID.randomUUID().toString(),
-            name = name.ifBlank { "线路 ${account.routes.size + 1}" },
-            url = normalized,
-        )
-        val updated = account.copy(routes = account.routes + route)
-        upsert(updated, active = true)
-        publish(updated.toSession())
+        require(normalized.isNotBlank()) { "请填写有效的线路地址" }
+        _busy.value = true
+        try {
+            val (effectiveUrl, info) = publicInfoWithLegacyFallback(normalized)
+            val route = ServerRoute(
+                id = UUID.randomUUID().toString(),
+                name = name.ifBlank { "线路 ${account.routes.size + 1}" },
+                url = effectiveUrl,
+            )
+            val candidate = account.copy(
+                routes = account.routes + route,
+                activeRouteId = route.id,
+                serverName = info.serverName ?: account.serverName,
+                serverVersion = info.version ?: account.serverVersion,
+                serverId = info.id ?: account.serverId,
+            )
+            val validated = validateRoute(candidate)
+            upsert(validated, active = true)
+            publish(validated.toSession())
+        } finally {
+            _busy.value = false
+        }
     }
 
     suspend fun removeRoute(accountId: String, routeId: String) {
@@ -333,32 +357,57 @@ class EmbyRepository(
     suspend fun selectRoute(accountId: String, routeId: String?) {
         val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
         val updated = account.copy(activeRouteId = routeId)
-        val target = updated.toSession()
         _busy.value = true
-        runCatching {
-            api.currentUser(target)
-        }.onSuccess {
-            upsert(updated, active = true)
-            publish(target)
-        }.onFailure {
-            val pwd = updated.password
-            if (pwd.isNotBlank()) {
-                runCatching { api.authenticate(target.serverUrl, updated.userName, pwd, updated.deviceId) }
-                    .onSuccess { auth ->
-                        if (auth.accessToken.isBlank()) {
-                            _authError.value = "登录响应缺少 AccessToken"
-                        } else {
-                            val refreshed = updated.copy(token = auth.accessToken)
-                            upsert(refreshed, active = true)
-                            publish(refreshed.toSession())
-                        }
-                    }
-                    .onFailure { err -> _authError.value = err.message }
-            } else {
-                _authError.value = it.message
-            }
+        try {
+            val validated = validateRoute(updated)
+            upsert(validated, active = true)
+            publish(validated.toSession())
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            _authError.value = error.message ?: "线路验证失败"
+        } finally {
+            _busy.value = false
         }
-        _busy.value = false
+    }
+
+    private suspend fun validateRoute(account: StoredAccount): StoredAccount {
+        val target = account.toSession()
+        val info = api.publicInfo(target.serverUrl)
+        val user = try {
+            api.currentUser(target)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            check(account.password.isNotBlank()) { "线路可达，但该账号无法在此线路认证" }
+            val auth = api.authenticate(target.serverUrl, account.userName, account.password, account.deviceId)
+            check(auth.accessToken.isNotBlank()) { "线路认证响应缺少 AccessToken" }
+            return account.copy(
+                token = auth.accessToken,
+                userName = auth.user?.name ?: account.userName,
+                serverName = info.serverName ?: account.serverName,
+                serverVersion = info.version ?: account.serverVersion,
+                serverId = info.id ?: account.serverId,
+                lastUsedAt = System.currentTimeMillis(),
+            )
+        }
+        return account.copy(
+            userName = user.name ?: account.userName,
+            serverName = info.serverName ?: account.serverName,
+            serverVersion = info.version ?: account.serverVersion,
+            serverId = info.id ?: account.serverId,
+            lastUsedAt = System.currentTimeMillis(),
+        )
+    }
+
+    private suspend fun publicInfoWithLegacyFallback(base: String): Pair<String, PublicSystemInfo> {
+        return try {
+            base to api.publicInfo(base)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            val prefixed = legacyEndpointFallback(base, error) ?: throw error
+            prefixed to api.publicInfo(prefixed)
+        }
     }
 
     /** Applies a preference change and persists every field. */
@@ -382,8 +431,9 @@ class EmbyRepository(
         val currentId = currentAccountId()
         val list = _accounts.value.filterNot { it.id == account.id } + account
         val sorted = list.sortedByDescending { it.lastUsedAt }
-        _accounts.value = sorted
         store.saveAccounts(sorted, if (active) account.id else currentId)
+        // long：磁盘事务成功后再发布新账号列表，解密/加密失败时界面保留原状态。
+        _accounts.value = sorted
     }
 
     private suspend fun persistLogin(account: StoredAccount, auth: AuthResult) {
@@ -537,13 +587,13 @@ class EmbyRepository(
     }
 
     /** Warms the next episode's stream so the following play starts faster. */
-    fun prefetchNextEpisode(currentItemId: String) {
+    fun prefetchNextEpisode(currentItemId: String, seriesId: String?) {
+        if (seriesId.isNullOrBlank()) return
         val session = _session.value ?: return
         scope.launch {
             runCatching {
-                val episodes = api.episodes(session, currentItemId, limit = 4).items
-                val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
-                val next = episodes.getOrNull(currentIndex + 1) ?: episodes.firstOrNull { it.id != currentItemId }
+                val episodes = api.episodes(session, seriesId, limit = 300).items
+                val next = selectNextEpisode(currentItemId, episodes)
                 next ?: return@runCatching
                 val info = api.playbackInfo(
                     session = session,
@@ -640,27 +690,33 @@ class EmbyRepository(
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
         prefs: PlaybackPrefs = _playbackPrefs.value,
+        session: Session = requireSession(),
     ): PlaybackPlan {
-        val session = requireSession()
         ensureCapabilities(session)
         val bitrate = when {
             prefs.maxBitrateMbps == 0 -> EmbyApi.UNLIMITED_BITRATE
             prefs.maxBitrateMbps in 1..200 -> prefs.maxBitrateMbps.toLong() * 1_000_000L
             else -> EmbyApi.MAX_BITRATE
         }
-        val response = api.playbackInfo(
-            session = session,
-            itemId = item.id,
-            forceTranscode = forceTranscode,
-            maxBitrate = bitrate,
-            audioStreamIndex = audioStreamIndex,
-            subtitleStreamIndex = subtitleStreamIndex,
-            maxHeight = prefs.preferredHeight.takeIf { it > 0 },
-        )
-        val source = response.mediaSources.firstOrNull()
-            ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
+        var playSessionId: String? = null
+        var releaseSession = false
+        try {
+            val playback = api.playbackInfo(
+                session = session,
+                itemId = item.id,
+                forceTranscode = forceTranscode,
+                maxBitrate = bitrate,
+                audioStreamIndex = audioStreamIndex,
+                subtitleStreamIndex = subtitleStreamIndex,
+                maxHeight = prefs.preferredHeight.takeIf { it > 0 },
+            )
+            playSessionId = playback.playSessionId
+            releaseSession = forceTranscode || !playSessionId.isNullOrBlank()
+            val source = playback.mediaSources.firstOrNull()
+                ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
+            releaseSession = releaseSession || source.transcodingUrl != null
         val canDirectPlay = source.supportsDirectPlay && !forceTranscode
-        val directUrl = api.directStreamUrl(session, item.id, source.id, response.playSessionId, source.etag)
+        val directUrl = api.directStreamUrl(session, item.id, source.id, playback.playSessionId, source.etag)
         val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
         // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
         // directly (like Emby clients' strmDirectLinkPlay) avoids a pointless transcode that
@@ -706,19 +762,26 @@ class EmbyRepository(
         }
 
         // Emby's media-segment feature records where the intro and credits are.
-        val segments = runCatching { api.segments(session, item.id) }.getOrDefault(emptyList())
+        val segments = try {
+            api.segments(session, item.id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
         val introSegment = segments.firstOrNull { it.type.equals("Intro", true) }
         val creditsSegment = segments.firstOrNull { it.type.equals("Outro", true) }
             ?: segments.firstOrNull { it.type.equals("Credits", true) }
 
         return PlaybackPlan(
             itemId = item.id,
+            seriesId = item.seriesId,
             title = item.name,
             url = url,
             isHls = url.contains(".m3u8", ignoreCase = true),
             transcode = !canDirectPlay,
             mediaSourceId = source.id,
-            playSessionId = response.playSessionId,
+            playSessionId = playback.playSessionId,
             startPositionMs = resumeStartMs(
                 resumeTicks = item.userData?.playbackPositionTicks ?: 0,
                 durationMs = ticksToMs(item.runTimeTicks ?: source.runTimeTicks ?: 0),
@@ -737,6 +800,18 @@ class EmbyRepository(
             introEndMs = introSegment?.endTicks?.let { ticksToMs(it) },
             creditsStartMs = creditsSegment?.startTicks?.let { ticksToMs(it) },
         )
+        } catch (cancelled: CancellationException) {
+            if (releaseSession) schedulePlaybackRelease(session, playSessionId)
+            throw cancelled
+        } catch (error: Throwable) {
+            if (releaseSession) schedulePlaybackRelease(session, playSessionId)
+            throw error
+        }
+    }
+
+    private fun schedulePlaybackRelease(session: Session, playSessionId: String?) {
+        if (playSessionId.isNullOrBlank()) return
+        scope.launch { runCatching { api.releaseTranscoding(session, playSessionId) } }
     }
 
     fun posterUrl(item: EmbyItem, maxHeight: Int = 480): String? {
@@ -762,31 +837,31 @@ class EmbyRepository(
         }
     }
 
-    suspend fun reportStart(plan: PlaybackPlan, positionMs: Long) {
-        val session = _session.value ?: return
+    suspend fun reportStart(session: Session, plan: PlaybackPlan, positionMs: Long) {
         runCatching { api.reportStart(session, plan, msToTicks(positionMs).toLong()) }
     }
 
-    suspend fun reportProgress(plan: PlaybackPlan, positionMs: Long, paused: Boolean) {
-        val session = _session.value ?: return
+    suspend fun reportProgress(session: Session, plan: PlaybackPlan, positionMs: Long, paused: Boolean) {
         runCatching { api.reportProgress(session, plan, msToTicks(positionMs).toLong(), paused) }
     }
 
-    suspend fun reportUnpause(plan: PlaybackPlan, positionMs: Long) {
-        val session = _session.value ?: return
+    suspend fun reportUnpause(session: Session, plan: PlaybackPlan, positionMs: Long) {
         runCatching { api.reportUnpause(session, plan, msToTicks(positionMs).toLong()) }
     }
 
-    /** Stops the server-side transcode session when the user leaves the player. */
-    suspend fun releaseTranscoding(plan: PlaybackPlan) {
-        if (!plan.transcode) return
-        val session = _session.value ?: return
-        runCatching { api.releaseTranscoding(session, plan.playSessionId) }
-    }
-
-    suspend fun reportStop(plan: PlaybackPlan, positionMs: Long) {
-        val session = _session.value ?: return
-        runCatching { api.reportStop(session, plan, msToTicks(positionMs).toLong()) }
+    /** long：用应用级作用域结束捕获的播放身份并释放对应转码，避免页面退出取消清理。 */
+    fun finishPlayback(session: Session, plan: PlaybackPlan, positionMs: Long, reportStop: Boolean = true) {
+        scope.launch {
+            // long：先发停止事件，再删同一 PlaySessionId 的转码，避免页面销毁取消清理或误用新账号。
+            runPlaybackCleanup(
+                reportStop = {
+                    if (reportStop) api.reportStop(session, plan, msToTicks(positionMs).toLong())
+                },
+                releaseTranscode = {
+                    if (plan.transcode) api.releaseTranscoding(session, plan.playSessionId)
+                },
+            )
+        }
     }
 
     data class ServerStatus(

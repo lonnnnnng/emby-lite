@@ -5,6 +5,7 @@ import com.yellowgm.emby.data.EmbyItem
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.util.concurrent.TimeoutException
 
 fun Throwable.userMessage(): String = when (this) {
@@ -19,6 +20,7 @@ fun Throwable.userMessage(): String = when (this) {
     is UnknownHostException -> "找不到服务器地址，请检查 IP 是否正确"
     is ConnectException -> "连接被拒绝，请确认端口和服务状态"
     is SocketTimeoutException, is TimeoutException -> "连接超时，请检查网络"
+    is SSLException -> "HTTPS 握手或证书校验失败；为保护账号信息未自动切换到明文 HTTP。自有局域网服务器可手动填写 http:// 地址。"
     is IllegalArgumentException -> message?.take(120) ?: "地址格式不正确"
     else -> message?.take(140) ?: "发生未知错误"
 }

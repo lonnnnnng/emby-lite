@@ -82,6 +82,7 @@ fun SettingsScreen(
     var routeTarget by remember { mutableStateOf<StoredAccount?>(null) }
     var newRouteName by remember { mutableStateOf("") }
     var newRouteUrl by remember { mutableStateOf("") }
+    var routeError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     BackHandler { onBack() }
@@ -171,7 +172,7 @@ fun SettingsScreen(
                         onSwitch = { scope.launch { repository.switchTo(account.id) } },
                         onRemove = { removeTarget = account },
                         onRename = { renameTarget = account },
-                        onRoutes = { routeTarget = account; newRouteName = ""; newRouteUrl = "" },
+                        onRoutes = { routeTarget = account; newRouteName = ""; newRouteUrl = ""; routeError = null; repository.clearAuthError() },
                     )
                 }
             }
@@ -431,6 +432,10 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    if (routeError != null) {
+                        Text(routeError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(6.dp))
+                    }
                     account.routes.forEach { route ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -469,9 +474,18 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (newRouteUrl.isNotBlank()) {
-                        scope.launch { repository.addRoute(account.id, newRouteName, newRouteUrl) }
+                        scope.launch {
+                            runCatching { repository.addRoute(account.id, newRouteName, newRouteUrl) }
+                                .onSuccess {
+                                    routeError = null
+                                    newRouteName = ""
+                                    newRouteUrl = ""
+                                    routeTarget = null
+                                }
+                                .onFailure { routeError = it.message ?: "线路验证失败" }
+                        }
                     }
-                    routeTarget = null
+                    else routeError = "请填写备用地址"
                 }) { Text("添加") }
             },
             dismissButton = {

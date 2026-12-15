@@ -98,6 +98,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.PlaybackPrefs
@@ -115,6 +116,7 @@ import com.yellowgm.emby.ui.player.buildStats
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,6 +133,7 @@ class PlayerViewModel(
         val loading: Boolean = true,
         val error: String? = null,
         val plan: PlaybackPlan? = null,
+        val handle: PlaybackHandle? = null,
         val notice: String? = null,
         val selectedAudioIndex: Int? = null,
         val selectedSubtitleIndex: Int? = null,
@@ -142,7 +145,7 @@ class PlayerViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var item: com.yellowgm.emby.data.EmbyItem? = null
-    private var started = false
+    private var startedHandleId: Long? = null
     private var forceTranscodeNext = repository.autoTranscode.value
     private var resolveJob: Job? = null
     private var resolveRequestId = 0L
@@ -154,7 +157,6 @@ class PlayerViewModel(
     fun reload(forceTranscode: Boolean) {
         forceTranscodeNext = forceTranscode
         _state.value = _state.value.copy(loading = true, error = null, notice = null)
-        started = false
         resolvePlayback(
             forceTranscode = forceTranscode,
             audioIndex = _state.value.selectedAudioIndex,
@@ -172,22 +174,35 @@ class PlayerViewModel(
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             try {
+                val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId).also { item = it }
                 val plan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
                     audioStreamIndex = audioIndex,
                     subtitleStreamIndex = subtitleIndex,
+                    session = session,
                 )
-                if (requestId != resolveRequestId) return@launch
+                val readyPlan = if (resumePositionMs != null) {
+                    plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
+                } else {
+                    plan
+                }
+                val handle = PlaybackHandle(requestId, session, readyPlan) { owner, ownedPlan, position, reportStop ->
+                    repository.finishPlayback(owner, ownedPlan, position, reportStop)
+                }
+                if (requestId != resolveRequestId || !kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    // long：过期解析结果没有播放器接管，必须清理它自己的服务端会话。
+                    handle.discard()
+                    return@launch
+                }
+                // long：新计划交给播放器后才清除起播标记，避免旧播放器 READY 被记到新会话。
+                startedHandleId = null
                 _state.value = _state.value.copy(
                     loading = false,
                     error = null,
-                    plan = if (resumePositionMs != null) {
-                        plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
-                    } else {
-                        plan
-                    },
+                    plan = readyPlan,
+                    handle = handle,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -210,7 +225,6 @@ class PlayerViewModel(
             notice = null,
             resumePositionMs = currentPositionMs,
         )
-        started = false
         resolvePlayback(
             forceTranscode = forceTranscodeNext || plan.transcode,
             audioIndex = audioIndex,
@@ -229,29 +243,17 @@ class PlayerViewModel(
         _state.value = _state.value.copy(speed = speed)
     }
 
-    /** Headers every media request must carry; some gateways validate HLS sub-requests too. */
     fun streamClient(): okhttp3.OkHttpClient = repository.streamClient()
-
-    fun streamRequestHeaders(): Map<String, String> {
-        val session = repository.session.value ?: return emptyMap()
-        return mapOf(
-            "X-Emby-Token" to session.token,
-            "X-Emby-Authorization" to
-                "MediaBrowser Client=\"Emby\", Device=\"Android\", DeviceId=\"${session.deviceId}\", Version=\"1.7.3\"",
-        )
-    }
 
     fun updatePrefs(transform: (com.yellowgm.emby.data.PlaybackPrefs) -> com.yellowgm.emby.data.PlaybackPrefs) {
         viewModelScope.launch { repository.updatePlaybackPrefs(transform) }
     }
 
-    fun onPlayerError(error: Throwable? = null) {
-        android.util.Log.e(
-            "EmbyDebug",
-            "player error plan=${_state.value.plan?.url?.take(160)}",
-            error,
-        )
-        val plan = _state.value.plan ?: return
+    fun onPlayerError(handle: PlaybackHandle, error: Throwable? = null) {
+        if (_state.value.handle?.id != handle.id || handle.isFinished) return
+        // long：异常信息可能包含媒体 URL 或 api_key，只记固定错误码和异常类型。
+        android.util.Log.e("EmbyDebug", "player error type=${error?.javaClass?.simpleName ?: "unknown"}")
+        val plan = handle.plan
         if (plan.transcode) {
             _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
             return
@@ -275,29 +277,20 @@ class PlayerViewModel(
 
     fun prefetchNextEpisode() {
         val plan = _state.value.plan ?: return
-        repository.prefetchNextEpisode(plan.itemId)
+        repository.prefetchNextEpisode(plan.itemId, plan.seriesId)
     }
 
-    fun onReady(positionMs: Long) {
-        val plan = _state.value.plan ?: return
-        if (started) return
-        started = true
-        viewModelScope.launch { repository.reportStart(plan, positionMs) }
+    fun onReady(handle: PlaybackHandle, positionMs: Long) {
+        if (_state.value.handle?.id != handle.id || handle.isFinished || startedHandleId == handle.id) return
+        startedHandleId = handle.id
+        viewModelScope.launch { repository.reportStart(handle.session, handle.plan, positionMs) }
     }
 
-    fun onProgress(positionMs: Long, paused: Boolean) {
-        val plan = _state.value.plan ?: return
-        viewModelScope.launch { repository.reportProgress(plan, positionMs, paused) }
-    }
-
-    fun onStop(positionMs: Long) {
-        val plan = _state.value.plan ?: return
-        viewModelScope.launch { repository.reportStop(plan, positionMs) }
-    }
-
-    /** Stops the server-side transcode so an encoder does not keep running after exit. */
-    fun releaseTranscoding(plan: PlaybackPlan) {
-        viewModelScope.launch { repository.releaseTranscoding(plan) }
+    fun onProgress(handle: PlaybackHandle, positionMs: Long, paused: Boolean) {
+        if (_state.value.handle?.id != handle.id || handle.isFinished) return
+        viewModelScope.launch {
+            repository.reportProgress(handle.session, handle.plan, positionMs, paused)
+        }
     }
 
     fun retry() {
@@ -344,8 +337,10 @@ fun PlayerScreen(
             state.loading && state.plan == null -> LoadingState(label = "正在准备播放…")
             else -> {
                 val plan = state.plan ?: return@Box
+                val handle = state.handle ?: return@Box
                 PlayerStage(
                     plan = plan,
+                    handle = handle,
                     itemTitle = title.ifBlank { plan.title },
                     notice = state.notice,
                     prefs = prefs,
@@ -362,6 +357,7 @@ private enum class DragMode { SEEK, VOLUME, BRIGHTNESS }
 @Composable
 private fun PlayerStage(
     plan: PlaybackPlan,
+    handle: PlaybackHandle,
     itemTitle: String,
     notice: String?,
     prefs: PlaybackPrefs,
@@ -371,13 +367,17 @@ private fun PlayerStage(
     val context = LocalContext.current
     val activity = context as? Activity
 
-    val player = remember(plan.url) {
-        val headers = vm.streamRequestHeaders()
+    val player = remember(handle.id) {
+        val headers = mapOf(
+            "X-Emby-Token" to handle.session.token,
+            "X-Emby-Authorization" to
+                "MediaBrowser Client=\"Emby\", Device=\"Android\", DeviceId=\"${handle.session.deviceId}\", Version=\"${EmbyApi.CLIENT_VERSION}\"",
+        )
         // Reuse the API's OkHttp client: connection pooling, HTTP/2 and longer read timeouts
         // keep large HLS segments from timing out on remote servers.
         val httpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(vm.streamClient())
             .setDefaultRequestProperties(headers)
-            .setUserAgent("Emby/1.7.3 (Android)")
+            .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory))
             .build()
@@ -390,7 +390,7 @@ private fun PlayerStage(
     }
 
     var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
-    var selectedAudio by remember(plan.url) {
+    var selectedAudio by remember(handle.id) {
         mutableStateOf(
             plan.audioTracks.firstOrNull { track ->
                 prefs.audioLanguage.isNotBlank() && track.language?.startsWith(prefs.audioLanguage, true) == true
@@ -399,7 +399,7 @@ private fun PlayerStage(
                 ?: plan.audioTracks.firstOrNull()?.index,
         )
     }
-    var selectedSubtitle by remember(plan.url) {
+    var selectedSubtitle by remember(handle.id) {
         mutableStateOf<Int?>(
             plan.subtitleTracks.firstOrNull { track ->
                 prefs.subtitleLanguage.isNotBlank() && track.language?.startsWith(prefs.subtitleLanguage, true) == true
@@ -588,16 +588,14 @@ private fun PlayerStage(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            private var lastPlaying: Boolean? = null
-
             override fun onPlaybackStateChanged(playbackState: Int) {
                 android.util.Log.d(
                     "EmbyDebug",
                     "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
-                        "dur=${player.duration} reason=${player.playerError?.message}",
+                        "dur=${player.duration}",
                 )
                 if (playbackState == Player.STATE_READY) {
-                    vm.onReady(player.currentPosition)
+                    vm.onReady(handle, player.currentPosition)
                     vm.prefetchNextEpisode()
                 }
             }
@@ -613,14 +611,13 @@ private fun PlayerStage(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                android.util.Log.e("EmbyDebug", "exo error ${error.errorCodeName}: ${error.message}", error)
-                vm.onPlayerError(error)
+                android.util.Log.e("EmbyDebug", "exo error code=${error.errorCodeName}")
+                vm.onPlayerError(handle, error)
             }
         }
         player.addListener(listener)
         onDispose {
-            vm.onStop(player.currentPosition)
-            vm.releaseTranscoding(vm.state.value.plan ?: plan)
+            handle.finish(player.currentPosition)
             player.removeListener(listener)
             player.release()
         }
@@ -640,10 +637,10 @@ private fun PlayerStage(
     }
 
     // Report progress in regular intervals.
-    LaunchedEffect(plan.url) {
+    LaunchedEffect(handle.id) {
         while (true) {
             delay(15_000)
-            vm.onProgress(player.currentPosition, !player.isPlaying)
+            vm.onProgress(handle, player.currentPosition, !player.isPlaying)
         }
     }
 
@@ -1195,7 +1192,8 @@ private fun PlayerStage(
                             packageName = target?.packageName,
                         )
                         if (launched) {
-                            vm.onStop(current)
+                            // long：转交播放后外部播放器仍在读取该 URL，页面销毁不能停止服务器流。
+                            handle.transferOwnership()
                             onBack()
                         } else {
                             hint = "没有可用的外部播放器"

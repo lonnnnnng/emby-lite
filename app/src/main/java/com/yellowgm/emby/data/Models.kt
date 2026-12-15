@@ -190,6 +190,7 @@ data class TrackOption(
 /** A resolved playback target: either a static direct stream or a server transcode. */
 data class PlaybackPlan(
     val itemId: String,
+    val seriesId: String? = null,
     val title: String,
     val url: String,
     val isHls: Boolean,
