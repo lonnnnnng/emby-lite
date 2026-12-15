@@ -119,7 +119,7 @@ data class EmbyItem(
             if (type != "Episode") return null
             val season = parentIndexNumber ?: return null
             val episode = indexNumber ?: return null
-            return "S%02dE%02d".format(season, episode)
+            return "S%dE%d".format(season, episode)
         }
 
     companion object {
@@ -158,6 +158,8 @@ data class PlaybackInfoResponse(
 data class MediaSource(
     @SerialName("Id") val id: String? = null,
     @SerialName("Container") val container: String? = null,
+    @SerialName("Size") val size: Long? = null,
+    @SerialName("Bitrate") val bitrate: Long? = null,
     @SerialName("SupportsDirectPlay") val supportsDirectPlay: Boolean = false,
     @SerialName("SupportsDirectStream") val supportsDirectStream: Boolean = false,
     @SerialName("SupportsTranscoding") val supportsTranscoding: Boolean = false,

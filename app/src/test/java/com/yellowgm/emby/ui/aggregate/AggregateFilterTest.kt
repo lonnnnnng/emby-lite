@@ -12,7 +12,7 @@ class AggregateFilterTest {
         val episode = EmbyItem(name = "离乡", seriesName = "仙逆", type = "Episode", parentIndexNumber = 1, indexNumber = 1)
 
         assertTrue(mediaMatches(episode, "仙逆"))
-        assertTrue(mediaMatches(episode, "S01E01"))
+        assertTrue(mediaMatches(episode, "S1E1"))
         assertTrue(mediaMatches(episode, "离乡"))
         assertTrue(mediaMatches(episode, "  仙逆  "))
         assertFalse(mediaMatches(episode, "斗破"))

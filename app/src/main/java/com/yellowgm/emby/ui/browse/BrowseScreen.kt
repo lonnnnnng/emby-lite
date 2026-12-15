@@ -17,7 +17,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -278,11 +278,15 @@ private fun HomeToolbar(
         }
         listOf(
             Triple(Icons.Filled.Search, "搜索", onOpenSearch),
-            Triple(Icons.Filled.FavoriteBorder, "收藏", onOpenFavorites),
+            Triple(Icons.Filled.Favorite, "收藏", onOpenFavorites),
         ).forEach { (icon, label, action) ->
             IconButton(onClick = action) {
                 Box(Modifier.size(38.dp).background(surface, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(icon, label, Modifier.size(21.dp), tint = colors.onSurface)
+                    // long：收藏入口沿用收藏语义的红色图标，搜索等导航操作保持 Hills 中性色。
+                    Icon(
+                        icon, label, Modifier.size(21.dp),
+                        tint = if (label == "收藏") Color(0xFFEF4444) else colors.onSurface,
+                    )
                 }
             }
         }
@@ -307,7 +311,12 @@ private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         if (onClick != null) {
             Text("查看全部 ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -357,6 +366,25 @@ private fun FeaturedCarousel(
             key = { items[it].id },
         ) { page ->
             val item = items[page]
+            val activePage = pager.currentPage == page
+            var seriesDetails by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
+            LaunchedEffect(item.id, item.seriesId, activePage) {
+                // long：系列作品的评分和简介属于整剧，只为当前轮播页取一次，避免把单集信息当作作品资料。
+                val seriesId = item.seriesId?.takeIf { activePage && item.type == "Episode" }
+                if (!seriesId.isNullOrBlank()) {
+                    seriesDetails = try {
+                        repository.item(seriesId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            val hero = seriesDetails ?: item.takeIf { it.type != "Episode" }
+            val heroTitle = seriesDetails?.name?.takeIf { it.isNotBlank() }
+                ?: item.seriesName?.takeIf { it.isNotBlank() }
+                ?: item.name
             Box(
                 Modifier.fillMaxWidth().height(height).clickable(
                     interactionSource = presses,
@@ -387,7 +415,7 @@ private fun FeaturedCarousel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        item.seriesName ?: item.name,
+                        heroTitle,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -395,19 +423,21 @@ private fun FeaturedCarousel(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val info = listOfNotNull(
-                        item.communityRating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
-                        item.episodeLabel, item.productionYear?.toString(),
-                        item.genres.take(3).joinToString(" / ").ifBlank { null },
-                        remainingLabel(item),
-                    ).joinToString("  ·  ")
+                    val info = hero?.let { metadata ->
+                        listOfNotNull(
+                            metadata.communityRating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
+                            metadata.productionYear?.toString(),
+                            metadata.genres.take(3).joinToString(" / ").ifBlank { null },
+                            metadata.officialRating?.takeIf { it.isNotBlank() },
+                        ).joinToString("  ·  ")
+                    }.orEmpty()
                     if (info.isNotEmpty()) {
                         Text(
                             info, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    item.overview?.takeIf { it.isNotBlank() }?.let {
+                    (hero?.overview?.takeIf { it.isNotBlank() } ?: item.overview)?.let {
                         Text(
                             it, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -465,6 +495,7 @@ internal fun LibraryShortcut(
             library.name,
             modifier = Modifier.padding(top = 5.dp),
             style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -507,8 +538,14 @@ private fun LibraryPreview(
         }
         when {
             failed -> TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("预览加载失败，重试") }
-            items == null -> Text("正在加载预览…", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
-            items.isEmpty() -> Text("这个库还没有内容", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+            items == null -> Text(
+                "正在加载预览…", Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            items.isEmpty() -> Text(
+                "这个库还没有内容", Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

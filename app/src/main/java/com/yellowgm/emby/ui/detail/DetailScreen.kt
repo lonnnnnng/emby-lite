@@ -28,7 +28,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
@@ -52,6 +55,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -79,7 +83,39 @@ import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.formatRuntime
 import com.yellowgm.emby.ui.common.progressFraction
 import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+internal fun playbackPositionLabel(positionTicks: Long): String {
+    // long：Emby 以 100ns tick 保存播放进度，主按钮用用户熟悉的时钟格式定位续播点。
+    val totalSeconds = positionTicks.coerceAtLeast(0L) / 10_000_000L
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%d:%02d".format(minutes, seconds)
+}
+
+internal fun mediaFileSizeLabel(bytes: Long): String {
+    // long：Hills 的片源信息以 1024 进位并沿用 MB/GB 标签，保持 Emby 两端读数一致。
+    val megabytes = bytes / (1_024.0 * 1_024)
+    return if (megabytes >= 1_000) {
+        String.format(Locale.US, "%.1f GB", megabytes / 1_000)
+    } else {
+        String.format(Locale.US, "%.1f MB", megabytes)
+    }
+}
+
+internal fun mediaBitrateLabel(bitsPerSecond: Long): String {
+    // long：码率按 1024² 换算，避免同一服务端片源在两个客户端显示不同数字。
+    val megabitsPerSecond = bitsPerSecond / (1_024.0 * 1_024)
+    return if (megabitsPerSecond >= 1) {
+        String.format(Locale.US, "%.1f Mbps", megabitsPerSecond)
+    } else {
+        String.format(Locale.US, "%.0f Kbps", bitsPerSecond / 1_024.0)
+    }
+}
 
 class DetailViewModel(
     private val repository: EmbyRepository,
@@ -130,9 +166,8 @@ class DetailViewModel(
         }
     }
 
-    fun hideFromResume() {
-        val item = state.value.item ?: return
-        viewModelScope.launch { runCatching { repository.hideFromResume(item.id) } }
+    fun hideFromResume(itemId: String) {
+        viewModelScope.launch { runCatching { repository.hideFromResume(itemId) } }
     }
 
     fun load() {
@@ -213,6 +248,7 @@ fun DetailScreen(
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = { vm.toggleFavorite() },
                     onTogglePlayed = { vm.togglePlayed() },
+                    onHideFromResume = { id -> vm.hideFromResume(id) },
                     onOpenPerson = onOpenPerson,
                 )
             }
@@ -233,6 +269,7 @@ private fun DetailContent(
     onOpenDetail: (id: String) -> Unit,
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
+    onHideFromResume: (String) -> Unit,
     onOpenPerson: (String, String) -> Unit,
 ) {
     val episodic = item.type == "Series" || item.type == "Season"
@@ -249,6 +286,21 @@ private fun DetailContent(
         episodic -> selectPlayTarget(visibleEpisodes, preferredEpisodeId)
         else -> selectPlayTarget(children)
     }
+    var enrichedTarget by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
+    LaunchedEffect(target?.id) {
+        enrichedTarget = null
+        // long：剧集目录接口只取选集所需的轻量字段，详情页单独补取当前目标集的片源规格，避免整季传输媒体源清单。
+        if (episodic && target?.type == "Episode" && target.mediaSources.isEmpty()) {
+            enrichedTarget = try {
+                repository.item(target.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                target
+            }
+        }
+    }
+    val actionTarget = enrichedTarget?.takeIf { it.id == target?.id } ?: target
     var showAll by rememberSaveable(item.id) { mutableStateOf(false) }
     val playChild: (EmbyItem) -> Unit = { child ->
         if (child.isPlayable) onPlay(child.id, child.name) else onOpenDetail(child.id)
@@ -257,15 +309,17 @@ private fun DetailContent(
     LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
         item {
             DetailHeader(item, repository, onBack)
-            DetailActions(item, target, seasons.size, onPlay, onTogglePlayed, onToggleFavorite)
+            DetailActions(
+                item, actionTarget, seasons.size, onPlay, onTogglePlayed, onToggleFavorite, onHideFromResume,
+            )
         }
         if (episodic && seasons.isNotEmpty()) {
             item {
                 SeasonSelector(seasons.keys.toList(), season, visibleEpisodes.size, { season = it }, { showAll = true })
                 key(season) {
                     if (visibleEpisodes.size == 1) {
-                        // long：单集季无需预留横向浏览空间，展开封面卡片填满内容宽度，避免半屏空白。
-                        EpisodeCard(visibleEpisodes.single(), repository, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        // long：单集季仍沿用横滑选集的标准卡宽，避免它和多集季形成两套视觉密度。
+                        EpisodeCard(visibleEpisodes.single(), repository, Modifier.padding(start = 16.dp).width(166.dp)) {
                             playChild(visibleEpisodes.single())
                         }
                     } else {
@@ -414,7 +468,8 @@ private fun DetailHeader(item: EmbyItem, repository: EmbyRepository, onBack: () 
     val height = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(200.dp, 480.dp)
     Box(Modifier.fillMaxWidth().height(height)) {
         ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 48.sp)
-        val artwork = repository.featuredImageUrl(item)
+        // long：详情页优先使用横向背景图铺满头图，与 Hills 的沉浸式详情构图一致；无背景图时仓库会回退主海报。
+        val artwork = repository.previewImageUrl(item, maxHeight = 1200)
         if (artwork != null) {
             AsyncImage(
                 model = artwork,
@@ -458,6 +513,7 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onHideFromResume: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -469,7 +525,13 @@ private fun DetailActions(
     }.filter { it.isNotBlank() }
     val source = target?.mediaSources?.firstOrNull()
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
-    val specs = listOfNotNull(video?.height?.let { "${it}p" }, video?.codec?.uppercase(), source?.container?.uppercase())
+    val specs = listOfNotNull(
+        video?.height?.let { "${it}p" },
+        video?.codec?.uppercase(),
+        source?.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
+        source?.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel),
+        source?.container?.uppercase(),
+    )
     Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         listOf(metadata, item.genres, specs).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
@@ -491,7 +553,12 @@ private fun DetailActions(
                 (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
                 else -> "播放"
             }
-            Text(listOfNotNull(label, target?.episodeLabel).joinToString("  "))
+            val position = target?.userData?.playbackPositionTicks ?: 0L
+            Text(buildString {
+                append(label)
+                target?.episodeLabel?.let { append(' '); append(it) }
+                position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
+            })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val played = item.userData?.played == true
@@ -507,6 +574,23 @@ private fun DetailActions(
                     if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     if (favorite) "取消收藏" else "收藏", tint = colors.onSurface,
                 )
+            }
+            var moreExpanded by remember(item.id, target?.id) { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { moreExpanded = true }) {
+                    Icon(Icons.Filled.MoreVert, "更多操作", tint = colors.onSurface)
+                }
+                DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                    val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L
+                    DropdownMenuItem(
+                        text = { Text("从继续观看移除") },
+                        enabled = target != null && hasResume,
+                        onClick = {
+                            moreExpanded = false
+                            target?.let { onHideFromResume(it.id) }
+                        },
+                    )
+                }
             }
         }
         item.overview?.takeIf { it.isNotBlank() }?.let { overview ->

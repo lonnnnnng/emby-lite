@@ -250,7 +250,8 @@ internal fun WatchCard(item: EmbyItem, imageUrl: String?, onOpenDetail: () -> Un
         }
         Text(
             item.seriesName?.takeIf { it.isNotBlank() } ?: item.name, Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         val subtitle = if (item.seriesName.isNullOrBlank()) {
             remainingLabel(item) ?: item.productionYear?.toString()
