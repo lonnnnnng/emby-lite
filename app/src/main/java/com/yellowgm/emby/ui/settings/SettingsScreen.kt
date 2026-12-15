@@ -1,6 +1,5 @@
 package com.yellowgm.emby.ui.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,8 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,7 +32,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -54,14 +55,21 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StoredAccount
+import com.yellowgm.emby.ui.common.HillsChoiceRow
+import com.yellowgm.emby.ui.common.HillsDivider
+import com.yellowgm.emby.ui.common.HillsGroup
+import com.yellowgm.emby.ui.common.HillsToggleRow
+import com.yellowgm.emby.ui.theme.Appearance
+import com.yellowgm.emby.ui.theme.LocalAppearance
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     repository: EmbyRepository,
     onBack: () -> Unit,
     onAddAccount: () -> Unit = {},
+    showServerManagement: Boolean = true,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
@@ -71,7 +79,7 @@ fun SettingsScreen(
     var checking by remember { mutableStateOf(true) }
 
     LaunchedEffect(session?.serverUrl) {
-        if (session == null) return@LaunchedEffect
+        if (session == null || !showServerManagement) return@LaunchedEffect
         checking = true
         serverStatus = runCatching { repository.refreshServerInfo() }.getOrNull()
         checking = false
@@ -85,18 +93,12 @@ fun SettingsScreen(
     var routeError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    BackHandler { onBack() }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                },
-                title = { Text("设置", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {},
+                title = { Text(if (showServerManagement) "服务器" else "设置", style = MaterialTheme.typography.titleLarge) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
         },
@@ -106,8 +108,10 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+                // long: 根页面底部使用浮动胶囊，设置长列表必须能滚动到它上方。
+                .padding(start = 16.dp, end = 16.dp, bottom = 112.dp),
         ) {
+            if (showServerManagement) {
             Text("当前服务器", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
@@ -161,8 +165,8 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                accounts.forEach { account ->
+            HillsGroup {
+                accounts.forEachIndexed { index, account ->
                     AccountRow(
                         account = account,
                         isActive = session != null &&
@@ -174,9 +178,24 @@ fun SettingsScreen(
                         onRename = { renameTarget = account },
                         onRoutes = { routeTarget = account; newRouteName = ""; newRouteUrl = ""; routeError = null; repository.clearAuthError() },
                     )
+                    if (index != accounts.lastIndex) HillsDivider()
                 }
             }
+            }
 
+            if (!showServerManagement) {
+            Text("外观", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            val appearance = LocalAppearance.current
+            HillsGroup {
+                HillsChoiceRow(
+                    title = "主题模式",
+                    subtitle = "使用中性单色界面",
+                    value = appearance.mode.title,
+                    options = Appearance.entries.map { it.title },
+                    onSelect = { appearance.select(Appearance.entries[it]) },
+                )
+            }
             Spacer(Modifier.height(18.dp))
             Text("首页显示", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
@@ -190,40 +209,18 @@ fun SettingsScreen(
                     layout = next
                     scope.launch { repository.saveHomeLayout(next) }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("继续观看", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = current.showResume,
-                        onCheckedChange = { update(current.copy(showResume = it)) },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("接下来看", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = current.showNextUp,
-                        onCheckedChange = { update(current.copy(showNextUp = it)) },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("我的媒体库", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = current.showLibraries,
-                        onCheckedChange = { update(current.copy(showLibraries = it)) },
-                    )
-                }
+                HillsToggleRow("分库预览", current.showLatest) { update(current.copy(showLatest = it)) }
+                HillsDivider()
+                HillsToggleRow("继续观看", current.showResume) { update(current.copy(showResume = it)) }
+                HillsDivider()
+                HillsToggleRow("接下来看", current.showNextUp) { update(current.copy(showNextUp = it)) }
+                HillsDivider()
+                HillsToggleRow("我的媒体库", current.showLibraries) { update(current.copy(showLibraries = it)) }
                 Text(
                     "布局保存在服务器（DisplayPreferences），换设备也会同步",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }
 
@@ -231,51 +228,16 @@ fun SettingsScreen(
             Text("播放器与手势", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
-                Text("屏幕方向", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                    listOf("跟随视频", "始终横屏", "始终竖屏").forEachIndexed { index, label ->
-                        Button(
-                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(orientationMode = index) } } },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (playbackPrefs.orientationMode == index) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text(label, style = MaterialTheme.typography.labelSmall) }
-                    }
+                HillsChoiceRow("屏幕方向", listOf("跟随视频", "始终横屏", "始终竖屏")[playbackPrefs.orientationMode.coerceIn(0, 2)], listOf("跟随视频", "始终横屏", "始终竖屏")) { index ->
+                    scope.launch { repository.updatePlaybackPrefs { it.copy(orientationMode = index) } }
                 }
-                Text("长按倍速", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                    listOf(1.5f, 2f, 3f).forEach { factor ->
-                        Button(
-                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(longPressSpeed = factor) } } },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (playbackPrefs.longPressSpeed == factor) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text("${factor}x", style = MaterialTheme.typography.labelSmall) }
-                    }
+                HillsDivider()
+                HillsChoiceRow("长按倍速", "${playbackPrefs.longPressSpeed}x", listOf("1.5x", "2.0x", "3.0x")) { index ->
+                    scope.launch { repository.updatePlaybackPrefs { it.copy(longPressSpeed = listOf(1.5f, 2f, 3f)[index]) } }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("记住上次倍速", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "当前 ${playbackPrefs.lastSpeed}x",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = playbackPrefs.rememberSpeed,
-                        onCheckedChange = { enabled ->
-                            scope.launch { repository.updatePlaybackPrefs { it.copy(rememberSpeed = enabled) } }
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White),
-                    )
+                HillsDivider()
+                HillsToggleRow("记住上次倍速", playbackPrefs.rememberSpeed, "当前 ${playbackPrefs.lastSpeed}x") { enabled ->
+                    scope.launch { repository.updatePlaybackPrefs { it.copy(rememberSpeed = enabled) } }
                 }
             }
 
@@ -283,19 +245,10 @@ fun SettingsScreen(
             Text("流媒体与画质", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
-                Text("播放策略", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                    listOf("自动", "优先直连", "始终转码").forEachIndexed { index, label ->
-                        Button(
-                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(transcodeMode = index) } } },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (playbackPrefs.transcodeMode == index) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text(label, style = MaterialTheme.typography.labelSmall) }
-                    }
+                HillsChoiceRow("播放策略", listOf("自动", "优先直连", "始终转码")[playbackPrefs.transcodeMode.coerceIn(0, 2)], listOf("自动", "优先直连", "始终转码")) { index ->
+                    scope.launch { repository.updatePlaybackPrefs { it.copy(transcodeMode = index) } }
                 }
+                HillsDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -307,16 +260,18 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
-                Row(
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 ) {
                     listOf(0, 8, 20, 50, 120, 200).forEach { mbps ->
+                        val selected = playbackPrefs.maxBitrateMbps == mbps
                         Button(
                             onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(maxBitrateMbps = mbps) } } },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (playbackPrefs.maxBitrateMbps == mbps) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
+                                containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             ),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(10.dp),
@@ -329,19 +284,11 @@ fun SettingsScreen(
                     "仅影响服务器转码的目标码率，直连原片不受限制",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
-                Text("画质上限", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                    listOf(0, 1080, 720).forEach { height ->
-                        Button(
-                            onClick = { scope.launch { repository.updatePlaybackPrefs { it.copy(preferredHeight = height) } } },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (playbackPrefs.preferredHeight == height) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text(if (height == 0) "原画" else "${height}p", style = MaterialTheme.typography.labelSmall) }
-                    }
+                HillsDivider()
+                HillsChoiceRow("画质上限", if (playbackPrefs.preferredHeight == 0) "原画" else "${playbackPrefs.preferredHeight}p", listOf("原画", "1080p", "720p")) { index ->
+                    scope.launch { repository.updatePlaybackPrefs { it.copy(preferredHeight = listOf(0, 1080, 720)[index]) } }
                 }
             }
 
@@ -349,26 +296,7 @@ fun SettingsScreen(
             Text("播放", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             SettingsCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("始终转码播放", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "兼容性更好；关闭时优先直连原片",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = autoTranscode,
-                        onCheckedChange = { scope.launch { repository.setAutoTranscode(it) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White),
-                    )
-                }
+                HillsToggleRow("始终转码播放", autoTranscode, "兼容性更好；关闭时优先直连原片") { scope.launch { repository.setAutoTranscode(it) } }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -377,6 +305,7 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            }
         }
     }
 
@@ -524,28 +453,26 @@ private fun AccountRow(
     onRename: () -> Unit,
     onRoutes: () -> Unit,
 ) {
+    var actionsExpanded by remember(account.id) { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                else MaterialTheme.colorScheme.surface,
-            )
+            .background(if (isActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
             .clickable(enabled = !isActive && !busy, onClick = onSwitch)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = account.userName.take(1).uppercase().ifBlank { "?" },
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -585,14 +512,15 @@ private fun AccountRow(
                     )
                     Spacer(Modifier.width(4.dp))
                 }
-                TextButton(onClick = onRename) {
-                    Text("备注", style = MaterialTheme.typography.labelSmall)
-                }
-                TextButton(onClick = onRoutes) {
-                    Text("线路", style = MaterialTheme.typography.labelSmall)
-                }
-                TextButton(onClick = onRemove) {
-                    Text("移除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                Box {
+                    IconButton(onClick = { actionsExpanded = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "账号操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
+                        DropdownMenuItem(text = { Text("设置备注名") }, onClick = { actionsExpanded = false; onRename() })
+                        DropdownMenuItem(text = { Text("管理线路") }, onClick = { actionsExpanded = false; onRoutes() })
+                        DropdownMenuItem(text = { Text("移除账号", color = MaterialTheme.colorScheme.error) }, onClick = { actionsExpanded = false; onRemove() })
+                    }
                 }
             }
         }
@@ -601,14 +529,7 @@ private fun AccountRow(
 
 @Composable
 private fun SettingsCard(content: @Composable () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        content()
-    }
+    HillsGroup { content() }
 }
 
 @Composable
@@ -616,7 +537,7 @@ private fun InfoRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -625,6 +546,14 @@ private fun InfoRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
     }
 }

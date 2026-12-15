@@ -23,14 +23,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.key
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,7 +61,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,15 +93,6 @@ class DetailViewModel(
         val children: List<EmbyItem> = emptyList(),
         val similar: List<EmbyItem> = emptyList(),
         val attachments: List<com.yellowgm.emby.data.MediaAttachment> = emptyList(),
-        val playTarget: EmbyItem? = null,
-    )
-
-    private data class Fourth(
-        val item: EmbyItem,
-        val children: List<EmbyItem>,
-        val similar: List<EmbyItem>,
-        val attachments: List<com.yellowgm.emby.data.MediaAttachment>,
-        val target: EmbyItem?,
     )
 
     private var state = mutableStateOf(UiState())
@@ -148,24 +153,18 @@ class DetailViewModel(
                     ).items
                     else -> emptyList()
                 }
-                val similar = runCatching { repository.similar(item.id, limit = 12) }.getOrNull()?.items.orEmpty()
-                val attachments = repository.attachments(item.id)
-                val target = when {
-                    item.isPlayable -> item
-                    else -> {
-                        val resume = children.firstOrNull { (it.userData?.playbackPositionTicks ?: 0) > 0 }
-                        resume ?: children.firstOrNull { it.isPlayable }
-                    }
-                }
-                Fourth(item, children, similar, attachments, target)
+                UiState(loading = false, item = item, children = children)
             }.onSuccess { loaded ->
-                state.value = UiState(
-                    loading = false,
-                    item = loaded.item,
-                    children = loaded.children,
-                    similar = loaded.similar,
-                    playTarget = loaded.target,
-                )
+                // long：先展示可播放的正片，附加内容和相似推荐独立返回，慢请求不阻塞选集。
+                state.value = loaded
+                launch {
+                    val similar = runCatching { repository.similar(itemId, limit = 12) }.getOrNull()
+                    state.value = state.value.copy(similar = similar?.items.orEmpty().distinctBy { it.id })
+                }
+                launch {
+                    val extras = repository.attachments(itemId).filterNot { it.id.isNullOrBlank() }.distinctBy { it.id }
+                    state.value = state.value.copy(attachments = extras)
+                }
             }.onFailure {
                 state.value = state.value.copy(loading = false, error = it.userMessage())
             }
@@ -177,6 +176,7 @@ class DetailViewModel(
 fun DetailScreen(
     repository: EmbyRepository,
     itemId: String,
+    preferredEpisodeId: String?,
     onBack: () -> Unit,
     onOpenDetail: (id: String) -> Unit,
     onPlay: (id: String, title: String) -> Unit,
@@ -203,10 +203,10 @@ fun DetailScreen(
                 val item = state.item ?: return@Box
                 DetailContent(
                     item = item,
+                    preferredEpisodeId = preferredEpisodeId,
                     children = state.children,
                     similar = state.similar,
                     attachments = state.attachments,
-                    playTarget = state.playTarget,
                     repository = repository,
                     onBack = onBack,
                     onPlay = onPlay,
@@ -223,10 +223,10 @@ fun DetailScreen(
 @Composable
 private fun DetailContent(
     item: EmbyItem,
+    preferredEpisodeId: String?,
     children: List<EmbyItem>,
     similar: List<EmbyItem>,
     attachments: List<com.yellowgm.emby.data.MediaAttachment>,
-    playTarget: EmbyItem?,
     repository: EmbyRepository,
     onBack: () -> Unit,
     onPlay: (id: String, title: String) -> Unit,
@@ -235,166 +235,62 @@ private fun DetailContent(
     onTogglePlayed: () -> Unit,
     onOpenPerson: (String, String) -> Unit,
 ) {
-    val imageUrl = repository.posterUrl(item, maxHeight = 900)
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    val episodic = item.type == "Series" || item.type == "Season"
+    val seasons = remember(children, episodic) { if (episodic) groupSeasons(children) else emptyMap() }
+    val initialTarget = remember(seasons, preferredEpisodeId) {
+        selectPlayTarget(seasons.values.flatten(), preferredEpisodeId)
+    }
+    var season by rememberSaveable(item.id, preferredEpisodeId) {
+        mutableStateOf(if (initialTarget != null) initialTarget.parentIndexNumber else seasons.keys.firstOrNull())
+    }
+    val visibleEpisodes = seasons[season].orEmpty()
+    val target = when {
+        item.isPlayable -> item
+        episodic -> selectPlayTarget(visibleEpisodes, preferredEpisodeId)
+        else -> selectPlayTarget(children)
+    }
+    var showAll by rememberSaveable(item.id) { mutableStateOf(false) }
+    val playChild: (EmbyItem) -> Unit = { child ->
+        if (child.isPlayable) onPlay(child.id, child.name) else onOpenDetail(child.id)
+    }
+
+    LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp),
-            ) {
-                ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 56.sp)
-                if (imageUrl != null) {
-                    AsyncImage(
-                        model = imageUrl,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.45f to Color.Transparent,
-                                1f to Color(0xFF08090C),
-                            ),
-                        ),
-                )
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.4f)),
-                ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-                }
-                val favorite = item.userData?.isFavorite == true
-                val played = item.userData?.played == true
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
-                ) {
-                    IconButton(
-                        onClick = onTogglePlayed,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.4f)),
-                    ) {
-                        Icon(
-                            imageVector = if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
-                            contentDescription = if (played) "标记未看" else "标记已看",
-                            tint = if (played) MaterialTheme.colorScheme.secondary else Color.White,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.4f)),
-                    ) {
-                        Icon(
-                            imageVector = if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = if (favorite) "取消收藏" else "收藏",
-                            tint = if (favorite) Color(0xFFFF6B8A) else Color.White,
-                        )
-                    }
-                }
-            }
+            DetailHeader(item, repository, onBack)
+            DetailActions(item, target, seasons.size, onPlay, onTogglePlayed, onToggleFavorite)
         }
-
-        item {
-            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Spacer(Modifier.height(6.dp))
-                val meta = buildList {
-                    item.productionYear?.let { add(it.toString()) }
-                    item.runTimeTicks?.let { add(formatRuntime(it / 10_000)) }
-                    if (children.isNotEmpty()) add("${children.size} 集")
-                }.filter { it.isNotBlank() }
-                if (meta.isNotEmpty()) {
-                    Text(
-                        text = meta.joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (!item.overview.isNullOrBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = item.overview.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 5,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-                val label = if ((playTarget?.userData?.playbackPositionTicks ?: 0) > 0) "继续播放" else "播放"
-                Button(
-                    onClick = { playTarget?.let { onPlay(it.id, it.name) } },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    enabled = playTarget != null,
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(label, fontSize = 16.sp)
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-        }
-
-        if (children.isNotEmpty()) {
+        if (episodic && seasons.isNotEmpty()) {
             item {
-                Text(
-                    text = if (item.type == "BoxSet" || item.type == "Folder") "内容" else "剧集",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            items(children, key = { it.id }) { child ->
-                ChildRow(
-                    item = child,
-                    onClick = {
-                        if (child.isPlayable) {
-                            onPlay(child.id, child.name)
-                        } else {
-                            onOpenDetail(child.id)
+                SeasonSelector(seasons.keys.toList(), season, visibleEpisodes.size, { season = it }, { showAll = true })
+                key(season) {
+                    val first = visibleEpisodes.indexOfFirst { it.id == target?.id }.coerceAtLeast(0)
+                    LazyRow(
+                        state = rememberLazyListState(initialFirstVisibleItemIndex = first),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(visibleEpisodes, key = { it.id }) { child ->
+                            EpisodeCard(child, repository, Modifier.width(166.dp)) { playChild(child) }
                         }
-                    },
-                )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        } else if (children.isNotEmpty()) {
+            item { DetailHeading("内容") }
+            items(children, key = { "child-${it.id}" }) { child ->
+                ChildRow(item = child, onClick = { playChild(child) })
             }
         }
 
         if (item.people.isNotEmpty()) {
+            item { DetailHeading("演员") }
             item {
-                Text(
-                    text = "演员",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            item {
-                androidx.compose.foundation.lazy.LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(item.people.take(20), key = { "${it.id}-${it.name}" }) { person ->
+                    items(item.people.distinctBy { it.id to it.name }.take(20)) { person ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -453,15 +349,8 @@ private fun DetailContent(
         }
 
         if (attachments.isNotEmpty()) {
-            item {
-                Text(
-                    text = "附加内容",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            items(attachments, key = { it.id ?: it.name.orEmpty() }) { attachment ->
+            item { DetailHeading("附加内容") }
+            items(attachments, key = { "extra-${it.id}" }) { attachment ->
                 ChildRow(
                     item = EmbyItem(
                         id = attachment.id.orEmpty(),
@@ -474,17 +363,10 @@ private fun DetailContent(
         }
 
         if (similar.isNotEmpty()) {
+            item { DetailHeading("相似内容") }
             item {
-                Text(
-                    text = "相似内容",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-            }
-            item {
-                androidx.compose.foundation.lazy.LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(similar, key = { it.id }) { entry ->
@@ -501,6 +383,251 @@ private fun DetailContent(
 
         item { Spacer(Modifier.height(28.dp)) }
     }
+    if (showAll && visibleEpisodes.isNotEmpty()) {
+        EpisodeSheet(visibleEpisodes, season, repository, onDismiss = { showAll = false }) { child ->
+            showAll = false
+            playChild(child)
+        }
+    }
+}
+
+@Composable
+private fun DetailHeading(title: String) {
+    Text(
+        title, Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+    )
+}
+
+@Composable
+private fun DetailHeader(item: EmbyItem, repository: EmbyRepository, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val height = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(200.dp, 480.dp)
+    Box(Modifier.fillMaxWidth().height(height)) {
+        ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 48.sp)
+        val artwork = repository.featuredImageUrl(item)
+        if (artwork != null) {
+            AsyncImage(
+                model = artwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    0f to colors.background.copy(alpha = 0.64f),
+                    0.2f to Color.Transparent,
+                    0.54f to Color.Transparent,
+                    0.88f to colors.background.copy(alpha = 0.96f),
+                    1f to colors.background,
+                ),
+            ),
+        )
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.statusBarsPadding().padding(start = 12.dp, top = 6.dp)
+                .background(colors.surface.copy(alpha = 0.9f), CircleShape),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = colors.onSurface)
+        }
+        Text(
+            item.name, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.headlineSmall, color = colors.onBackground,
+            textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DetailActions(
+    item: EmbyItem,
+    target: EmbyItem?,
+    seasonCount: Int,
+    onPlay: (String, String) -> Unit,
+    onTogglePlayed: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val metadata = buildList {
+        item.communityRating?.takeIf { it > 0 }?.let { add("★ %.1f".format(it)) }
+        item.officialRating?.takeIf { it.isNotBlank() }?.let { add(it) }
+        item.productionYear?.let { add(if (item.status == "Continuing") "$it 至今" else "$it") }
+        if (seasonCount > 0) add("共 $seasonCount 季")
+        item.runTimeTicks?.let { add(formatRuntime(it / 10_000)) }
+    }.filter { it.isNotBlank() }
+    val source = target?.mediaSources?.firstOrNull()
+    val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
+    val specs = listOfNotNull(video?.height?.let { "${it}p" }, video?.codec?.uppercase(), source?.container?.uppercase())
+    Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        listOf(metadata, item.genres, specs).filter { it.isNotEmpty() }.forEach { parts ->
+            Text(
+                parts.joinToString("  ·  "), Modifier.padding(vertical = 2.dp),
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = { target?.let { onPlay(it.id, it.name) } },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            enabled = target != null,
+        ) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(22.dp))
+            Spacer(Modifier.width(6.dp))
+            val label = when {
+                target == null -> "暂无可播放内容"
+                (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
+                else -> "播放"
+            }
+            Text(listOfNotNull(label, target?.episodeLabel).joinToString("  "))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val played = item.userData?.played == true
+            val favorite = item.userData?.isFavorite == true
+            IconButton(onClick = onTogglePlayed) {
+                Icon(
+                    if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
+                    if (played) "标记未看" else "标记已看", tint = colors.onSurface,
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    if (favorite) "取消收藏" else "收藏", tint = colors.onSurface,
+                )
+            }
+        }
+        item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+            var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+            var expandable by remember(overview) { mutableStateOf(false) }
+            Text(
+                overview,
+                modifier = Modifier.fillMaxWidth().clickable(
+                    enabled = expandable, onClickLabel = if (expanded) "收起简介" else "展开简介",
+                ) { expanded = !expanded }.padding(vertical = 6.dp),
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeasonSelector(
+    seasons: List<Int?>,
+    selected: Int?,
+    count: Int,
+    onSelect: (Int?) -> Unit,
+    onShowAll: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (seasons.size == 1) {
+            Text(
+                seasonName(selected), Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground,
+            )
+        } else {
+            LazyRow(
+                state = rememberLazyListState(initialFirstVisibleItemIndex = seasons.indexOf(selected).coerceAtLeast(0)),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(seasons) { number ->
+                    FilterChip(
+                        selected = selected == number,
+                        onClick = { onSelect(number) },
+                        label = { Text(seasonName(number)) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+        }
+        TextButton(onClick = onShowAll) { Text("全部 $count 集 ›") }
+    }
+}
+
+private fun seasonName(number: Int?): String = when (number) {
+    null -> "剧集"
+    0 -> "特别篇"
+    else -> "第 $number 季"
+}
+
+@Composable
+private fun EpisodeCard(
+    item: EmbyItem,
+    repository: EmbyRepository,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Column(modifier.clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
+            ArtPlaceholder(item, Modifier.fillMaxSize())
+            repository.previewImageUrl(item, 300)?.let { url ->
+                AsyncImage(
+                    model = url, contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                )
+            }
+            val tag = when {
+                item.userData?.played == true -> "已看"
+                item.runTimeTicks != null -> formatRuntime(item.runTimeTicks / 10_000)
+                else -> ""
+            }
+            if (tag.isNotBlank()) {
+                Text(
+                    tag, modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.62f), CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall, color = Color.White,
+                )
+            }
+            progressFraction(item)?.let { progress ->
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                    color = Color.White, trackColor = Color.Black.copy(alpha = 0.36f),
+                )
+            }
+        }
+        Text(
+            listOfNotNull(item.indexNumber?.toString(), item.name).joinToString(" · "),
+            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EpisodeSheet(
+    episodes: List<EmbyItem>,
+    season: Int?,
+    repository: EmbyRepository,
+    onDismiss: () -> Unit,
+    onPlay: (EmbyItem) -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+        DetailHeading("${seasonName(season)} · 共 ${episodes.size} 集")
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 146.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(episodes, key = { it.id }) { child ->
+                EpisodeCard(child, repository, Modifier.fillMaxWidth()) { onPlay(child) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -510,7 +637,7 @@ private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -575,12 +702,5 @@ private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
         if (item.type == "Season" || item.type == "BoxSet") {
             Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 22.sp)
         }
-    }
-}
-
-@Composable
-private fun LoadingBox() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
     }
 }

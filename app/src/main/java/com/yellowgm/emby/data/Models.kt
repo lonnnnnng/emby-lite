@@ -102,6 +102,11 @@ data class EmbyItem(
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("CommunityRating") val communityRating: Double? = null,
     @SerialName("Taglines") val taglines: List<String> = emptyList(),
+    @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
+    @SerialName("Genres") val genres: List<String> = emptyList(),
+    @SerialName("Status") val status: String? = null,
+    @SerialName("SeriesPrimaryImageTag") val seriesPrimaryImageTag: String? = null,
+    @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES
@@ -122,6 +127,19 @@ data class EmbyItem(
             "Movie", "Episode", "Video", "MusicVideo", "Audio", "TvChannel", "LiveTvProgram",
         )
     }
+}
+
+// long：混合库可能缺少 CollectionType，按作品取数可以避免文件夹、季和单集占满首页预览。
+internal fun libraryItemTypes(collectionType: String?): String = when (collectionType?.lowercase()) {
+    "tvshows" -> "Series"
+    "movies" -> "Movie,Video"
+    "music" -> "MusicAlbum,Audio"
+    "musicvideos" -> "MusicVideo"
+    "boxsets" -> "BoxSet"
+    "homevideos" -> "Video"
+    "livetv" -> "TvChannel,LiveTvProgram"
+    "photos" -> "PhotoAlbum,Photo,Video"
+    else -> "Movie,Series,Video,MusicVideo,MusicAlbum,BoxSet,Audio"
 }
 
 @Serializable

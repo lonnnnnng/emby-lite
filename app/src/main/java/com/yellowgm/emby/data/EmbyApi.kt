@@ -193,7 +193,7 @@ class EmbyApi(
                     "SortBy" to sortBy,
                     "SortOrder" to sortOrder,
                     "SearchTerm" to searchTerm,
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear",
                     "ImageTypeLimit" to "1",
                     "EnableImageTypes" to "Primary",
                     "api_key" to session.token,
@@ -268,8 +268,8 @@ class EmbyApi(
                     "MediaTypes" to "Video",
                     "Limit" to limit.toString(),
                     "Recursive" to "true",
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
-                    "EnableImageTypes" to "Primary,Thumb",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,Genres,CommunityRating,ProductionYear",
+                    "EnableImageTypes" to "Primary,Thumb,Backdrop",
                     "api_key" to session.token,
                 ),
             )
@@ -507,7 +507,7 @@ class EmbyApi(
                 url(
                     session.serverUrl,
                     "/Users/${session.userId}/Items/$itemId",
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Taglines,OfficialRating,CommunityRating,MediaSources",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Taglines,OfficialRating,CommunityRating,MediaSources,Genres,Status",
                     "api_key" to session.token,
                 ),
             )

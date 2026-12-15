@@ -1,75 +1,55 @@
 package com.yellowgm.emby.ui.browse
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.ui.common.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import com.yellowgm.emby.data.EmbyRepository
-import com.yellowgm.emby.ui.common.ArtPlaceholder
-import com.yellowgm.emby.ui.common.EmptyState
-import com.yellowgm.emby.ui.common.ErrorState
-import com.yellowgm.emby.ui.common.LoadingState
-import com.yellowgm.emby.ui.common.SectionHeader
-import com.yellowgm.emby.ui.common.WideCard
-import com.yellowgm.emby.ui.common.userMessage
-
-private data class Four(
-    val views: List<EmbyItem>,
-    val resume: List<EmbyItem>,
-    val nextUp: List<EmbyItem>,
-    val layout: EmbyRepository.HomeLayout,
-)
+import kotlinx.coroutines.ensureActive
 
 private data class BrowseUiState(
     val loading: Boolean = true,
@@ -80,289 +60,450 @@ private data class BrowseUiState(
     val libraries: List<EmbyItem> = emptyList(),
 )
 
+private class BrowseViewModel : ViewModel() {
+    // long：返回首页时先按原高度排版，避免只有加载提示的短列表把纵向位置和各库横排进度重置。
+    var state by mutableStateOf(BrowseUiState())
+    var refresh by mutableIntStateOf(0)
+    private val previews = mutableStateMapOf<String, Preview>()
+
+    private data class Preview(val items: List<EmbyItem>, val revision: Int)
+
+    fun previewItems(id: String): List<EmbyItem>? = previews[id]?.items
+
+    suspend fun loadPreview(repository: EmbyRepository, library: EmbyItem, revision: Int, retry: Boolean) {
+        // long：每次下拉只为每个库绕过一次缓存，滑出屏幕后再次出现仍遵守仓库的缓存有效期。
+        val forceRefresh = retry || (revision > 0 && previews[library.id]?.revision != revision)
+        val items = repository.libraryPreview(library, forceRefresh)
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        previews[library.id] = Preview(items, revision)
+    }
+
+    fun updateHome(home: BrowseUiState) {
+        state = home
+        // long：服务端撤掉的媒体库不再保留预览，避免同一账号的旧海报继续占用内存。
+        previews.keys.retainAll(home.libraries.map { it.id }.toSet())
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
     repository: EmbyRepository,
     onOpenLibrary: (id: String, title: String, type: String) -> Unit,
-    onPlay: (id: String, title: String) -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
+    onOpenServers: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenFavorites: () -> Unit,
-    onOpenAggregate: () -> Unit,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
-    var state by remember { mutableStateOf(BrowseUiState()) }
-    var reloadKey by remember { mutableStateOf(0) }
-
-    LaunchedEffect(reloadKey, session?.serverUrl, session?.userId) {
-        if (session == null) return@LaunchedEffect
-        state = state.copy(loading = true, error = null)
-        // Libraries, continue-watching and next-up load in parallel; a failing row only
-        // blanks that row instead of the whole screen.
-        runCatching {
-            coroutineScope {
-                val viewsDeferred = async { repository.views() }
-                val resumeDeferred = async {
-                    runCatching { repository.resume(limit = 16) }.getOrNull()
-                }
-                val nextUpDeferred = async {
-                    runCatching { repository.nextUp(limit = 12) }.getOrNull()
-                }
-                val layout = runCatching { repository.homeLayout() }.getOrDefault(EmbyRepository.HomeLayout())
-                Four(viewsDeferred.await(), resumeDeferred.await()?.items.orEmpty(), nextUpDeferred.await()?.items.orEmpty(), layout)
-            }
-        }.onSuccess { loaded ->
-            val views = loaded.views
-            val resume = loaded.resume
-            val nextUp = loaded.nextUp
-            // Next-up duplicates the series already shown in continue watching.
-            val resumeSeries = resume.mapNotNull { it.seriesId }.toSet()
-            val filteredNextUp = nextUp.filter { it.seriesId !in resumeSeries || it.seriesId == null }
-            state = BrowseUiState(
-                loading = false,
-                resume = resume,
-                nextUp = filteredNextUp,
-                layout = loaded.layout,
-                libraries = views,
-            )
-        }.onFailure {
-            state = state.copy(loading = false, error = it.userMessage())
+    val server = session
+    key(server?.serverId, server?.serverUrl, server?.userId) {
+        val vm = viewModel<BrowseViewModel>(
+            key = "browse-${server?.serverId}-${server?.serverUrl}-${server?.userId}",
+        ) { BrowseViewModel() }
+        val state = vm.state
+        val refresh = vm.refresh
+        val listState = rememberLazyListState()
+        val hasResume = state.layout.showResume && state.resume.isNotEmpty()
+        val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
+        val featured = when {
+            hasResume -> state.resume
+            hasNext -> state.nextUp
+            else -> emptyList()
         }
-    }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "媒体库",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = session?.serverName ?: "Emby Server",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                    IconButton(onClick = onOpenAggregate) {
-                        Text("⧉", color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.titleMedium)
-                    }
-                    IconButton(onClick = onOpenFavorites) {
-                        Icon(Icons.Filled.FavoriteBorder, contentDescription = "收藏", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "设置", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        LaunchedEffect(refresh) {
+            if (server == null) return@LaunchedEffect
+            vm.state = state.copy(loading = true, error = null)
+            try {
+                val home = coroutineScope {
+                    val libraries = async { repository.views() }
+                    val resume = async { optionalMedia { repository.resume(limit = 16).items } }
+                    val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
+                    val layout = repository.homeLayout()
+                    val resumable = resume.await()
+                    val resumedSeries = if (layout.showResume) resumable.mapNotNull { it.seriesId }.toSet() else emptySet()
+                    BrowseUiState(
+                        loading = false,
+                        libraries = libraries.await(),
+                        resume = resumable,
+                        nextUp = nextUp.await().filterNot { it.seriesId in resumedSeries },
+                        layout = layout,
+                    )
+                }
+                vm.updateHome(home)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                vm.state = state.copy(loading = false, error = error.userMessage())
+            }
+        }
+
+        val immersive = featured.isNotEmpty()
+        val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             PullToRefreshBox(
-                isRefreshing = state.loading,
-                onRefresh = { reloadKey++ },
+                isRefreshing = state.loading && state.libraries.isNotEmpty(),
+                onRefresh = { vm.refresh++ },
                 modifier = Modifier.fillMaxSize(),
             ) {
-            when {
-                state.loading -> LoadingState(label = "正在读取媒体库…")
-                state.error != null -> ErrorState(state.error!!, onRetry = { reloadKey++ })
-                else -> BrowseContent(state, repository, onOpenLibrary, onPlay)
-            }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BrowseContent(
-    state: BrowseUiState,
-    repository: EmbyRepository,
-    onOpenLibrary: (id: String, title: String, type: String) -> Unit,
-    onPlay: (id: String, title: String) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 32.dp),
-    ) {
-        if (state.layout.showResume && state.resume.isNotEmpty()) {
-            HeroBanner(state.resume.first(), repository) { item ->
-                onPlay(item.id, item.name)
-            }
-            SectionHeader(title = "继续观看")
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.resume, key = { it.id }) { item ->
-                    WideCard(
-                        item = item,
-                        imageUrl = repository.posterUrl(item, maxHeight = 360),
-                        onClick = { onPlay(item.id, item.name) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-
-        if (state.layout.showNextUp && state.nextUp.isNotEmpty()) {
-            SectionHeader(title = "接下来看")
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.nextUp, key = { it.id }) { item ->
-                    WideCard(
-                        item = item,
-                        imageUrl = repository.posterUrl(item, maxHeight = 360),
-                        onClick = { onPlay(item.id, item.name) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-
-        if (state.layout.showLibraries) SectionHeader(title = "我的媒体库")
-        if (state.libraries.isEmpty()) {
-            EmptyState("这个账号下还没有媒体库")
-        } else {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                state.libraries.forEach { lib ->
-                    LibraryTile(lib, repository) {
-                        onOpenLibrary(lib.id, lib.name, lib.collectionType.orEmpty())
+                // long：首页分库轨道按需进入组合，库很多时只为临近屏幕的轨道请求数据。
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    // long：轮播铺进状态栏，空态和纯列表则为悬浮工具栏留出完整触控区域。
+                    contentPadding = PaddingValues(
+                        top = if (immersive) 0.dp else topInset + 64.dp,
+                        bottom = bottomInset + 84.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val loadingFirstPage = state.loading && state.libraries.isEmpty()
+                    val error = state.error
+                    if (loadingFirstPage) {
+                        item { LoadingState(label = "正在读取媒体库…") }
+                    } else {
+                        if (featured.isNotEmpty()) {
+                            item(key = "featured") {
+                                FeaturedCarousel(featured, repository, onOpenDetail)
+                            }
+                        }
+                        if (error != null) item { ErrorState(error, onRetry = { vm.refresh++ }) }
+                        if (hasResume) {
+                            item(key = "resume") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    HomeHeading("继续观看")
+                                    WatchRow(state.resume, repository, onOpenDetail)
+                                }
+                            }
+                        }
+                        if (state.layout.showLibraries && (error == null || state.libraries.isNotEmpty())) {
+                            item(key = "libraries") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    HomeHeading("媒体库")
+                                    if (state.libraries.isEmpty() && error == null) {
+                                        EmptyState("这个账号下还没有媒体库")
+                                    } else {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            items(state.libraries, key = { it.id }) { library ->
+                                                LibraryShortcut(library, repository) {
+                                                    onOpenLibrary(library.id, library.name, library.collectionType.orEmpty())
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (state.layout.showLatest) {
+                            items(state.libraries, key = { "preview-${it.id}" }) { library ->
+                                LibraryPreview(
+                                    library, repository, vm,
+                                    onOpenLibrary = {
+                                        onOpenLibrary(library.id, library.name, library.collectionType.orEmpty())
+                                    },
+                                    onOpenDetail = onOpenDetail,
+                                )
+                            }
+                        }
+                        if (error == null && !hasResume && !hasNext && !state.layout.showLibraries &&
+                            (!state.layout.showLatest || state.libraries.isEmpty())
+                        ) {
+                            item { EmptyState("首页暂无可显示的内容") }
+                        }
+                        if (hasNext) {
+                            item(key = "next-up") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    HomeHeading("接下来看")
+                                    WatchRow(state.nextUp, repository, onOpenDetail)
+                                }
+                            }
+                        }
                     }
                 }
             }
+            HomeToolbar(
+                title = server?.serverName?.takeIf(String::isNotBlank) ?: "首页",
+                listState = listState,
+                immersive = immersive,
+                onOpenServers = onOpenServers,
+                onOpenSearch = onOpenSearch,
+                onOpenFavorites = onOpenFavorites,
+            )
         }
     }
 }
 
 @Composable
-private fun HeroBanner(item: EmbyItem, repository: EmbyRepository, onClick: (EmbyItem) -> Unit) {
-    val imageUrl = repository.posterUrl(item, maxHeight = 720)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(220.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(22.dp)),
-    ) {
-        ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 48.sp)
-        if (imageUrl != null) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = item.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.3f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.85f),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(18.dp),
-        ) {
-            Text(
-                text = "继续观看",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-            Text(
-                text = item.name,
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = { onClick(item) },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("播放")
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryTile(lib: EmbyItem, repository: EmbyRepository, onClick: () -> Unit) {
-    val imageUrl = repository.posterUrl(lib, maxHeight = 320)
-    val typeLabel = when (lib.collectionType) {
-        "movies" -> "电影"
-        "tvshows" -> "电视剧"
-        "music" -> "音乐"
-        "musicvideos" -> "MV"
-        "boxsets" -> "合集"
-        "homevideos" -> "家庭视频"
-        else -> "媒体库"
-    }
+private fun HomeToolbar(
+    title: String,
+    listState: LazyListState,
+    immersive: Boolean,
+    onOpenServers: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenFavorites: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surface = colors.surface.copy(alpha = 0.92f)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(96.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick),
+        Modifier.fillMaxWidth()
+            .drawBehind {
+                // long：滚出海报后用页面底色托住工具栏，在绘制阶段读取位置，避免逐帧重组整个首页。
+                val alpha = when {
+                    !immersive || listState.firstVisibleItemIndex > 0 -> 1f
+                    else -> (listState.firstVisibleItemScrollOffset / 160.dp.toPx()).coerceIn(0f, 1f)
+                }
+                drawRect(colors.background.copy(alpha = alpha))
+            }
+            .statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(width = 130.dp, height = 96.dp)) {
-            ArtPlaceholder(lib, Modifier.fillMaxSize(), fontSize = 34.sp)
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = lib.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        Box(Modifier.weight(1f)) {
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "选择服务器", onClick = onOpenServers)
+                    .padding(vertical = 5.dp).background(surface, CircleShape)
+                    .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = colors.onSurface)
+                Spacer(Modifier.width(4.dp))
+                Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Text(
-                text = lib.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = typeLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        listOf(
+            Triple(Icons.Filled.Search, "搜索", onOpenSearch),
+            Triple(Icons.Filled.FavoriteBorder, "收藏", onOpenFavorites),
+        ).forEach { (icon, label, action) ->
+            IconButton(onClick = action) {
+                Box(Modifier.size(38.dp).background(surface, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(icon, label, Modifier.size(21.dp), tint = colors.onSurface)
+                }
+            }
+        }
+    }
+}
+
+private suspend fun optionalMedia(request: suspend () -> List<EmbyItem>): List<EmbyItem> =
+    try {
+        request()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+@Composable
+private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .padding(horizontal = 16.dp, vertical = if (onClick == null) 2.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        if (onClick != null) {
+            Text("查看全部 ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun FeaturedCarousel(
+    items: List<EmbyItem>,
+    repository: EmbyRepository,
+    onOpenDetail: (EmbyItem) -> Unit,
+) {
+    val pager = rememberPagerState(pageCount = { items.size })
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val presses = remember { MutableInteractionSource() }
+    val pressed by presses.collectIsPressedAsState()
+    val dragging by pager.interactionSource.collectIsDraggedAsState()
+    val accessibility = LocalAccessibilityManager.current
+    // long：手指停留、拖动或切到后台时暂停计时，防止点击时轮播自动换片。
+    if (items.size > 1 && !dragging && !pressed) {
+        LaunchedEffect(pager, lifecycle, items.size, accessibility) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    // long：轮播同时包含文字和可点击区域，按系统建议延长停留时间。
+                    val interval = accessibility?.calculateRecommendedTimeoutMillis(
+                        originalTimeoutMillis = 5_000L,
+                        containsIcons = true,
+                        containsText = true,
+                        containsControls = true,
+                    ) ?: 5_000L
+                    delay(interval)
+                    if (pager.isScrollInProgress) continue
+                    val next = (pager.currentPage + 1) % items.size
+                    if (next == 0) pager.scrollToPage(0) else pager.animateScrollToPage(next)
+                }
+            }
+        }
+    }
+
+    val config = LocalConfiguration.current
+    val height = (config.screenHeightDp.dp * 0.63f).coerceIn(300.dp, 680.dp)
+    val pageColor = MaterialTheme.colorScheme.background
+    Column {
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxWidth(),
+            key = { items[it].id },
+        ) { page ->
+            val item = items[page]
+            Box(
+                Modifier.fillMaxWidth().height(height).clickable(
+                    interactionSource = presses,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = "查看详情",
+                ) { onOpenDetail(item) },
+            ) {
+                val artwork = if (config.screenWidthDp > config.screenHeightDp) {
+                    repository.previewImageUrl(item, maxHeight = 800)
+                } else {
+                    repository.featuredImageUrl(item)
+                }
+                MediaCover(item, artwork, Modifier.fillMaxSize(), alignment = Alignment.TopCenter)
+                Box(
+                    Modifier.matchParentSize().background(
+                        Brush.verticalGradient(
+                            0f to pageColor.copy(alpha = 0.52f),
+                            0.12f to Color.Transparent,
+                            0.57f to Color.Transparent,
+                            0.82f to pageColor.copy(alpha = 0.97f),
+                            0.96f to pageColor,
+                        ),
+                    ),
+                )
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        item.seriesName ?: item.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val info = listOfNotNull(
+                        item.communityRating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
+                        item.episodeLabel, item.productionYear?.toString(),
+                        item.genres.take(3).joinToString(" / ").ifBlank { null },
+                        remainingLabel(item),
+                    ).joinToString("  ·  ")
+                    if (info.isNotEmpty()) {
+                        Text(
+                            info, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    item.overview?.takeIf { it.isNotBlank() }?.let {
+                        Text(
+                            it, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        if (items.size > 1) {
+            Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(items.size) { index ->
+                    val selected = index == pager.currentPage
+                    val width by animateDpAsState(if (selected) 15.dp else 5.dp, label = "resume-page")
+                    Box(
+                        Modifier.width(width).height(5.dp).clip(CircleShape).background(
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchRow(items: List<EmbyItem>, repository: EmbyRepository, onOpenDetail: (EmbyItem) -> Unit) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(items, key = { it.id }) { item ->
+            WatchCard(item, repository.previewImageUrl(item)) { onOpenDetail(item) }
+        }
+    }
+}
+
+@Composable
+private fun LibraryShortcut(library: EmbyItem, repository: EmbyRepository, onClick: () -> Unit) {
+    Column(
+        Modifier.width(166.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        MediaCover(
+            library, repository.posterUrl(library, maxHeight = 300),
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)),
+        )
+        Text(
+            library.name,
+            modifier = Modifier.padding(top = 5.dp),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun LibraryPreview(
+    library: EmbyItem,
+    repository: EmbyRepository,
+    vm: BrowseViewModel,
+    onOpenLibrary: () -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
+) {
+    val refresh = vm.refresh
+    var failed by remember(library.id) { mutableStateOf(false) }
+    var retry by remember(library.id) { mutableIntStateOf(0) }
+    LaunchedEffect(library.id, refresh, retry) {
+        failed = false
+        try {
+            vm.loadPreview(repository, library, refresh, retry > 0)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        HomeHeading(library.name, onClick = onOpenLibrary)
+        val items = vm.previewItems(library.id)
+        if (!items.isNullOrEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(items, key = { it.id }) { item ->
+                    PosterCard(item, repository.posterUrl(item), { onOpenDetail(item) }, width = 116.dp, catalog = true)
+                }
+            }
+        }
+        when {
+            failed -> TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("预览加载失败，重试") }
+            items == null -> Text("正在加载预览…", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+            items.isEmpty() -> Text("这个库还没有内容", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

@@ -1,12 +1,8 @@
 package com.yellowgm.emby.ui.browse
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -23,6 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,6 +50,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.data.libraryItemTypes
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
@@ -62,13 +65,15 @@ data class LibraryLevel(
     val title: String,
     val includeItemTypes: String? = null,
     val sortBy: String? = "SortName",
+    val sortOrder: String = "Ascending",
+    val recursive: Boolean = false,
     /** Emby `Filters` value: IsUnplayed / IsPlayed / IsFavorite. */
     val filters: String? = null,
 )
 
 class LibraryViewModel(
     private val repository: EmbyRepository,
-    root: LibraryLevel,
+    private val root: LibraryLevel,
 ) : ViewModel() {
 
     data class UiState(
@@ -92,7 +97,7 @@ class LibraryViewModel(
     private var job: Job? = null
     private var requestId = 0L
 
-    /** Last successful payload per level id so going back does not re-hit the server. */
+    // long：每层目录按排序和筛选独立缓存，返回上一级时恢复原列表。
     private class CachedLevel(
         val items: List<EmbyItem>,
         val total: Int,
@@ -101,7 +106,7 @@ class LibraryViewModel(
         val at: Long = System.currentTimeMillis(),
     )
 
-    private val levelCache = mutableMapOf<String, CachedLevel>()
+    private val levelCache = mutableMapOf<LibraryLevel, CachedLevel>()
 
     private companion object {
         /** How long a level's payload is considered fresh. */
@@ -118,7 +123,7 @@ class LibraryViewModel(
         val currentRequestId = ++requestId
         job?.cancel()
         if (reset) {
-            val cached = levelCache[level.id]?.takeIf { !forceRefresh }
+            val cached = levelCache[level]?.takeIf { !forceRefresh }
             if (cached != null) {
                 startIndex = cached.startIndex
                 _state.value = _state.value.copy(
@@ -147,6 +152,9 @@ class LibraryViewModel(
                 loadMoreError = null,
                 level = level,
                 canGoUp = stack.size > 1,
+                items = emptyList(),
+                total = 0,
+                canLoadMore = false,
             )
         } else {
             _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
@@ -159,13 +167,15 @@ class LibraryViewModel(
                     startIndex = startIndex,
                     limit = EmbyRepository.PAGE_SIZE,
                     sortBy = level.sortBy,
-                    recursive = false,
+                    sortOrder = level.sortOrder,
+                    recursive = level.recursive,
                     forceRefresh = forceRefresh,
                     filters = level.filters,
                 )
                 if (currentRequestId != requestId) return@launch
-                val merged = if (reset) result.items else _state.value.items + result.items
-                startIndex = merged.size
+                // long：库内容在翻页间可能更新，偏移量按服务端条数推进，界面按 ID 去重。
+                val merged = (if (reset) result.items else _state.value.items + result.items).distinctBy { it.id }
+                startIndex += result.items.size
                 _state.value = _state.value.copy(
                     loading = false,
                     loadingMore = false,
@@ -173,13 +183,13 @@ class LibraryViewModel(
                     loadMoreError = null,
                     items = merged,
                     total = result.totalRecordCount,
-                    canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
+                    canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
                 )
-                levelCache[level.id] = CachedLevel(
+                levelCache[level] = CachedLevel(
                     items = merged,
                     total = result.totalRecordCount,
                     startIndex = startIndex,
-                    canLoadMore = merged.size < result.totalRecordCount && result.items.isNotEmpty(),
+                    canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -207,34 +217,53 @@ class LibraryViewModel(
                     startIndex = 0,
                     limit = EmbyRepository.PAGE_SIZE,
                     sortBy = level.sortBy,
-                    recursive = false,
+                    sortOrder = level.sortOrder,
+                    recursive = level.recursive,
                     filters = level.filters,
                 )
             }.getOrNull() ?: return@launch
-            if (currentRequestId != requestId || stack.last().id != level.id) return@launch
+            if (currentRequestId != requestId || stack.last() != level) return@launch
             val current = _state.value
-            val freshIds = result.items.map { it.id }.toSet()
-            val kept = current.items.filterNot { it.id in freshIds }
-            val merged = result.items + kept
-            startIndex = merged.size
+            // long：第一页边界有变化时重取后续页，防止被移除的作品重新拼回筛选结果。
+            val samePage = current.items.take(result.items.size).map { it.id } == result.items.map { it.id }
+            val keepTail = samePage && current.total == result.totalRecordCount
+            val merged = if (keepTail) result.items + current.items.drop(result.items.size) else result.items
+            if (!keepTail) startIndex = result.items.size
             _state.value = current.copy(
                 items = merged,
                 total = result.totalRecordCount,
-                canLoadMore = merged.size < result.totalRecordCount,
+                canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
                 loading = false,
             )
-            levelCache[level.id] = CachedLevel(merged, result.totalRecordCount, startIndex, merged.size < result.totalRecordCount)
+            levelCache[level] = CachedLevel(merged, result.totalRecordCount, startIndex, _state.value.canLoadMore)
         }
     }
 
-    /** Applies a quick filter and reloads the current level from scratch. */
-    fun setFilter(filters: String?) {
+    fun setSort(sortBy: String, sortOrder: String) {
+        val level = stack.last()
+        if (level.sortBy == sortBy && level.sortOrder == sortOrder) return
         val current = stack.removeLast()
-        stack.addLast(current.copy(filters = filters))
+        stack.addLast(current.copy(sortBy = sortBy, sortOrder = sortOrder))
         load(reset = true, forceRefresh = true)
     }
 
-    val activeFilter: String? get() = stack.last().filters
+    // long：混合库的整剧没有续播点，切到「继续观看」时需查同一库下的可播放单集。
+    fun selectFilter(filter: String?, folders: Boolean = false) {
+        val level = stack.last()
+        val next = when {
+            stack.size > 1 -> level.copy(filters = filter)
+            folders -> level.copy(includeItemTypes = null, recursive = false, filters = null)
+            else -> level.copy(
+                includeItemTypes = if (filter == "IsResumable") "Movie,Episode,Video,MusicVideo,Audio" else root.includeItemTypes,
+                recursive = true,
+                filters = filter,
+            )
+        }
+        if (level == next) return
+        stack.removeLast()
+        stack.addLast(next)
+        load(reset = true, forceRefresh = true)
+    }
 
     fun loadMore() = load(reset = false)
 
@@ -250,6 +279,7 @@ class LibraryViewModel(
                 title = item.name,
                 includeItemTypes = childTypes,
                 sortBy = if (childTypes == "Episode") "ParentIndexNumber,IndexNumber" else "SortName",
+                sortOrder = "Ascending",
             ),
         )
         load(reset = true)
@@ -271,29 +301,27 @@ fun LibraryScreen(
     title: String,
     collectionType: String,
     onBack: () -> Unit,
-    onOpenDetail: (id: String) -> Unit,
-    onPlay: (id: String, title: String) -> Unit = { id, _ -> onOpenDetail(id) },
+    onOpenDetail: (EmbyItem) -> Unit,
+    onPlay: (id: String, title: String) -> Unit,
 ) {
+    val session by repository.session.collectAsStateWithLifecycle()
     val root = LibraryLevel(
         id = libraryId,
         title = title.ifBlank { "媒体库" },
-        includeItemTypes = when (collectionType) {
-            "tvshows" -> "Series"
-            "movies" -> "Movie,Video"
-            "music" -> "Audio"
-            "boxsets" -> "BoxSet"
-            "homevideos" -> "Video"
-            else -> null
-        },
-        sortBy = "SortName",
+        includeItemTypes = libraryItemTypes(collectionType),
+        sortBy = "DateCreated",
+        sortOrder = "Descending",
+        recursive = true,
     )
     val vm: LibraryViewModel = viewModel(
-        key = "library-$libraryId-$collectionType",
+        // long：服务器/用户会话变化时重建浏览状态，避免同 ID 媒体库复用上个账号的内存页。
+        key = "library-${session?.serverId}-${session?.userId}-${session?.serverUrl}-$libraryId-$collectionType",
         factory = viewModelFactory {
             initializer { LibraryViewModel(repository, root) }
         },
     )
     val state by vm.state
+    var sortExpanded by remember { mutableStateOf(false) }
 
     BackHandler {
         if (!vm.back()) onBack()
@@ -317,15 +345,9 @@ fun LibraryScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (state.total > 0) {
-                            Text(
-                                text = "共 ${state.total} 项",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
                 },
+
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             )
         },
@@ -336,90 +358,127 @@ fun LibraryScreen(
                 .padding(padding),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
+                val folderView = !state.canGoUp && !state.level.recursive
+                val filters = listOf(
                     null to "全部",
+                    "IsResumable" to "继续观看",
+                    "IsFavorite" to "收藏",
                     "IsUnplayed" to "未看",
                     "IsPlayed" to "已看",
-                ).forEach { (value, label) ->
-                    val selected = state.level.filters == value
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                                else Color.White.copy(alpha = 0.10f),
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filters) { (value, label) ->
+                        FilterChip(
+                            selected = !folderView && state.level.filters == value,
+                            onClick = { vm.selectFilter(value) },
+                            label = { Text(label) },
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                        )
+                    }
+                    if (!state.canGoUp) {
+                        item {
+                            FilterChip(
+                                selected = folderView,
+                                onClick = { vm.selectFilter(null, folders = true) },
+                                label = { Text("文件夹") },
+                                shape = androidx.compose.foundation.shape.CircleShape,
                             )
-                            .clickable { vm.setFilter(value) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-            }
-            PullToRefreshBox(
-                isRefreshing = state.loading,
-                onRefresh = { vm.load(reset = true, forceRefresh = true) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-            when {
-                state.loading -> LoadingState(label = "正在加载内容…")
-                state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true, forceRefresh = true) })
-                state.items.isEmpty() -> Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                ) {
-                    com.yellowgm.emby.ui.common.EmptyState("这里是空的")
-                }
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.items, key = { it.id }) { item ->
-                        PosterCard(
-                            item = item,
-                            posterUrl = repository.posterUrl(item),
-                            onClick = {
-                                when {
-                                    item.type == "Series" || item.type == "Season" -> onOpenDetail(item.id)
-                                    item.isPlayable -> onPlay(item.id, item.name)
-                                    item.isFolder || item.type in setOf(
-                                        "CollectionFolder", "BoxSet", "Playlist", "MusicAlbum",
-                                    ) -> vm.open(item)
-                                    else -> onOpenDetail(item.id)
-                                }
-                            },
-                        )
-                    }
-                    if (state.canLoadMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            LaunchedMore(state.loadingMore, state.loadMoreError) { vm.loadMore() }
                         }
                     }
                 }
-            }
-            }
+                val sorts = listOf(
+                    Triple("SortName", "Ascending", "名称升序"),
+                    Triple("SortName", "Descending", "名称降序"),
+                    Triple("DateCreated", "Descending", "最近添加"),
+                    Triple("PremiereDate", "Descending", "发行日期"),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Box {
+                        val sortLabel = sorts.firstOrNull {
+                            it.first == state.level.sortBy && it.second == state.level.sortOrder
+                        }?.third ?: "集数顺序"
+                        TextButton(
+                            onClick = { sortExpanded = true },
+                            enabled = state.level.includeItemTypes != "Episode",
+                        ) { Text("排序 · $sortLabel") }
+                        DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                            sorts.forEach { (sortBy, sortOrder, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    trailingIcon = {
+                                        if (state.level.sortBy == sortBy && state.level.sortOrder == sortOrder) Text("✓")
+                                    },
+                                    onClick = { sortExpanded = false; vm.setSort(sortBy, sortOrder) },
+                                )
+                            }
+                        }
+                    }
+                    if (!state.loading) {
+                        Text("${state.total} 项", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                PullToRefreshBox(
+                    isRefreshing = state.loading,
+                    onRefresh = { vm.load(reset = true, forceRefresh = true) },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    when {
+                        state.loading -> LoadingState(label = "正在加载内容…")
+                        state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true, forceRefresh = true) })
+                        state.items.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            com.yellowgm.emby.ui.common.EmptyState("这里是空的")
+                        }
+                        else -> androidx.compose.runtime.key(state.level) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 112.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(20.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                items(state.items, key = { it.id }) { item ->
+                                    PosterCard(
+                                        item = item,
+                                        posterUrl = repository.posterUrl(item),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        catalog = true,
+                                        onClick = {
+                                            when {
+                                                state.level.filters == "IsResumable" -> onOpenDetail(item)
+                                                item.type in setOf("Series", "Season", "Movie") -> onOpenDetail(item)
+                                                item.isPlayable -> onPlay(item.id, item.name)
+                                                item.isFolder || item.type in setOf("CollectionFolder", "BoxSet", "Playlist", "MusicAlbum") -> vm.open(item)
+                                                else -> onOpenDetail(item)
+                                            }
+                                        },
+                                    )
+                                }
+                                if (state.canLoadMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        LaunchedMore(state.loadingMore, state.loadMoreError, state.items.size) { vm.loadMore() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LaunchedMore(loading: Boolean, error: String?, onTrigger: () -> Unit) {
-    androidx.compose.runtime.LaunchedEffect(Unit) { onTrigger() }
+private fun LaunchedMore(loading: Boolean, error: String?, count: Int, onTrigger: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(count) {
+        if (!loading && error == null) onTrigger()
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()

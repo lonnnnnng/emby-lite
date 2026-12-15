@@ -49,12 +49,20 @@ import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+internal class SearchRequestVersion {
+    private var current = 0L
+
+    fun next(): Long = ++current
+    fun isCurrent(request: Long): Boolean = request == current
+}
 
 class SearchViewModel(private val repository: EmbyRepository) : ViewModel() {
 
@@ -70,29 +78,33 @@ class SearchViewModel(private val repository: EmbyRepository) : ViewModel() {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var job: Job? = null
+    private val requestVersion = SearchRequestVersion()
 
     fun onQueryChange(value: String) {
-        _state.value = _state.value.copy(query = value, error = null)
-        job?.cancel()
         val query = value.trim()
+        val request = requestVersion.next()
+        job?.cancel()
         if (query.isBlank()) {
             _state.value = UiState(query = value)
             return
         }
+        _state.value = UiState(query = value, loading = true)
         job = viewModelScope.launch {
             delay(320)
-            _state.value = _state.value.copy(loading = true, error = null)
-            runCatching { repository.search(query) }
-                .onSuccess {
-                    _state.value = _state.value.copy(loading = false, results = it, searched = true)
+            if (!requestVersion.isCurrent(request)) return@launch
+            try {
+                val results = repository.search(query)
+                // long：服务器请求即使在取消边界返回，也只允许当前输入更新结果，旧关键词不能覆盖新结果。
+                if (requestVersion.isCurrent(request)) {
+                    _state.value = _state.value.copy(loading = false, results = results, searched = true)
                 }
-                .onFailure {
-                    _state.value = _state.value.copy(
-                        loading = false,
-                        error = it.userMessage(),
-                        searched = true,
-                    )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestVersion.isCurrent(request)) {
+                    _state.value = _state.value.copy(loading = false, error = error.userMessage(), searched = true)
                 }
+            }
         }
     }
 

@@ -18,6 +18,25 @@ internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>):
         .firstOrNull()
 }
 
+internal data class ItemsCacheKey(
+    val serverUrl: String,
+    val userId: String,
+    val parentId: String?,
+    val includeItemTypes: String?,
+    val startIndex: Int,
+    val limit: Int,
+    val sortBy: String?,
+    val sortOrder: String,
+    val recursive: Boolean,
+    val filters: String?,
+)
+
+internal fun imageSessionFor(accountId: String?, active: Session?, accounts: List<StoredAccount>): Session? {
+    if (accountId == null) return active
+    // long：聚合页的媒体 ID 只在来源服务器内有效。来源账号移除后显示占位图，不能借当前账号去查。
+    return accounts.firstOrNull { it.id == accountId && it.token.isNotBlank() }?.toSession()
+}
+
 class EmbyRepository(
     private val api: EmbyApi,
     private val store: SessionStore,
@@ -448,21 +467,20 @@ class EmbyRepository(
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
 
-    suspend fun latestItems(libraryId: String, limit: Int = 20): List<EmbyItem> =
-        api.items(
-            session = requireSession(),
-            parentId = libraryId,
-            startIndex = 0,
-            limit = limit,
-            sortBy = "DateCreated",
-            sortOrder = "Descending",
-            recursive = true,
-        ).items
+    suspend fun libraryPreview(library: EmbyItem, forceRefresh: Boolean = false): List<EmbyItem> = items(
+        parentId = library.id,
+        includeItemTypes = libraryItemTypes(library.collectionType),
+        limit = 10,
+        sortBy = "DateCreated",
+        sortOrder = "Descending",
+        recursive = true,
+        forceRefresh = forceRefresh,
+    ).items.distinctBy { it.id }.take(10)
 
     private class ItemsCacheEntry(val result: QueryResult, val at: Long = System.currentTimeMillis())
 
     /** Short-lived list cache so browsing back and forth does not re-query the server. */
-    private val itemsCache = mutableMapOf<String, ItemsCacheEntry>()
+    private val itemsCache = mutableMapOf<ItemsCacheKey, ItemsCacheEntry>()
 
     suspend fun items(
         parentId: String?,
@@ -470,23 +488,38 @@ class EmbyRepository(
         startIndex: Int = 0,
         limit: Int = PAGE_SIZE,
         sortBy: String? = "SortName",
+        sortOrder: String = "Ascending",
         recursive: Boolean = false,
         forceRefresh: Boolean = false,
         filters: String? = null,
     ): QueryResult {
-        val key = "$parentId|$includeItemTypes|$startIndex|$limit|$sortBy|$recursive|$filters"
+        val session = requireSession()
+        // long：不同账号可能拥有相同媒体库 ID；分页、排序、筛选不同的结果也不能共用缓存。
+        val key = ItemsCacheKey(
+            serverUrl = session.serverUrl,
+            userId = session.userId,
+            parentId = parentId,
+            includeItemTypes = includeItemTypes,
+            startIndex = startIndex,
+            limit = limit,
+            sortBy = sortBy,
+            sortOrder = sortOrder,
+            recursive = recursive,
+            filters = filters,
+        )
         if (!forceRefresh) {
             itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
                 return it.result
             }
         }
         val result = api.items(
-            session = requireSession(),
+            session = session,
             parentId = parentId,
             includeItemTypes = includeItemTypes,
             startIndex = startIndex,
             limit = limit,
             sortBy = sortBy,
+            sortOrder = sortOrder,
             recursive = recursive,
             filters = filters,
         )
@@ -534,11 +567,13 @@ class EmbyRepository(
         val showResume: Boolean = true,
         val showNextUp: Boolean = true,
         val showLibraries: Boolean = true,
+        val showLatest: Boolean = true,
     ) {
         fun encode(): String = listOf(
             "resume=" to showResume,
             "nextup=" to showNextUp,
             "libraries=" to showLibraries,
+            "latest=" to showLatest,
         ).joinToString("|") { (key, on) -> "$key${if (on) 1 else 0}" }
 
         companion object {
@@ -549,6 +584,7 @@ class EmbyRepository(
                 var resume = true
                 var nextUp = true
                 var libraries = true
+                var latest = true
                 raw.split("|").forEach { entry ->
                     val key = entry.substringBefore("=")
                     val on = entry.substringAfter("=", "").startsWith("1")
@@ -556,9 +592,10 @@ class EmbyRepository(
                         "resume" -> resume = on
                         "nextup" -> nextUp = on
                         "libraries" -> libraries = on
+                        "latest" -> latest = on
                     }
                 }
-                return HomeLayout(resume, nextUp, libraries)
+                return HomeLayout(resume, nextUp, libraries, latest)
             }
 
             fun keyName(): String = KEY
@@ -681,8 +718,20 @@ class EmbyRepository(
         invalidateItemsCache()
     }
 
-    suspend fun episodes(seriesId: String): List<EmbyItem> =
-        api.episodes(requireSession(), seriesId).items
+    suspend fun episodes(seriesId: String): List<EmbyItem> {
+        val session = requireSession()
+        // long：按季选集需要整剧数据。分页期间固定账号，并防止旧服务器忽略偏移量导致重复读取。
+        val episodes = linkedMapOf<String, EmbyItem>()
+        var offset = 0
+        do {
+            val page = api.episodes(session, seriesId, startIndex = offset)
+            val previousSize = episodes.size
+            page.items.forEach { episodes[it.id] = it }
+            if (episodes.size == previousSize) break
+            offset += page.items.size
+        } while (offset < page.totalRecordCount)
+        return episodes.values.toList()
+    }
 
     suspend fun resolvePlayback(
         item: EmbyItem,
@@ -814,8 +863,8 @@ class EmbyRepository(
         scope.launch { runCatching { api.releaseTranscoding(session, playSessionId) } }
     }
 
-    fun posterUrl(item: EmbyItem, maxHeight: Int = 480): String? {
-        val session = _session.value ?: return null
+    fun posterUrl(item: EmbyItem, maxHeight: Int = 480, accountId: String? = null): String? {
+        val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
         val tag = item.primaryImageTag
         val imageItemId = when {
             tag != null -> item.id
@@ -835,6 +884,25 @@ class EmbyRepository(
                 append(tag)
             }
         }
+    }
+
+    fun featuredImageUrl(item: EmbyItem): String? {
+        // long：轮播用整剧竖版海报，续播缩略图仍然展示当前集画面，点击时保留实际分集 ID。
+        val series = item.seriesId
+        if (!series.isNullOrBlank() && !item.seriesPrimaryImageTag.isNullOrBlank()) {
+            return posterUrl(EmbyItem(id = series, imageTags = mapOf("Primary" to item.seriesPrimaryImageTag)), 1200)
+        }
+        return posterUrl(item, 1200) ?: previewImageUrl(item, 900)
+    }
+
+    fun previewImageUrl(item: EmbyItem, maxHeight: Int = 480, accountId: String? = null): String? {
+        // long：分集优先用自身画面，整部影视则用横向背景，服务端缺图时回退主海报。
+        val backdrop = item.backdropImageTags.firstOrNull()
+        if (backdrop.isNullOrBlank() || (item.type == "Episode" && item.primaryImageTag != null)) {
+            return posterUrl(item, maxHeight, accountId)
+        }
+        val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
+        return "${session.serverUrl}/Items/${item.id}/Images/Backdrop/0?maxHeight=$maxHeight&quality=90&api_key=${session.token}&tag=$backdrop"
     }
 
     suspend fun reportStart(session: Session, plan: PlaybackPlan, positionMs: Long) {
@@ -935,15 +1003,8 @@ class EmbyRepository(
 
     suspend fun aggregateResume(limitPerServer: Int = 6): List<AggregatedItem> =
         forEachAccount { account, session ->
-            val items = api.items(
-                session = session,
-                parentId = null,
-                includeItemTypes = "Episode,Movie,Video",
-                limit = limitPerServer,
-                sortBy = "DatePlayed",
-                sortOrder = "Descending",
-                recursive = true,
-            ).items.filter { (it.userData?.playbackPositionTicks ?: 0) > 0 }
+            // long：由 Emby 先筛选可续播内容再限制条数，避免最近看完的影片挤掉仍有进度的剧集。
+            val items = api.resume(session, limitPerServer).items
             items.map { AggregatedItem(account.id, account.serverName ?: account.serverUrl, it) }
                 .takeIf { it.isNotEmpty() }
         }.flatten()

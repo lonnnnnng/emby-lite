@@ -116,7 +116,7 @@ fun LoginScreen(repository: EmbyRepository) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(320.dp)
-                .background(Brush.verticalGradient(listOf(Color(0xFF241a4a), Color(0xFF08090C)))),
+                .background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.background))),
         )
 
         Column(
@@ -133,7 +133,7 @@ fun LoginScreen(repository: EmbyRepository) {
                 modifier = Modifier.size(76.dp),
             )
             Spacer(Modifier.height(12.dp))
-            Text("Emby", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Emby", color = MaterialTheme.colorScheme.onBackground, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 "连接你的媒体库，随时开播",
                 style = MaterialTheme.typography.bodyMedium,

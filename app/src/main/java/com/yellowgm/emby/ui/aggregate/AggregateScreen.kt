@@ -35,7 +35,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,15 +42,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.EmptyState
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.SectionHeader
-import com.yellowgm.emby.ui.common.WideCard
+import com.yellowgm.emby.ui.common.WatchCard
 import com.yellowgm.emby.ui.common.userMessage
-import kotlinx.coroutines.launch
 
 /**
  * Cross-server view: merges continue-watching, recent additions and favorites from
@@ -62,7 +61,7 @@ import kotlinx.coroutines.launch
 fun AggregateScreen(
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onOpenItem: (accountId: String, itemId: String) -> Unit,
+    onOpenItem: (accountId: String, item: EmbyItem) -> Unit,
 ) {
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     var loading by remember { mutableStateOf(true) }
@@ -71,9 +70,9 @@ fun AggregateScreen(
     var recent by remember { mutableStateOf<List<EmbyRepository.AggregatedItem>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<EmbyRepository.AggregatedItem>>(emptyList()) }
     var reloadKey by remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(reloadKey, accounts.size) {
+    // long：账号数量不变时也可能换了服务器或线路，聚合结果和图片必须随来源一起更新。
+    LaunchedEffect(reloadKey, accounts) {
         loading = true
         error = null
         runCatching {
@@ -133,7 +132,8 @@ fun AggregateScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(bottom = 28.dp),
+                        // long: 底部胶囊覆盖在聚合流之上，预留滚动尾部空间供最后一张卡完整操作。
+                        .padding(bottom = 112.dp),
                 ) {
                     if (resume.isNotEmpty()) {
                         SectionHeader(title = "继续观看 · 全部服务器")
@@ -142,11 +142,11 @@ fun AggregateScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(resume, key = { it.accountId + it.item.id }) { entry ->
-                                Column(modifier = Modifier.width(216.dp)) {
-                                    WideCard(
+                                Column(modifier = Modifier.width(184.dp)) {
+                                    WatchCard(
                                         item = entry.item,
-                                        imageUrl = repository.posterUrl(entry.item, maxHeight = 360),
-                                        onClick = { onOpenItem(entry.accountId, entry.item.id) },
+                                        imageUrl = repository.previewImageUrl(entry.item, accountId = entry.accountId),
+                                        onOpenDetail = { onOpenItem(entry.accountId, entry.item) },
                                     )
                                     ServerBadge(entry.serverName)
                                 }
@@ -165,8 +165,8 @@ fun AggregateScreen(
                                 Column {
                                     PosterCard(
                                         item = entry.item,
-                                        posterUrl = repository.posterUrl(entry.item),
-                                        onClick = { onOpenItem(entry.accountId, entry.item.id) },
+                                        posterUrl = repository.posterUrl(entry.item, accountId = entry.accountId),
+                                        onClick = { onOpenItem(entry.accountId, entry.item) },
                                     )
                                     ServerBadge(entry.serverName)
                                 }
@@ -185,8 +185,8 @@ fun AggregateScreen(
                                 Column {
                                     PosterCard(
                                         item = entry.item,
-                                        posterUrl = repository.posterUrl(entry.item),
-                                        onClick = { onOpenItem(entry.accountId, entry.item.id) },
+                                        posterUrl = repository.posterUrl(entry.item, accountId = entry.accountId),
+                                        onClick = { onOpenItem(entry.accountId, entry.item) },
                                     )
                                     ServerBadge(entry.serverName)
                                 }

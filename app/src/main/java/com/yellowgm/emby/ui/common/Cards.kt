@@ -12,14 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,17 +37,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.yellowgm.emby.data.EmbyItem
 import kotlin.math.absoluteValue
 
 private val artPalettes = listOf(
-    listOf(Color(0xFF3B2A72), Color(0xFF140F26)),
-    listOf(Color(0xFF1E3A4C), Color(0xFF0B1620)),
-    listOf(Color(0xFF4A2338), Color(0xFF180A12)),
-    listOf(Color(0xFF274029), Color(0xFF0D1710)),
-    listOf(Color(0xFF443A1C), Color(0xFF171208)),
-    listOf(Color(0xFF2A2F55), Color(0xFF0F1122)),
+    listOf(Color(0xFF4A4E54), Color(0xFF22262B)),
+    listOf(Color(0xFF42474D), Color(0xFF1C2228)),
+    listOf(Color(0xFF50545A), Color(0xFF252A30)),
+    listOf(Color(0xFF3C4248), Color(0xFF1A1F25)),
+    listOf(Color(0xFF484B50), Color(0xFF24272D)),
+    listOf(Color(0xFF3F444A), Color(0xFF1D2228)),
 )
 
 private fun palette(key: String): List<Color> {
@@ -102,8 +99,10 @@ fun PosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     width: Dp = 118.dp,
+    catalog: Boolean = false,
 ) {
     val fraction = progressFraction(item)
+    val artShape = RoundedCornerShape(if (catalog) 12.dp else 10.dp)
     Column(
         modifier = modifier
             .width(width)
@@ -113,7 +112,7 @@ fun PosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(16.dp)),
+                .clip(artShape),
         ) {
             ArtPlaceholder(item, Modifier.fillMaxSize())
             if (posterUrl != null) {
@@ -124,7 +123,7 @@ fun PosterCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            Box(
+            if (!catalog) Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
@@ -134,7 +133,7 @@ fun PosterCard(
                         ),
                     ),
             )
-            typeLabel(item)?.let { label ->
+            if (!catalog) typeLabel(item)?.let { label ->
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
@@ -147,6 +146,33 @@ fun PosterCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
+            if (catalog) {
+                val count = item.userData?.unplayedItemCount ?: 0
+                val badge = when {
+                    count > 0 -> count.toString()
+                    item.userData?.played == true -> "✓"
+                    else -> null
+                }
+                if (badge != null) {
+                    Text(
+                        badge,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                            .clip(CircleShape).background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                } else if (item.type == "Folder" || item.type == "CollectionFolder") {
+                    Text(
+                        "文件夹",
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
             if (fraction != null) {
                 LinearProgressIndicator(
                     progress = { fraction },
@@ -154,7 +180,7 @@ fun PosterCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = if (catalog) Color.White else MaterialTheme.colorScheme.secondary,
                     trackColor = Color.White.copy(alpha = 0.2f),
                 )
             }
@@ -167,7 +193,9 @@ fun PosterCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        val subtitle = item.seriesName ?: item.productionYear?.toString()
+        val subtitle = item.seriesName ?: item.productionYear?.let {
+            if (catalog && item.type == "Series" && item.status.equals("Continuing", ignoreCase = true)) "$it–现在" else "$it"
+        }
         if (!subtitle.isNullOrBlank() && subtitle != item.name) {
             Text(
                 text = subtitle,
@@ -180,90 +208,58 @@ fun PosterCard(
     }
 }
 
-/** Landscape card with a title overlay, used for "continue watching" and library entries. */
 @Composable
-fun WideCard(
-    item: EmbyItem,
-    imageUrl: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    width: Dp = 216.dp,
-    showPlayBadge: Boolean = true,
-) {
-    val fraction = progressFraction(item)
-    Column(modifier = modifier.width(width).clickable(onClick = onClick)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(14.dp)),
-        ) {
-            ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 30.sp)
-            if (imageUrl != null) {
-                AsyncImage(
-                    model = rememberSizedImage(imageUrl, 960, 540),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+internal fun MediaCover(item: EmbyItem, url: String?, modifier: Modifier, alignment: Alignment = Alignment.Center) {
+    Box(modifier) {
+        ArtPlaceholder(item, Modifier.fillMaxSize())
+        if (url != null) {
+            AsyncImage(
+                model = url, contentDescription = null, alignment = alignment,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+// long：首页和聚合页都先进入详情，续播卡只标进度和季集，避免让人误以为点封面会立即播放。
+@Composable
+internal fun WatchCard(item: EmbyItem, imageUrl: String?, onOpenDetail: () -> Unit) {
+    val progress = progressFraction(item)
+    Column(
+        Modifier.width(184.dp).clickable(role = Role.Button, onClickLabel = "查看详情") {
+            onOpenDetail()
+        },
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
+            MediaCover(item, imageUrl, Modifier.fillMaxSize())
+            if (progress != null) {
+                Text(
+                    "${(progress * 100).toInt()}%",
+                    modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)
+                        .background(Color.Black.copy(alpha = 0.7f), CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    color = Color.White, style = MaterialTheme.typography.labelSmall,
                 )
-            }
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.4f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.75f),
-                        ),
-                    ),
-            )
-            if (showPlayBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-            Text(
-                text = item.name,
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp),
-            )
-            if (fraction != null) {
                 LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = MaterialTheme.colorScheme.secondary,
-                    trackColor = Color.White.copy(alpha = 0.2f),
+                    progress = { progress },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                    color = Color.White, trackColor = Color.Black.copy(alpha = 0.35f),
                 )
             }
         }
-        remainingLabel(item)?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+        Text(
+            item.seriesName?.takeIf { it.isNotBlank() } ?: item.name, Modifier.padding(top = 5.dp),
+            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        val subtitle = if (item.seriesName.isNullOrBlank()) {
+            remainingLabel(item) ?: item.productionYear?.toString()
+        } else {
+            listOfNotNull(item.episodeLabel, item.name).joinToString(" · ")
+        }
+        if (subtitle != null) {
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

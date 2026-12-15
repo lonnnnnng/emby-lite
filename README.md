@@ -7,7 +7,7 @@
 
 | 层 | 选型 | 说明 |
 |---|---|---|
-| 语言 / UI | Kotlin + Jetpack Compose + Material3 | 声明式 UI，深色影院风 |
+| 语言 / UI | Kotlin + Jetpack Compose + Material3 | 声明式 UI，Hills 中性单色风格、深浅主题 |
 | 构建 | AGP 8.13.2 / Gradle 8.14.3 / JDK 17 / compileSdk 36 / minSdk 26 | 与本地已缓存依赖兼容 |
 | 网络 | OkHttp 4.12 + kotlinx.serialization | 手写 Emby REST 客户端，无第三方 SDK |
 | 播放 | Media3 (ExoPlayer) 1.4.1 + HLS | 直连 `mp4/mkv` 静态流；不兼容时回退服务器 HLS 转码 |
@@ -45,7 +45,7 @@ app/src/main/java/com/yellowgm/emby/
 │   └── SessionStore.kt      DataStore 持久化
 └── ui/
     ├── EmbyNavHost.kt       路由
-    ├── theme/Theme.kt       深色影院主题
+    ├── theme/Theme.kt       Hills 中性主题与本机外观偏好
     ├── common/              卡片、占位图、加载/错误/空态、格式化
     ├── login/               登录（预填服务器/账号）
     ├── browse/              首页（继续观看 + 媒体库）+ 库浏览（网格 / 逐级钻取）
@@ -93,7 +93,7 @@ curl -X POST "http://SERVER:8096/Library/Refresh?api_key=TOKEN"
 cd /Users/long/Documents/DeepseekProjects/emby
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n com.yellowgm.emby/.MainActivity
+adb shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.emby.MainActivity
 ```
 
 > 构建需 JDK 17+；本机 Gradle 需用仓库自带 `./gradlew`（8.14.3），系统 `gradle` 为 9.9.4 与 AGP 8.x 不兼容。
@@ -101,14 +101,17 @@ adb shell am start -n com.yellowgm.emby/.MainActivity
 ## 功能清单
 
 - 登录 / 媒体库浏览 / 剧集详情 / 播放（直连 + 转码兜底）
-- **搜索**：首页右上放大镜，名称模糊匹配电影/剧集/单集/音乐，300ms 防抖
-- **收藏**：详情页右上心形收藏/取消，首页右上心形进入「我的收藏」；服务端 `FavoriteItems` 同步
+- **搜索**：首页右上放大镜，名称模糊匹配电影/剧集/单集/音乐，320ms 防抖并隔离过期请求结果
+- **收藏**：详情页播放按钮下方可点心形收藏或取消，首页右上心形进入「我的收藏」
 - **播放器手势**：单击显隐控制层；双击左/右快退/快进 10s；左右半屏上下滑调音量/亮度；横向滑拖动进度
 - **画中画**：控制层「画中画」按钮手动进入；Android 12+ 按 Home 自动缩成小窗（`setAutoEnterEnabled`）
 - **音轨切换**：控制层「音轨」面板列出服务器返回的全部音轨（编码/声道/语言），点击后按 `AudioStreamIndex` 重新协商播放源
 - **字幕切换**：控制层「字幕」面板列出内嵌/外挂字幕；文本字幕走 ExoPlayer 外挂字幕轨（`SubtitleConfiguration` + Emby `Subtitles/Stream.{srt,vtt}`），图形字幕标注不支持
 - **倍速播放**：0.5x / 0.75x / 1x / 1.25x / 1.5x / 2x；长按画面临时倍速（1.5x/2x/3x）
 - **播放增强**：定时关闭、播放统计浮层、记忆亮度/缩放/倍速、章节列表、跳过片头片尾、屏幕锁定、应用内小窗、方向跟随视频、下拉刷新、MediaSession 媒体键控制
+- **首页**：沉浸式海报支持自动轮播和手动滑动。媒体库横排可左右滑动，每个库按入库时间倒序预览最多 10 部作品，剧集按整剧计数。点击库标题进入完整列表，返回时保留首页和横排位置。
+- **继续观看**：首页轮播、续播横排、库内「继续观看」和聚合页先打开详情。剧集定位到所点的季和集，手动点「继续播放」才开播。聚合页按来源账号加载封面。
+- **媒体库与选集**：支持按名称、最近添加和发行日期排序，可筛选续播、收藏、未看和已看，保留文件夹入口。剧集详情支持切季、横滑分集和查看当前季全部分集。
 
 ## 已实测
 
