@@ -41,8 +41,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.*
@@ -55,7 +58,11 @@ private data class BrowseUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val resume: List<EmbyItem> = emptyList(),
+    val resumeLoading: Boolean = false,
+    val resumeError: String? = null,
     val nextUp: List<EmbyItem> = emptyList(),
+    val nextUpLoading: Boolean = false,
+    val nextUpError: String? = null,
     val layout: EmbyRepository.HomeLayout = EmbyRepository.HomeLayout(),
     val libraries: List<EmbyItem> = emptyList(),
 )
@@ -64,6 +71,8 @@ private class BrowseViewModel : ViewModel() {
     // long：返回首页时先按原高度排版，避免只有加载提示的短列表把纵向位置和各库横排进度重置。
     var state by mutableStateOf(BrowseUiState())
     var refresh by mutableIntStateOf(0)
+    private var resumeRetryJob: Job? = null
+    private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
 
     private data class Preview(val items: List<EmbyItem>, val revision: Int)
@@ -82,6 +91,61 @@ private class BrowseViewModel : ViewModel() {
         state = home
         // long：服务端撤掉的媒体库不再保留预览，避免同一账号的旧海报继续占用内存。
         previews.keys.retainAll(home.libraries.map { it.id }.toSet())
+    }
+
+    fun cancelFeedRetries() {
+        resumeRetryJob?.cancel()
+        nextUpRetryJob?.cancel()
+        resumeRetryJob = null
+        nextUpRetryJob = null
+        state = state.copy(resumeLoading = false, nextUpLoading = false)
+    }
+
+    fun retryResume(repository: EmbyRepository) {
+        resumeRetryJob?.cancel()
+        state = state.copy(resumeLoading = true, resumeError = null)
+        resumeRetryJob = viewModelScope.launch {
+            try {
+                val items = repository.resume(limit = 16).items
+                val current = state
+                val resumedSeries = if (current.layout.showResume) items.mapNotNull { it.seriesId }.toSet() else emptySet()
+                state = current.copy(
+                    resume = items,
+                    resumeLoading = false,
+                    resumeError = null,
+                    nextUp = current.nextUp.filterNot { it.seriesId in resumedSeries },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                state = state.copy(resumeLoading = false, resumeError = error.userMessage())
+            }
+        }
+    }
+
+    fun retryNextUp(repository: EmbyRepository) {
+        nextUpRetryJob?.cancel()
+        state = state.copy(nextUpLoading = true, nextUpError = null)
+        nextUpRetryJob = viewModelScope.launch {
+            try {
+                val items = repository.nextUp(limit = 12).items
+                val current = state
+                val resumedSeries = if (current.layout.showResume) {
+                    current.resume.mapNotNull { it.seriesId }.toSet()
+                } else {
+                    emptySet()
+                }
+                state = state.copy(
+                    nextUp = items.filterNot { it.seriesId in resumedSeries },
+                    nextUpLoading = false,
+                    nextUpError = null,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                state = state.copy(nextUpLoading = false, nextUpError = error.userMessage())
+            }
+        }
     }
 }
 
@@ -106,6 +170,10 @@ fun BrowseScreen(
         val listState = rememberLazyListState()
         val hasResume = state.layout.showResume && state.resume.isNotEmpty()
         val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
+        val showResumeSection = state.layout.showResume &&
+            (hasResume || state.resumeLoading || state.resumeError != null)
+        val showNextSection = state.layout.showNextUp &&
+            (hasNext || state.nextUpLoading || state.nextUpError != null)
         val featured = when {
             hasResume -> state.resume
             hasNext -> state.nextUp
@@ -114,20 +182,30 @@ fun BrowseScreen(
 
         LaunchedEffect(refresh) {
             if (server == null) return@LaunchedEffect
-            vm.state = state.copy(loading = true, error = null)
+            vm.cancelFeedRetries()
+            vm.state = vm.state.copy(loading = true, error = null)
             try {
                 val home = coroutineScope {
                     val libraries = async { repository.views() }
                     val resume = async { optionalMedia { repository.resume(limit = 16).items } }
                     val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
                     val layout = repository.homeLayout()
-                    val resumable = resume.await()
-                    val resumedSeries = if (layout.showResume) resumable.mapNotNull { it.seriesId }.toSet() else emptySet()
+                    val resumeResult = resume.await()
+                    val nextUpResult = nextUp.await()
+                    val resumable = if (resumeResult.error == null) resumeResult.items else state.resume
+                    val resumedSeries = if (layout.showResume) {
+                        resumable.mapNotNull { it.seriesId }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val upcoming = if (nextUpResult.error == null) nextUpResult.items else state.nextUp
                     BrowseUiState(
                         loading = false,
                         libraries = libraries.await(),
                         resume = resumable,
-                        nextUp = nextUp.await().filterNot { it.seriesId in resumedSeries },
+                        resumeError = resumeResult.error,
+                        nextUp = upcoming.filterNot { it.seriesId in resumedSeries },
+                        nextUpError = nextUpResult.error,
                         layout = layout,
                     )
                 }
@@ -135,7 +213,7 @@ fun BrowseScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                vm.state = state.copy(loading = false, error = error.userMessage())
+                vm.state = vm.state.copy(loading = false, error = error.userMessage())
             }
         }
 
@@ -170,11 +248,18 @@ fun BrowseScreen(
                             }
                         }
                         if (error != null) item { ErrorState(error, onRetry = { vm.refresh++ }) }
-                        if (hasResume) {
+                        if (showResumeSection) {
                             item(key = "resume") {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     HomeHeading("继续观看")
-                                    WatchRow(state.resume, repository, onOpenDetail)
+                                    if (state.resumeError != null || state.resumeLoading) {
+                                        FeedStatus(
+                                            loading = state.resumeLoading,
+                                            error = state.resumeError,
+                                            onRetry = { vm.retryResume(repository) },
+                                        )
+                                    }
+                                    if (hasResume) WatchRow(state.resume, repository, onOpenDetail)
                                 }
                             }
                         }
@@ -215,11 +300,18 @@ fun BrowseScreen(
                         ) {
                             item { EmptyState("首页暂无可显示的内容") }
                         }
-                        if (hasNext) {
+                        if (showNextSection) {
                             item(key = "next-up") {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     HomeHeading("接下来看")
-                                    WatchRow(state.nextUp, repository, onOpenDetail)
+                                    if (state.nextUpError != null || state.nextUpLoading) {
+                                        FeedStatus(
+                                            loading = state.nextUpLoading,
+                                            error = state.nextUpError,
+                                            onRetry = { vm.retryNextUp(repository) },
+                                        )
+                                    }
+                                    if (hasNext) WatchRow(state.nextUp, repository, onOpenDetail)
                                 }
                             }
                         }
@@ -293,14 +385,50 @@ private fun HomeToolbar(
     }
 }
 
-private suspend fun optionalMedia(request: suspend () -> List<EmbyItem>): List<EmbyItem> =
+private data class OptionalMediaResult(val items: List<EmbyItem>, val error: String? = null)
+
+private suspend fun optionalMedia(request: suspend () -> List<EmbyItem>): OptionalMediaResult =
     try {
-        request()
+        OptionalMediaResult(request())
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
-        emptyList()
+    } catch (error: Exception) {
+        OptionalMediaResult(emptyList(), error.userMessage())
     }
+
+@Composable
+private fun FeedStatus(
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+) {
+    when {
+        error != null -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "暂时无法加载 · $error",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onRetry) { Text("重试") }
+        }
+        loading -> Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text("正在加载…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        else -> Unit
+    }
+}
 
 @Composable
 private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {

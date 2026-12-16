@@ -79,8 +79,10 @@ class LibraryViewModel(
     data class UiState(
         val level: LibraryLevel,
         val loading: Boolean = true,
+        val refreshing: Boolean = false,
         val loadingMore: Boolean = false,
         val error: String? = null,
+        val refreshError: String? = null,
         val loadMoreError: String? = null,
         val items: List<EmbyItem> = emptyList(),
         val total: Int = 0,
@@ -122,14 +124,19 @@ class LibraryViewModel(
         if (!reset && (_state.value.loadingMore || !_state.value.canLoadMore)) return
         val currentRequestId = ++requestId
         job?.cancel()
+        // long：同一目录下拉刷新时保留已显示页面，筛选/排序换层则不让旧条件内容闪现。
+        val keepVisibleItems = reset && forceRefresh &&
+            _state.value.level == level && _state.value.items.isNotEmpty()
         if (reset) {
             val cached = levelCache[level]?.takeIf { !forceRefresh }
             if (cached != null) {
                 startIndex = cached.startIndex
                 _state.value = _state.value.copy(
                     loading = false,
+                    refreshing = false,
                     loadingMore = false,
                     error = null,
+                    refreshError = null,
                     loadMoreError = null,
                     level = level,
                     canGoUp = stack.size > 1,
@@ -146,18 +153,24 @@ class LibraryViewModel(
             }
             startIndex = 0
             _state.value = _state.value.copy(
-                loading = true,
+                loading = !keepVisibleItems,
+                refreshing = keepVisibleItems,
                 loadingMore = false,
                 error = null,
+                refreshError = null,
                 loadMoreError = null,
                 level = level,
                 canGoUp = stack.size > 1,
-                items = emptyList(),
-                total = 0,
-                canLoadMore = false,
+                items = if (keepVisibleItems) _state.value.items else emptyList(),
+                total = if (keepVisibleItems) _state.value.total else 0,
+                canLoadMore = if (keepVisibleItems) _state.value.canLoadMore else false,
             )
         } else {
-            _state.value = _state.value.copy(loadingMore = true, loadMoreError = null)
+            _state.value = _state.value.copy(
+                loadingMore = true,
+                loadMoreError = null,
+                refreshError = null,
+            )
         }
         job = viewModelScope.launch {
             try {
@@ -173,13 +186,31 @@ class LibraryViewModel(
                     filters = level.filters,
                 )
                 if (currentRequestId != requestId) return@launch
-                // long：库内容在翻页间可能更新，偏移量按服务端条数推进，界面按 ID 去重。
-                val merged = (if (reset) result.items else _state.value.items + result.items).distinctBy { it.id }
-                startIndex += result.items.size
+                // long：同层刷新保留未变化的已加载尾页，避免刷新中断用户停留位置。
+                val currentItems = _state.value.items
+                val refreshedItems = if (reset && keepVisibleItems) {
+                    mergeLibraryRefresh(
+                        currentItems = currentItems,
+                        currentTotal = _state.value.total,
+                        refreshedItems = result.items,
+                        refreshedTotal = result.totalRecordCount,
+                        preserveLoadedPages = true,
+                    ).items
+                } else {
+                    emptyList()
+                }
+                val merged = if (reset) {
+                    if (keepVisibleItems) refreshedItems else result.items
+                } else {
+                    currentItems + result.items
+                }.distinctBy { it.id }
+                startIndex = if (reset) merged.size else startIndex + result.items.size
                 _state.value = _state.value.copy(
                     loading = false,
+                    refreshing = false,
                     loadingMore = false,
                     error = null,
+                    refreshError = null,
                     loadMoreError = null,
                     items = merged,
                     total = result.totalRecordCount,
@@ -197,8 +228,10 @@ class LibraryViewModel(
                 if (currentRequestId != requestId) return@launch
                 _state.value = _state.value.copy(
                     loading = false,
+                    refreshing = false,
                     loadingMore = false,
-                    error = if (reset) error.userMessage() else null,
+                    error = if (reset && !keepVisibleItems) error.userMessage() else null,
+                    refreshError = if (keepVisibleItems) error.userMessage() else null,
                     loadMoreError = if (reset) null else error.userMessage(),
                 )
             }
@@ -234,6 +267,7 @@ class LibraryViewModel(
                 total = result.totalRecordCount,
                 canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
                 loading = false,
+                refreshing = false,
             )
             levelCache[level] = CachedLevel(merged, result.totalRecordCount, startIndex, _state.value.canLoadMore)
         }
@@ -425,15 +459,29 @@ fun LibraryScreen(
                     }
                 }
                 PullToRefreshBox(
-                    isRefreshing = state.loading,
+                    isRefreshing = state.refreshing,
                     onRefresh = { vm.load(reset = true, forceRefresh = true) },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     when {
                         state.loading -> LoadingState(label = "正在加载内容…")
                         state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true, forceRefresh = true) })
-                        state.items.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            com.yellowgm.emby.ui.common.EmptyState("这里是空的")
+                        state.items.isEmpty() -> Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        ) {
+                            when {
+                                state.level.filters != null -> {
+                                    val filterName = filters.firstOrNull { it.first == state.level.filters }?.second
+                                        ?: "当前筛选"
+                                    com.yellowgm.emby.ui.common.EmptyState("没有符合“$filterName”的内容")
+                                    TextButton(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { vm.selectFilter(null) },
+                                    ) { Text("清除筛选 · 查看全部") }
+                                }
+                                folderView -> com.yellowgm.emby.ui.common.EmptyState("这个文件夹里还没有内容")
+                                else -> com.yellowgm.emby.ui.common.EmptyState("这个媒体库还没有内容")
+                            }
                         }
                         else -> androidx.compose.runtime.key(state.level) {
                             LazyVerticalGrid(
@@ -443,6 +491,25 @@ fun LibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                if (state.refreshError != null) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "刷新失败，仍在显示上次内容 · ${state.refreshError}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                onClick = { vm.load(reset = true, forceRefresh = true) },
+                                            ) { Text("重试") }
+                                        }
+                                    }
+                                }
                                 items(state.items, key = { it.id }) { item ->
                                     PosterCard(
                                         item = item,

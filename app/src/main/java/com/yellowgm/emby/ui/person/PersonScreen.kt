@@ -22,6 +22,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,7 @@ import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
 
 /** Everything a person appeared in, opened from the cast row on the detail screen. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,14 +54,21 @@ fun PersonScreen(
     var items by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var retry by remember(personId) { mutableIntStateOf(0) }
     val session by repository.session.collectAsStateWithLifecycle()
 
-    LaunchedEffect(personId, session?.token) {
+    LaunchedEffect(personId, session?.token, retry) {
         loading = true
         error = null
-        runCatching { repository.personItems(personId).items }
-            .onSuccess { items = it; loading = false }
-            .onFailure { error = it.userMessage(); loading = false }
+        try {
+            items = repository.personItems(personId).items
+            loading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.userMessage()
+            loading = false
+        }
     }
 
     Scaffold(
@@ -90,7 +99,7 @@ fun PersonScreen(
         ) {
             when {
                 loading -> LoadingState(label = "正在读取作品…")
-                error != null -> ErrorState(error!!, onRetry = { })
+                error != null -> ErrorState(error!!, onRetry = { retry++ })
                 items.isEmpty() -> EmptyState("没有找到相关作品")
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),

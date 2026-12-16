@@ -1,8 +1,13 @@
 package com.yellowgm.emby.ui.detail
 
+import android.content.Intent
+import android.net.Uri
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +36,8 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
@@ -43,17 +51,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.key
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -129,7 +142,12 @@ class DetailViewModel(
         val children: List<EmbyItem> = emptyList(),
         val similar: List<EmbyItem> = emptyList(),
         val attachments: List<com.yellowgm.emby.data.MediaAttachment> = emptyList(),
+        val pendingActions: Set<DetailAction> = emptySet(),
+        val hiddenResumeItemIds: Set<String> = emptySet(),
+        val notice: String? = null,
     )
+
+    enum class DetailAction { FAVORITE, PLAYED, HIDE_RESUME }
 
     private var state = mutableStateOf(UiState())
     val uiState: androidx.compose.runtime.State<UiState> get() = state
@@ -139,35 +157,106 @@ class DetailViewModel(
     }
 
     fun toggleFavorite() {
+        if (DetailAction.FAVORITE in state.value.pendingActions) return
         val item = state.value.item ?: return
         val target = !(item.userData?.isFavorite ?: false)
         val optimistic = item.copy(
             userData = (item.userData ?: UserItemData()).copy(isFavorite = target),
         )
-        state.value = state.value.copy(item = optimistic)
+        state.value = state.value.copy(
+            item = optimistic,
+            notice = null,
+            pendingActions = state.value.pendingActions + DetailAction.FAVORITE,
+        )
         viewModelScope.launch {
-            runCatching { repository.setFavorite(item.id, target) }
-                .onFailure {
-                    state.value = state.value.copy(item = item)
-                }
+            try {
+                repository.setFavorite(item.id, target)
+                state.value = state.value.copy(
+                    pendingActions = state.value.pendingActions - DetailAction.FAVORITE,
+                    notice = if (target) "已收藏" else "已取消收藏",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val current = state.value.item
+                // long：回滚时只还原收藏字段，避免并行完成的已看操作被旧快照覆盖。
+                state.value = state.value.copy(
+                    item = current?.copy(
+                        userData = (current.userData ?: UserItemData()).copy(
+                            isFavorite = item.userData?.isFavorite ?: false,
+                        ),
+                    ),
+                    pendingActions = state.value.pendingActions - DetailAction.FAVORITE,
+                    notice = "收藏操作失败：${error.userMessage()}",
+                )
+            }
         }
     }
 
     fun togglePlayed() {
+        if (DetailAction.PLAYED in state.value.pendingActions) return
         val item = state.value.item ?: return
         val target = !(item.userData?.played ?: false)
         val optimistic = item.copy(
             userData = (item.userData ?: UserItemData()).copy(played = target),
         )
-        state.value = state.value.copy(item = optimistic)
+        state.value = state.value.copy(
+            item = optimistic,
+            notice = null,
+            pendingActions = state.value.pendingActions + DetailAction.PLAYED,
+        )
         viewModelScope.launch {
-            runCatching { repository.setPlayed(item.id, target) }
-                .onFailure { state.value = state.value.copy(item = item) }
+            try {
+                repository.setPlayed(item.id, target)
+                state.value = state.value.copy(
+                    pendingActions = state.value.pendingActions - DetailAction.PLAYED,
+                    notice = if (target) "已标记为看过" else "已标记为未看",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val current = state.value.item
+                // long：已看操作失败只恢复该状态，不覆盖用户同时修改的收藏结果。
+                state.value = state.value.copy(
+                    item = current?.copy(
+                        userData = (current.userData ?: UserItemData()).copy(
+                            played = item.userData?.played ?: false,
+                        ),
+                    ),
+                    pendingActions = state.value.pendingActions - DetailAction.PLAYED,
+                    notice = "已看状态更新失败：${error.userMessage()}",
+                )
+            }
         }
     }
 
     fun hideFromResume(itemId: String) {
-        viewModelScope.launch { runCatching { repository.hideFromResume(itemId) } }
+        if (DetailAction.HIDE_RESUME in state.value.pendingActions) return
+        state.value = state.value.copy(
+            notice = null,
+            pendingActions = state.value.pendingActions + DetailAction.HIDE_RESUME,
+        )
+        viewModelScope.launch {
+            try {
+                repository.hideFromResume(itemId)
+                state.value = state.value.copy(
+                    pendingActions = state.value.pendingActions - DetailAction.HIDE_RESUME,
+                    hiddenResumeItemIds = state.value.hiddenResumeItemIds + itemId,
+                    notice = "已从继续观看移除",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                state.value = state.value.copy(
+                    pendingActions = state.value.pendingActions - DetailAction.HIDE_RESUME,
+                    notice = "移除续播失败：${error.userMessage()}",
+                )
+            }
+        }
+    }
+
+    fun clearNotice() {
+        state.value = state.value.copy(notice = null)
     }
 
     fun load() {
@@ -222,6 +311,12 @@ fun DetailScreen(
         factory = viewModelFactory { initializer { DetailViewModel(repository, itemId) } },
     )
     val state by vm.uiState
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice)
+        vm.clearNotice()
+    }
 
     BackHandler { onBack() }
 
@@ -242,17 +337,23 @@ fun DetailScreen(
                     children = state.children,
                     similar = state.similar,
                     attachments = state.attachments,
+                    pendingActions = state.pendingActions,
+                    hiddenResumeItemIds = state.hiddenResumeItemIds,
                     repository = repository,
                     onBack = onBack,
                     onPlay = onPlay,
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = { vm.toggleFavorite() },
                     onTogglePlayed = { vm.togglePlayed() },
-                    onHideFromResume = { id -> vm.hideFromResume(id) },
+                    onHideFromResume = vm::hideFromResume,
                     onOpenPerson = onOpenPerson,
                 )
             }
         }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+        )
     }
 }
 
@@ -263,6 +364,8 @@ private fun DetailContent(
     children: List<EmbyItem>,
     similar: List<EmbyItem>,
     attachments: List<com.yellowgm.emby.data.MediaAttachment>,
+    pendingActions: Set<DetailViewModel.DetailAction>,
+    hiddenResumeItemIds: Set<String>,
     repository: EmbyRepository,
     onBack: () -> Unit,
     onPlay: (id: String, title: String) -> Unit,
@@ -272,6 +375,7 @@ private fun DetailContent(
     onHideFromResume: (String) -> Unit,
     onOpenPerson: (String, String) -> Unit,
 ) {
+    val context = LocalContext.current
     val episodic = item.type == "Series" || item.type == "Season"
     val seasons = remember(children, episodic) { if (episodic) groupSeasons(children) else emptyMap() }
     val initialTarget = remember(seasons, preferredEpisodeId) {
@@ -301,7 +405,15 @@ private fun DetailContent(
         }
     }
     val actionTarget = enrichedTarget?.takeIf { it.id == target?.id } ?: target
+    val detailGallery = remember(item.id, item.imageTags, item.backdropImageTags) {
+        repository.detailGalleryUrls(item)
+    }
+    val externalLinks = remember(item.externalUrls, item.providerIds, item.type) {
+        buildExternalLinks(item.externalUrls, item.providerIds, item.type)
+    }
+    val mediaSource = actionTarget?.mediaSources?.firstOrNull()
     var showAll by rememberSaveable(item.id) { mutableStateOf(false) }
+    var selectedGalleryImage by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
     val playChild: (EmbyItem) -> Unit = { child ->
         if (child.isPlayable) onPlay(child.id, child.name) else onOpenDetail(child.id)
     }
@@ -311,6 +423,8 @@ private fun DetailContent(
             DetailHeader(item, repository, onBack)
             DetailActions(
                 item, actionTarget, seasons.size, onPlay, onTogglePlayed, onToggleFavorite, onHideFromResume,
+                pendingActions = pendingActions,
+                resumeHidden = actionTarget?.id?.let { it in hiddenResumeItemIds } == true,
             )
         }
         if (episodic && seasons.isNotEmpty()) {
@@ -319,7 +433,12 @@ private fun DetailContent(
                 key(season) {
                     if (visibleEpisodes.size == 1) {
                         // long：单集季仍沿用横滑选集的标准卡宽，避免它和多集季形成两套视觉密度。
-                        EpisodeCard(visibleEpisodes.single(), repository, Modifier.padding(start = 16.dp).width(166.dp)) {
+                        EpisodeCard(
+                            visibleEpisodes.single(),
+                            repository,
+                            Modifier.padding(start = 16.dp).width(166.dp),
+                            isPlayTarget = visibleEpisodes.single().id == target?.id,
+                        ) {
                             playChild(visibleEpisodes.single())
                         }
                     } else {
@@ -331,7 +450,12 @@ private fun DetailContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(visibleEpisodes, key = { it.id }) { child ->
-                                EpisodeCard(child, repository, Modifier.width(166.dp)) { playChild(child) }
+                                EpisodeCard(
+                                    child,
+                                    repository,
+                                    Modifier.width(166.dp),
+                                    isPlayTarget = child.id == target?.id,
+                                ) { playChild(child) }
                             }
                         }
                     }
@@ -346,7 +470,7 @@ private fun DetailContent(
         }
 
         if (item.people.isNotEmpty()) {
-            item { DetailHeading("演员") }
+            item { DetailHeading("演职人员") }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -410,22 +534,31 @@ private fun DetailContent(
             }
         }
 
-        if (attachments.isNotEmpty()) {
-            item { DetailHeading("附加内容") }
-            items(attachments, key = { "extra-${it.id}" }) { attachment ->
-                ChildRow(
-                    item = EmbyItem(
-                        id = attachment.id.orEmpty(),
-                        name = attachment.name ?: "附加内容",
-                        type = attachment.type ?: "Video",
-                    ),
-                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容") } },
-                )
+        if (detailGallery.isNotEmpty()) {
+            item { DetailHeading("相册") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(detailGallery, key = { it }) { imageUrl ->
+                        AsyncImage(
+                            model = imageUrl,
+                            contentDescription = "查看相册图片",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(200.dp)
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedGalleryImage = imageUrl },
+                        )
+                    }
+                }
             }
         }
 
         if (similar.isNotEmpty()) {
-            item { DetailHeading("相似内容") }
+            item { DetailHeading("更多类似") }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -443,12 +576,140 @@ private fun DetailContent(
             }
         }
 
+        if (item.studios.any { !it.name.isNullOrBlank() }) {
+            item {
+                DetailHeading("工作室")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(item.studios.filter { !it.name.isNullOrBlank() }.distinctBy { it.id ?: it.name }) { studio ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                studio.name.orEmpty(),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (externalLinks.isNotEmpty()) {
+            item {
+                DetailHeading("外部链接")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(externalLinks, key = { it.name to it.url }) { link ->
+                        AssistChip(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
+                                }
+                            },
+                            label = { Text(link.name, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (attachments.isNotEmpty()) {
+            item { DetailHeading("附加内容") }
+            items(attachments, key = { "extra-${it.id}" }) { attachment ->
+                ChildRow(
+                    item = EmbyItem(
+                        id = attachment.id.orEmpty(),
+                        name = attachment.name ?: "附加内容",
+                        type = attachment.type ?: "Video",
+                    ),
+                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容") } },
+                )
+            }
+        }
+
+        if (mediaSource != null) {
+            item {
+                DetailHeading("媒体信息")
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Text(
+                        listOfNotNull(actionTarget.name, actionTarget.episodeLabel).joinToString(" "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        listOfNotNull(
+                            mediaSource.container?.uppercase(Locale.ROOT),
+                            mediaSource.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
+                            mediaSource.runTimeTicks?.takeIf { it > 0 }?.let { formatRuntime(it / 10_000) },
+                            item.dateCreated?.replace('T', ' ')?.take(16)?.replace('-', '/'),
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    MediaStreamCard(
+                        title = "视频",
+                        stream = mediaSource.mediaStreams.firstOrNull { it.type.equals("Video", true) },
+                        mediaSource = mediaSource,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MediaStreamCard(
+                        title = "音频",
+                        stream = mediaSource.mediaStreams.firstOrNull { it.type.equals("Audio", true) },
+                        mediaSource = mediaSource,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(28.dp)) }
     }
     if (showAll && visibleEpisodes.isNotEmpty()) {
-        EpisodeSheet(visibleEpisodes, season, repository, onDismiss = { showAll = false }) { child ->
+        EpisodeSheet(
+            seasons = seasons,
+            initialSeason = season,
+            preferredEpisodeId = target?.id ?: preferredEpisodeId,
+            repository = repository,
+            onDismiss = { showAll = false },
+            onSeasonSelected = { season = it },
+        ) { child ->
             showAll = false
             playChild(child)
+        }
+    }
+    selectedGalleryImage?.let { imageUrl ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { selectedGalleryImage = null }) {
+            Box(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Color.Black),
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                )
+                TextButton(onClick = { selectedGalleryImage = null }) {
+                    Text("关闭", color = Color.White)
+                }
+            }
         }
     }
 }
@@ -460,6 +721,47 @@ private fun DetailHeading(title: String) {
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onBackground,
     )
+}
+
+@Composable
+private fun MediaStreamCard(
+    title: String,
+    stream: com.yellowgm.emby.data.MediaStream?,
+    mediaSource: com.yellowgm.emby.data.MediaSource,
+    modifier: Modifier = Modifier,
+) {
+    val fields = remember(stream, mediaSource) { mediaStreamFields(stream, mediaSource) }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            title,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        fields.forEach { field ->
+            Column {
+                Text(
+                    field.label,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    field.value.orEmpty(),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -514,6 +816,8 @@ private fun DetailActions(
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHideFromResume: (String) -> Unit,
+    pendingActions: Set<DetailViewModel.DetailAction>,
+    resumeHidden: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -563,17 +867,31 @@ private fun DetailActions(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val played = item.userData?.played == true
             val favorite = item.userData?.isFavorite == true
-            IconButton(onClick = onTogglePlayed) {
-                Icon(
-                    if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
-                    if (played) "标记未看" else "标记已看", tint = colors.onSurface,
-                )
+            IconButton(
+                enabled = DetailViewModel.DetailAction.PLAYED !in pendingActions,
+                onClick = onTogglePlayed,
+            ) {
+                if (DetailViewModel.DetailAction.PLAYED in pendingActions) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
+                        if (played) "标记未看" else "标记已看", tint = colors.onSurface,
+                    )
+                }
             }
-            IconButton(onClick = onToggleFavorite) {
-                Icon(
-                    if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    if (favorite) "取消收藏" else "收藏", tint = colors.onSurface,
-                )
+            IconButton(
+                enabled = DetailViewModel.DetailAction.FAVORITE !in pendingActions,
+                onClick = onToggleFavorite,
+            ) {
+                if (DetailViewModel.DetailAction.FAVORITE in pendingActions) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        if (favorite) "取消收藏" else "收藏", tint = colors.onSurface,
+                    )
+                }
             }
             var moreExpanded by remember(item.id, target?.id) { mutableStateOf(false) }
             Box {
@@ -581,10 +899,11 @@ private fun DetailActions(
                     Icon(Icons.Filled.MoreVert, "更多操作", tint = colors.onSurface)
                 }
                 DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                    val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L
+                    val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L && !resumeHidden
                     DropdownMenuItem(
                         text = { Text("从继续观看移除") },
-                        enabled = target != null && hasResume,
+                        enabled = target != null && hasResume &&
+                            DetailViewModel.DetailAction.HIDE_RESUME !in pendingActions,
                         onClick = {
                             moreExpanded = false
                             target?.let { onHideFromResume(it.id) }
@@ -658,10 +977,19 @@ private fun EpisodeCard(
     item: EmbyItem,
     repository: EmbyRepository,
     modifier: Modifier,
+    isPlayTarget: Boolean = false,
     onClick: () -> Unit,
 ) {
     Column(modifier.clickable(onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
+        val cardShape = RoundedCornerShape(10.dp)
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(cardShape)
+                .then(
+                    if (isPlayTarget) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, cardShape)
+                    else Modifier,
+                ),
+        ) {
             ArtPlaceholder(item, Modifier.fillMaxSize())
             repository.previewImageUrl(item, 300)?.let { url ->
                 AsyncImage(
@@ -680,6 +1008,16 @@ private fun EpisodeCard(
                         .background(Color.Black.copy(alpha = 0.62f), CircleShape)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelSmall, color = Color.White,
+                )
+            }
+            if (isPlayTarget) {
+                Text(
+                    "待播",
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
                 )
             }
             progressFraction(item)?.let { progress ->
@@ -701,22 +1039,53 @@ private fun EpisodeCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EpisodeSheet(
-    episodes: List<EmbyItem>,
-    season: Int?,
+    seasons: Map<Int?, List<EmbyItem>>,
+    initialSeason: Int?,
+    preferredEpisodeId: String?,
     repository: EmbyRepository,
     onDismiss: () -> Unit,
+    onSeasonSelected: (Int?) -> Unit,
     onPlay: (EmbyItem) -> Unit,
 ) {
+    var selectedSeason by remember(seasons, initialSeason) { mutableStateOf(initialSeason) }
+    val episodes = seasons[selectedSeason].orEmpty()
+    val nextEpisode = selectPlayTarget(episodes, preferredEpisodeId)
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        DetailHeading("${seasonName(season)} · 共 ${episodes.size} 集")
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 146.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            items(episodes, key = { it.id }) { child ->
-                EpisodeCard(child, repository, Modifier.fillMaxWidth()) { onPlay(child) }
+        if (seasons.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(seasons.keys.toList()) { seasonNumber ->
+                    FilterChip(
+                        selected = selectedSeason == seasonNumber,
+                        onClick = {
+                            selectedSeason = seasonNumber
+                            onSeasonSelected(seasonNumber)
+                        },
+                        label = { Text(seasonName(seasonNumber)) },
+                        shape = CircleShape,
+                    )
+                }
+            }
+        }
+        DetailHeading("${seasonName(selectedSeason)} · 共 ${episodes.size} 集")
+        key(selectedSeason) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 146.dp),
+                modifier = Modifier.heightIn(max = 620.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(episodes, key = { it.id }) { child ->
+                    EpisodeCard(
+                        child,
+                        repository,
+                        Modifier.fillMaxWidth(),
+                        isPlayTarget = child.id == nextEpisode?.id,
+                    ) { onPlay(child) }
+                }
             }
         }
     }

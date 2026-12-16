@@ -172,7 +172,9 @@ fun SearchScreen(
         ) {
             when {
                 state.query.isBlank() -> SearchHint()
-                state.loading && state.results.isEmpty() -> LoadingState(label = "搜索中…")
+                state.loading && state.results.isEmpty() -> LoadingState(
+                    label = "正在搜索「${state.query.trim()}」…",
+                )
                 state.error != null -> ErrorState(state.error!!, onRetry = vm::retry)
                 state.results.isEmpty() && state.searched -> EmptyState("没有找到「${state.query}」相关的内容")
                 else -> LazyVerticalGrid(

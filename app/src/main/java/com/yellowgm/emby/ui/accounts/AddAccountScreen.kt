@@ -45,6 +45,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,9 @@ fun AddAccountScreen(
     var server by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var serverFieldError by remember { mutableStateOf<String?>(null) }
+    var usernameFieldError by remember { mutableStateOf<String?>(null) }
+    var passwordFieldError by remember { mutableStateOf<String?>(null) }
     var alias by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -78,8 +82,11 @@ fun AddAccountScreen(
 
     val submit: () -> Unit = {
         focus.clearFocus()
-        if (server.isBlank() || username.isBlank() || password.isBlank()) {
-            error = "请把服务器地址、用户名和密码都填上"
+        serverFieldError = if (server.isBlank()) "请输入服务器地址" else null
+        usernameFieldError = if (username.isBlank()) "请输入用户名" else null
+        passwordFieldError = if (password.isBlank()) "请输入密码" else null
+        if (serverFieldError != null || usernameFieldError != null || passwordFieldError != null) {
+            error = null
         } else if (!busy) {
             error = null
             scope.launch {
@@ -137,22 +144,26 @@ fun AddAccountScreen(
             ) {
                 OutlinedTextField(
                     value = server,
-                    onValueChange = { server = it },
+                    onValueChange = { server = it; serverFieldError = null; error = null },
                     label = { Text("服务器地址") },
                     placeholder = { Text("192.168.1.100:8096") },
                     singleLine = true,
+                    isError = serverFieldError != null,
+                    supportingText = { serverFieldError?.let { Text(it) } },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions { focus.moveFocus(FocusDirection.Down) },
                 )
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = username,
-                    onValueChange = { username = it },
+                    onValueChange = { username = it; usernameFieldError = null; error = null },
                     label = { Text("用户名") },
                     singleLine = true,
+                    isError = usernameFieldError != null,
+                    supportingText = { usernameFieldError?.let { Text(it) } },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
@@ -162,9 +173,11 @@ fun AddAccountScreen(
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { password = it; passwordFieldError = null; error = null },
                     label = { Text("密码") },
                     singleLine = true,
+                    isError = passwordFieldError != null,
+                    supportingText = { passwordFieldError?.let { Text(it) } },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,

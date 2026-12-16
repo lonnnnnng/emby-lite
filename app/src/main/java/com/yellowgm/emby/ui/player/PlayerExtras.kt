@@ -4,6 +4,7 @@ package com.yellowgm.emby.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -127,7 +128,7 @@ private fun StatsRow(label: String, value: String) {
     }
 }
 
-/** Bottom sheet style menu for player extras: sleep timer, scaling, long-press speed, skip intro. */
+/** long：播放器扩展项靠近右上角展开，保留较窄宽度以免遮住画面主体。 */
 @Composable
 fun PlayerMorePanel(
     prefs: PlaybackPrefs,
@@ -148,22 +149,13 @@ fun PlayerMorePanel(
 ) {
     Column(
         modifier = modifier
-            .widthIn(max = 560.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF16181F).copy(alpha = 0.97f))
+            .widthIn(min = 184.dp, max = 220.dp)
+            .heightIn(max = 360.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1E2228).copy(alpha = 0.97f))
             .padding(horizontal = 18.dp, vertical = 10.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        // Drag handle: hints that this is a dismissible sheet.
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(bottom = 12.dp)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color.White.copy(alpha = 0.22f)),
-        )
-
         if (externalPlayers.isNotEmpty()) {
             PanelSection(title = "播放方式") {
                 ListRow(
@@ -179,7 +171,10 @@ fun PlayerMorePanel(
             title = "定时关闭" +
                 if (timerMinutes > 0) " · 剩余约 ${timerRemainingMinutes.coerceAtLeast(1)} 分钟" else "",
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
                     ChoicePill(
                         text = if (minutes == 0) "关闭" else "${minutes}分",
@@ -191,7 +186,10 @@ fun PlayerMorePanel(
         }
 
         PanelSection(title = "画面比例") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf("适应", "裁剪", "拉伸").forEachIndexed { index, label ->
                     ChoicePill(
                         text = label,
@@ -247,7 +245,7 @@ private fun PanelSection(title: String, content: @Composable ColumnScope.() -> U
 
 @Composable
 private fun ChoicePill(text: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.10f)
+    val bg = if (selected) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f)
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(9.dp))
@@ -286,8 +284,8 @@ private fun SwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                checkedThumbColor = Color(0xFF1E2228),
+                checkedTrackColor = Color.White,
                 uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
                 uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
                 uncheckedBorderColor = Color.Transparent,

@@ -664,20 +664,9 @@ class EmbyRepository(
         runCatching { api.attachments(requireSession(), itemId) }.getOrDefault(emptyList())
 
     /** Items a person took part in, for the cast screen. */
-    suspend fun personItems(personId: String, limit: Int = 60): QueryResult = api.items(
-        session = requireSession(),
-        parentId = null,
-        includeItemTypes = null,
-        startIndex = 0,
-        limit = limit,
-        sortBy = "PremiereDate",
-        recursive = true,
-    ).let { result ->
-        // The generic items call cannot express PersonIds, so query it directly.
-        runCatching {
-            api.personItems(requireSession(), personId, limit)
-        }.getOrElse { result }
-    }
+    suspend fun personItems(personId: String, limit: Int = 60): QueryResult =
+        // long：人物页必须使用带 PersonIds 的过滤请求；失败时向页面暴露错误，避免把全库作品误当成演员作品。
+        api.personItems(requireSession(), personId, limit)
 
     suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
         api.similar(requireSession(), itemId, limit)
@@ -892,6 +881,43 @@ class EmbyRepository(
         }
         val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
         return "${session.serverUrl}/Items/${item.id}/Images/Backdrop/0?maxHeight=$maxHeight&quality=90&api_key=${session.token}&tag=$backdrop"
+    }
+
+    fun detailGalleryUrls(item: EmbyItem, maxHeight: Int = 720): List<String> {
+        val session = _session.value ?: return emptyList()
+        data class GalleryImage(val type: String, val index: Int, val tag: String)
+
+        val gallery = buildList {
+            listOf("Thumb", "Art").forEach { type ->
+                item.imageTags[type]?.takeIf(String::isNotBlank)?.let { tag ->
+                    add(GalleryImage(type, 0, tag))
+                }
+            }
+            item.backdropImageTags.forEachIndexed { index, tag ->
+                if (tag.isNotBlank()) add(GalleryImage("Backdrop", index, tag))
+            }
+        }.distinctBy { it.type to it.tag }
+
+        // long：相册优先展示横向缩略图与多个背景图，避免把竖版主海报裁切后误作剧照。
+        return gallery.map { image ->
+            buildString {
+                append(session.serverUrl)
+                append("/Items/")
+                append(item.id)
+                append("/Images/")
+                append(image.type)
+                if (image.type != "Primary") {
+                    append('/')
+                    append(image.index)
+                }
+                append("?maxHeight=")
+                append(maxHeight)
+                append("&quality=90&api_key=")
+                append(session.token)
+                append("&tag=")
+                append(image.tag)
+            }
+        }
     }
 
     suspend fun reportStart(session: Session, plan: PlaybackPlan, positionMs: Long) {

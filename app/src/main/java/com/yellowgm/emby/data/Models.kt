@@ -61,6 +61,19 @@ data class PersonInfo(
     @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
 )
 
+@Serializable
+data class StudioInfo(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
+)
+
+@Serializable
+data class ExternalUrlInfo(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Url") val url: String? = null,
+)
+
 /** Extra material attached to an item: trailers, theme songs, featurettes. */
 @Serializable
 data class MediaAttachment(
@@ -88,6 +101,7 @@ data class EmbyItem(
     @SerialName("CollectionType") val collectionType: String? = null,
     @SerialName("IsFolder") val isFolder: Boolean = false,
     @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
+    @SerialName("ProviderIds") val providerIds: Map<String, String> = emptyMap(),
     @SerialName("UserData") val userData: UserItemData? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("SeriesId") val seriesId: String? = null,
@@ -99,6 +113,10 @@ data class EmbyItem(
     @SerialName("ChildCount") val childCount: Int = 0,
     @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
     @SerialName("People") val people: List<PersonInfo> = emptyList(),
+    @SerialName("Studios") val studios: List<StudioInfo> = emptyList(),
+    @SerialName("ExternalUrls") val externalUrls: List<ExternalUrlInfo> = emptyList(),
+    @SerialName("PremiereDate") val premiereDate: String? = null,
+    @SerialName("DateCreated") val dateCreated: String? = null,
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("CommunityRating") val communityRating: Double? = null,
     @SerialName("Taglines") val taglines: List<String> = emptyList(),
@@ -181,6 +199,19 @@ data class MediaStream(
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
     @SerialName("Channels") val channels: Int? = null,
+    @SerialName("ChannelLayout") val channelLayout: String? = null,
+    @SerialName("BitRate") val bitrate: Long? = null,
+    @SerialName("BitDepth") val bitDepth: Int? = null,
+    @SerialName("SampleRate") val sampleRate: Int? = null,
+    @SerialName("AspectRatio") val aspectRatio: String? = null,
+    @SerialName("AverageFrameRate") val averageFrameRate: Float? = null,
+    @SerialName("Profile") val profile: String? = null,
+    @SerialName("ColorSpace") val colorSpace: String? = null,
+    @SerialName("ColorTransfer") val colorTransfer: String? = null,
+    @SerialName("ColorPrimaries") val colorPrimaries: String? = null,
+    @SerialName("PixelFormat") val pixelFormat: String? = null,
+    @SerialName("Level") val level: Int? = null,
+    @SerialName("IsInterlaced") val isInterlaced: Boolean = false,
     @SerialName("IsDefault") val isDefault: Boolean = false,
     @SerialName("IsTextSubtitleStream") val isTextSubtitleStream: Boolean = false,
     @SerialName("IsExternal") val isExternal: Boolean = false,

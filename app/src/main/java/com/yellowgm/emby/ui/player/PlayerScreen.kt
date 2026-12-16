@@ -38,8 +38,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +74,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
@@ -449,6 +460,7 @@ private fun PlayerStage(
 
     var controlsVisible by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(plan.startPositionMs) }
+    var bufferedPositionMs by remember { mutableLongStateOf(plan.startPositionMs) }
     var durationMs by remember { mutableLongStateOf(plan.durationMs) }
     var playing by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(true) }
@@ -627,6 +639,8 @@ private fun PlayerStage(
     LaunchedEffect(player) {
         while (true) {
             positionMs = player.currentPosition
+            // long：缓冲位置与播放进度同频刷新，避免缓冲轨道因零值而始终不可见。
+            bufferedPositionMs = player.bufferedPosition.takeIf { it >= 0L } ?: 0L
             val duration = player.duration
             if (duration > 0) durationMs = duration
             playing = player.isPlaying
@@ -955,22 +969,22 @@ private fun PlayerStage(
         }
 
         if (controlsVisible && !inPip && !locked) {
-            // Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent),
-                        ),
-                    )
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .background(Color.Black.copy(alpha = 0.38f), CircleShape),
+                ) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
                 }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = itemTitle,
                     color = Color.White.copy(alpha = 0.92f),
@@ -981,56 +995,84 @@ private fun PlayerStage(
                 if (plan.transcode) {
                     Text(
                         text = "转码 · ${plan.videoLabel ?: "HLS"}",
-                        color = MaterialTheme.colorScheme.secondary,
+                        color = Color.White.copy(alpha = 0.82f),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
                             .padding(end = 8.dp)
-                            .background(Color.Black.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .background(Color.Black.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        maxLines = 1,
                     )
                 }
-                TopBarIcon(
-                    description = "锁定",
-                    onClick = {
-                        locked = true
-                        controlsVisible = false
-                    },
-                ) { tint ->
-                    LockGlyph(Modifier.size(20.dp), tint)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TopBarIcon(
+                        description = if (miniMode) "全屏" else "小窗",
+                        onClick = { miniMode = !miniMode },
+                    ) { tint ->
+                        MiniWindowGlyph(Modifier.size(20.dp), tint, expanded = miniMode)
+                    }
+                    TopBarIcon(description = "画中画", onClick = { enterPip() }) { tint ->
+                        PictureInPictureGlyph(Modifier.size(20.dp), tint)
+                    }
+                    TopBarIcon(
+                        description = "更多播放选项",
+                        onClick = {
+                            morePanel = !morePanel
+                            trackPanel = TrackPanel.NONE
+                            chaptersVisible = false
+                        },
+                    ) { tint ->
+                        Canvas(Modifier.size(20.dp)) {
+                            val r = size.width * 0.12f
+                            val cx = size.width / 2f
+                            listOf(0.25f, 0.5f, 0.75f).forEach { ratio ->
+                                drawCircle(tint, r, Offset(cx, size.height * ratio))
+                            }
+                        }
+                    }
                 }
-                TopBarIcon(
-                    description = if (miniMode) "全屏" else "小窗",
-                    onClick = { miniMode = !miniMode },
-                ) { tint ->
-                    MiniWindowGlyph(Modifier.size(20.dp), tint, expanded = miniMode)
-                }
-                TopBarIcon(description = "画中画", onClick = { enterPip() }) { tint ->
-                    PictureInPictureGlyph(Modifier.size(20.dp), tint)
-                }
-                Spacer(Modifier.width(6.dp))
             }
 
-            // Center play/pause
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(onClick = togglePlay),
-                contentAlignment = Alignment.Center,
-            ) {
-                PlayPauseGlyph(playing = playing, modifier = Modifier.size(26.dp))
+            TopBarIcon(
+                description = "锁定播放控制",
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+                surface = Color.Black.copy(alpha = 0.38f),
+                onClick = {
+                    locked = true
+                    controlsVisible = false
+                },
+            ) { tint ->
+                LockGlyph(Modifier.size(18.dp), tint)
             }
 
-            // Bottom controls
+            if (!playing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable(role = Role.Button, onClick = togglePlay)
+                        .semantics { contentDescription = "继续播放" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlayPauseGlyph(playing = false, modifier = Modifier.size(26.dp))
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
                         ),
                     )
                     .windowInsetsPadding(WindowInsets.systemGestures)
@@ -1042,6 +1084,26 @@ private fun PlayerStage(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val seekPositionMs = seekPreview ?: positionMs
+                    val playbackProgress = if (durationMs > 0L) {
+                        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val seekProgress = if (durationMs > 0L) {
+                        (seekPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val bufferedProgress = if (durationMs > 0L) {
+                        maxOf(
+                            playbackProgress,
+                            (bufferedPositionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat())
+                                .coerceIn(0f, 1f),
+                        )
+                    } else {
+                        seekProgress
+                    }
                     Text(
                         text = formatClock(seekPreview ?: positionMs),
                         color = Color.White,
@@ -1049,10 +1111,8 @@ private fun PlayerStage(
                         modifier = Modifier.width(58.dp),
                     )
                     SeekTrack(
-                        progress = if (durationMs > 0) {
-                            ((seekPreview ?: positionMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f,
-                        buffered = 0f,
+                        progress = seekProgress,
+                        buffered = bufferedProgress,
                         modifier = Modifier
                             .weight(1f)
                             .height(26.dp)
@@ -1078,73 +1138,77 @@ private fun PlayerStage(
 
                 Spacer(Modifier.height(4.dp))
 
-                // Action row: icon buttons with small labels, mirroring GSY's control bar.
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ControlIconButton(
-                        label = plan.audioTracks.firstOrNull { it.index == selectedAudio }?.language
-                            ?.uppercase()
-                            ?.takeIf { it != "UND" }
-                            ?: "音轨",
-                        active = trackPanel == TrackPanel.AUDIO,
-                        onClick = {
-                            trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
-                        },
-                    ) { tint ->
-                        AudioTrackGlyph(Modifier.size(22.dp), tint)
-                    }
-                    Spacer(Modifier.width(18.dp))
-                    ControlIconButton(
-                        label = if (plan.subtitleTracks.isEmpty()) "字幕" else if (selectedSubtitle == null) "关" else "开",
-                        active = selectedSubtitle != null,
-                        onClick = {
-                            trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
-                        },
-                    ) { tint ->
-                        SubtitleGlyph(Modifier.size(22.dp), tint)
-                    }
-                    Spacer(Modifier.width(18.dp))
-                    ControlIconButton(
-                        label = formatSpeed(speed),
-                        active = speed != 1f,
-                        onClick = {
-                            trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
-                        },
-                    ) { tint ->
-                        Text(
-                            text = formatSpeed(speed).removeSuffix("x"),
-                            color = tint,
-                            fontSize = 12.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.40f))
+                            .padding(2.dp),
+                    ) {
+                        ControlIconButton(
+                            label = "",
+                            description = if (playing) "暂停" else "播放",
+                            active = false,
+                            showLabel = false,
+                            onClick = togglePlay,
+                        ) { tint ->
+                            PlayPauseGlyph(playing = playing, modifier = Modifier.size(22.dp))
+                        }
                     }
                     Spacer(Modifier.weight(1f))
-                    if (timerMinutes > 0) {
-                        Text(
-                            text = "定时 ${timerMinutes}分",
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    ControlIconButton(
-                        label = "更多",
-                        active = morePanel,
-                        onClick = {
-                            morePanel = !morePanel
-                            chaptersVisible = false
-                        },
-                    ) { tint ->
-                        Canvas(Modifier.size(22.dp)) {
-                            val r = size.width * 0.12f
-                            val cx = size.width / 2f
-                            listOf(0.25f, 0.5f, 0.75f).forEach { ratio ->
-                                drawCircle(tint, r, Offset(cx, size.height * ratio))
-                            }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.40f))
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ControlIconButton(
+                            label = "",
+                            description = "音轨",
+                            active = trackPanel == TrackPanel.AUDIO,
+                            showLabel = false,
+                            onClick = {
+                                morePanel = false
+                                chaptersVisible = false
+                                trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
+                            },
+                        ) { tint ->
+                            AudioTrackGlyph(Modifier.size(20.dp), tint)
+                        }
+                        ControlIconButton(
+                            label = "",
+                            description = if (selectedSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
+                            active = selectedSubtitle != null,
+                            showLabel = false,
+                            onClick = {
+                                morePanel = false
+                                chaptersVisible = false
+                                trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
+                            },
+                        ) { tint ->
+                            SubtitleGlyph(Modifier.size(20.dp), tint)
+                        }
+                        ControlIconButton(
+                            label = formatSpeed(speed),
+                            description = "播放速度 ${formatSpeed(speed)}",
+                            active = speed != 1f,
+                            showLabel = false,
+                            onClick = {
+                                morePanel = false
+                                chaptersVisible = false
+                                trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
+                            },
+                        ) { tint ->
+                            Text(
+                                text = formatSpeed(speed).removeSuffix("x"),
+                                color = tint,
+                                fontSize = 12.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            )
                         }
                     }
                 }
@@ -1153,9 +1217,9 @@ private fun PlayerStage(
             if (morePanel) {
                 PlayerMorePanel(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.TopEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(bottom = 116.dp),
+                        .padding(top = 58.dp, end = 12.dp),
                     prefs = prefs,
                     timerMinutes = timerMinutes,
                     timerRemainingMinutes = (timerRemainingMs / 60_000L).toInt(),
@@ -1202,6 +1266,7 @@ private fun PlayerStage(
                     onOpenChapters = {
                         chaptersVisible = true
                         morePanel = false
+                        trackPanel = TrackPanel.NONE
                     },
                     onClose = { morePanel = false },
                 )
@@ -1212,9 +1277,9 @@ private fun PlayerStage(
                     chapters = plan.chapters,
                     positionMs = positionMs,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.CenterEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(bottom = 116.dp),
+                        .padding(end = 14.dp),
                     onSeek = { target ->
                         player.seekTo(target)
                         chaptersVisible = false
@@ -1225,9 +1290,9 @@ private fun PlayerStage(
             if (trackPanel != TrackPanel.NONE) {
                 TrackPanelContent(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.CenterEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(bottom = 116.dp),
+                        .padding(end = 14.dp),
                     panel = trackPanel,
                     plan = plan,
                     selectedAudio = selectedAudio,
@@ -1286,19 +1351,13 @@ private fun TrackPanelContent(
 ) {
     Column(
         modifier = modifier
-            .widthIn(max = 560.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF16181F).copy(alpha = 0.97f))
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .widthIn(min = 184.dp, max = 260.dp)
+            .heightIn(max = 420.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1E2228).copy(alpha = 0.97f))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(bottom = 10.dp)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color.White.copy(alpha = 0.22f)),
-        )
         when (panel) {
             TrackPanel.AUDIO -> {
                 PanelTitle("音轨")
@@ -1384,9 +1443,15 @@ private fun OptionRow(
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.RadioButton
+                this.selected = selected
+                if (!enabled) stateDescription = "不可用"
+            }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1402,7 +1467,7 @@ private fun OptionRow(
             maxLines = 1,
         )
         if (selected) {
-            Text("✓", color = MaterialTheme.colorScheme.secondary, fontSize = 14.sp)
+            Text("✓", color = Color.White, fontSize = 14.sp)
         }
     }
 }
@@ -1410,15 +1475,21 @@ private fun OptionRow(
 @Composable
 private fun TopBarIcon(
     description: String,
+    modifier: Modifier = Modifier,
+    surface: Color = Color.Transparent,
     onClick: () -> Unit,
     content: @Composable (tint: Color) -> Unit,
 ) {
     Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.12f))
-            .clickable(onClick = onClick),
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(surface)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+            },
         contentAlignment = Alignment.Center,
     ) {
         content(Color.White.copy(alpha = 0.92f))
@@ -1434,25 +1505,34 @@ private fun SeekTrack(
     onSeek: (Float) -> Unit,
     onSeekFinished: () -> Unit,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
     Box(
-        modifier = modifier.pointerInput(Unit) {
-            // Press anywhere to seek, keep scrubbing while dragged.
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                onSeek(down.position.x / size.width.toFloat())
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) {
-                        onSeekFinished()
-                        break
+        modifier = modifier
+            .pointerInput(Unit) {
+                // long：按下轨道任意位置即可定位，拖动中连续更新，键盘辅助操作也复用同一进度入口。
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    onSeek(down.position.x / size.width.toFloat())
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            onSeekFinished()
+                            break
+                        }
+                        onSeek(change.position.x / size.width.toFloat())
+                        change.consume()
                     }
-                    onSeek(change.position.x / size.width.toFloat())
-                    change.consume()
                 }
             }
-        },
+            .semantics(mergeDescendants = true) {
+                contentDescription = "播放进度"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                setProgress { value ->
+                    onSeek(value.coerceIn(0f, 1f))
+                    onSeekFinished()
+                    true
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1461,7 +1541,7 @@ private fun SeekTrack(
                 buffered = buffered,
                 trackColor = Color.White.copy(alpha = 0.24f),
                 bufferedColor = Color.White.copy(alpha = 0.38f),
-                progressColor = primary,
+                progressColor = Color.White,
                 thumbColor = Color.White,
                 trackHeight = 4.dp.toPx(),
                 thumbRadius = 6.dp.toPx(),
@@ -1474,28 +1554,39 @@ private fun SeekTrack(
 @Composable
 private fun ControlIconButton(
     label: String,
+    description: String = label,
     active: Boolean,
+    showLabel: Boolean = true,
     onClick: () -> Unit,
     content: @Composable (tint: Color) -> Unit,
 ) {
-    val tint = if (active) MaterialTheme.colorScheme.secondary else Color.White
+    val tint = Color.White
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+                if (active) stateDescription = "已选中"
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             content(tint)
         }
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            color = tint.copy(alpha = if (active) 1f else 0.82f),
-            fontSize = 10.sp,
-            maxLines = 1,
-        )
+        if (showLabel) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                color = tint.copy(alpha = if (active) 1f else 0.82f),
+                fontSize = 10.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 

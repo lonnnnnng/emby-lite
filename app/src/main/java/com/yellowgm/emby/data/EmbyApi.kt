@@ -507,7 +507,8 @@ class EmbyApi(
                 url(
                     session.serverUrl,
                     "/Users/${session.userId}/Items/$itemId",
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Taglines,OfficialRating,CommunityRating,MediaSources,Genres,Status",
+                    // long：详情页一次读取演员、工作室、外链与完整媒体源信息，向下滚动无需再发逐项请求。
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Genres,Status,PremiereDate,DateCreated",
                     "api_key" to session.token,
                 ),
             )

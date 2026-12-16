@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -17,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +61,7 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
     var newRouteName by remember { mutableStateOf("") }
     var newRouteUrl by remember { mutableStateOf("") }
     var routeError by remember { mutableStateOf<String?>(null) }
+    var routeAction by remember { mutableStateOf<String?>(null) }
     var more by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var signOut by remember { mutableStateOf(false) }
@@ -104,6 +108,7 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                         newRouteName = ""
                         newRouteUrl = ""
                         routeError = null
+                        routeAction = null
                         repository.clearAuthError()
                     },
                 )
@@ -164,10 +169,19 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
     accounts.firstOrNull { it.id == routeId }?.let { account ->
         fun select(id: String?) {
             scope.launch {
+                routeAction = "switch"
                 routeError = null
                 repository.clearAuthError()
-                repository.selectRoute(account.id, id)
-                routeError = repository.authError.value
+                try {
+                    repository.selectRoute(account.id, id)
+                    routeError = repository.authError.value
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    routeError = error.userMessage()
+                } finally {
+                    routeAction = null
+                }
             }
         }
         deleteRoute?.let { route ->
@@ -185,10 +199,16 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
             onDismissRequest = { routeId = null },
             title = { Text("线路管理 · ${account.displayName}") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.verticalScroll(rememberScrollState()).imePadding()) {
                     Text("主线路", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(account.serverUrl, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            account.serverUrl,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (account.activeRouteId == null) {
                             Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
                         } else {
@@ -206,7 +226,13 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(route.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(route.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    route.url,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             if (account.activeRouteId == route.id) {
                                 Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
@@ -221,6 +247,16 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    if (routeAction != null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(
+                            if (routeAction == "switch") "正在验证并切换线路…" else "正在验证并添加线路…",
+                            modifier = Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     OutlinedTextField(
                         value = newRouteName,
                         onValueChange = { newRouteName = it },
@@ -234,6 +270,7 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                         label = { Text("备用地址") },
                         placeholder = { Text("192.168.1.2:8096") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     )
                 }
             },
@@ -241,17 +278,20 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                 TextButton(enabled = !busy, onClick = {
                     if (newRouteUrl.isNotBlank()) {
                         scope.launch {
-                            runCatching { repository.addRoute(account.id, newRouteName, newRouteUrl) }
-                                .onSuccess {
-                                    routeError = null
-                                    newRouteName = ""
-                                    newRouteUrl = ""
-                                    routeId = null
-                                }
-                                .onFailure {
-                                    if (it is CancellationException) throw it
-                                    routeError = it.userMessage()
-                                }
+                            routeAction = "add"
+                            try {
+                                repository.addRoute(account.id, newRouteName, newRouteUrl)
+                                routeError = null
+                                newRouteName = ""
+                                newRouteUrl = ""
+                                routeId = null
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                routeError = error.userMessage()
+                            } finally {
+                                routeAction = null
+                            }
                         }
                     }
                     else routeError = "请填写备用地址"

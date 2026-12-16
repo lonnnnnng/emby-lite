@@ -1,0 +1,56 @@
+package com.yellowgm.emby.ui.detail
+
+import com.yellowgm.emby.data.ExternalUrlInfo
+import com.yellowgm.emby.data.MediaSource
+import com.yellowgm.emby.data.MediaStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DetailPresentationTest {
+    @Test
+    fun externalLinksUseServerUrlsAndSafeProviderFallbacks() {
+        val links = buildExternalLinks(
+            externalUrls = listOf(
+                ExternalUrlInfo(name = "IMDb", url = "https://imdb.example/title/tt123"),
+                ExternalUrlInfo(name = "Unsafe", url = "javascript:alert(1)"),
+            ),
+            providerIds = mapOf("Tmdb" to "456", "Tvdb" to "789", "Trakt" to "012"),
+            itemType = "Series",
+        )
+
+        assertEquals(listOf("IMDb", "TheMovieDb", "TheTVDB", "Trakt"), links.map { it.name })
+        assertEquals("https://www.themoviedb.org/tv/456", links[1].url)
+        assertEquals("https://thetvdb.com/series/789", links[2].url)
+        assertEquals("https://trakt.tv/shows/012", links[3].url)
+    }
+
+    @Test
+    fun mediaFieldsIncludeVideoAudioAndSourceProperties() {
+        val fields = mediaStreamFields(
+            stream = MediaStream(
+                type = "Video",
+                index = 1,
+                codec = "h264",
+                width = 1920,
+                height = 1080,
+                bitrate = 2_621_440,
+                averageFrameRate = 25f,
+                colorSpace = "bt709",
+                isDefault = true,
+            ),
+            source = MediaSource(
+                container = "mp4",
+                size = 1_610_612_736,
+                bitrate = 2_621_440,
+            ),
+        ).associate { it.label to it.value }
+
+        assertEquals("1920 × 1080", fields["分辨率"])
+        assertEquals("25.00 fps", fields["帧率"])
+        assertEquals("bt709", fields["色彩空间"])
+        assertEquals("是", fields["默认轨道"])
+        assertEquals("1.5 GB", fields["文件大小"])
+        assertTrue(fields.containsKey("片源码率"))
+    }
+}
