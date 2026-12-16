@@ -5,13 +5,27 @@ package com.yellowgm.emby.ui.player
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioManager
+import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,13 +51,12 @@ import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +74,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -125,6 +141,7 @@ import com.yellowgm.emby.ui.player.SkipChip
 import com.yellowgm.emby.ui.player.StatsOverlay
 import com.yellowgm.emby.ui.player.buildStats
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -132,6 +149,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -341,7 +360,7 @@ fun PlayerScreen(
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.35f)),
                 ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
                 }
             }
 
@@ -390,10 +409,15 @@ private fun PlayerStage(
             .setDefaultRequestProperties(headers)
             .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(httpFactory))
+            // long：复用 OkHttp 处理 Emby 网络流，同时让本地字幕通过 Android content/file provider 读取。
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                    androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory),
+                ),
+            )
             .build()
             .apply {
-            setMediaItem(buildMediaItem(plan, subtitleIndex = null))
+            setMediaItem(buildMediaItem(plan))
             if (plan.startPositionMs > 0) seekTo(plan.startPositionMs)
             prepare()
             playWhenReady = true
@@ -418,13 +442,35 @@ private fun PlayerStage(
                 ?: plan.defaultSubtitleIndex,
         )
     }
+    var localSubtitle by remember(handle.id) { mutableStateOf<MediaItem.SubtitleConfiguration?>(null) }
+    var resumeAfterSubtitlePicker by remember { mutableStateOf(false) }
+    val subtitleFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        // long：文件选择器会触发 ON_STOP 暂停，返回或取消时都恢复打开面板前的播放状态。
+        player.playWhenReady = resumeAfterSubtitlePicker
+        resumeAfterSubtitlePicker = false
+        if (uri != null) {
+            runCatching {
+                // long：播放器离开文件选择页后仍需读取字幕 URI，因此保留用户授予的只读权限。
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching { localSubtitleConfiguration(context, uri) }
+                .onSuccess { subtitle ->
+                    localSubtitle = subtitle
+                    selectedSubtitle = null
+                    reloadSubtitleSource(player, plan, subtitle)
+                    trackPanel = TrackPanel.NONE
+                }.onFailure {
+                    Toast.makeText(context, "无法读取字幕文件，请重新选择", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
     var speed by remember {
         mutableFloatStateOf(if (prefs.rememberSpeed) prefs.lastSpeed else 1f)
     }
 
-    // Applies the current audio/subtitle choices to ExoPlayer's track groups.
-    // Called from the track listener and from the pickers; never re-requests the stream.
-    var lastAppliedSelection by remember { mutableStateOf("") }
+    // long：轨道列表会在重载字幕后重建，按当前选择重新匹配，避免旧轨道覆盖新文件。
     fun applyTrackSelection() {
         val groups = player.currentTracks.groups
         // Emby media often arrives as one TrackGroup per stream, so flatten before indexing.
@@ -436,23 +482,23 @@ private fun PlayerStage(
             .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
         val audioPos = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
         val subtitlePos = plan.subtitleTracks.indexOfFirst { it.index == selectedSubtitle }
-        val signature = "$audioPos/$subtitlePos/${audioFlattened.size}/${textFlattened.size}"
-        if (signature == lastAppliedSelection) return
-        lastAppliedSelection = signature
-
         val params = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
         audioFlattened.getOrNull(audioPos)?.let { (group, trackIndex) ->
             params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
         }
-        when {
-            selectedSubtitle == null -> params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            else -> textFlattened.getOrNull(subtitlePos)?.let { (group, trackIndex) ->
-                params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setOverrideForType(TrackSelectionOverride(group, trackIndex))
-            }
+        val subtitleId = if (localSubtitle != null) LOCAL_SUBTITLE_TRACK_ID else "emby-subtitle-$selectedSubtitle"
+        val textTrack = textFlattened.firstOrNull { (group, index) ->
+            group.getFormat(index).id?.endsWith(subtitleId) == true
+        } ?: textFlattened.getOrNull(subtitlePos)
+        params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null && localSubtitle == null)
+        textTrack?.let { (group, trackIndex) ->
+            params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
         }
         player.trackSelectionParameters = params.build()
     }
+
+    val applyCurrentTrackSelection by rememberUpdatedState(::applyTrackSelection)
 
     LaunchedEffect(speed) {
         player.setPlaybackSpeed(speed)
@@ -512,6 +558,15 @@ private fun PlayerStage(
     var outroDismissed by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
     var miniMode by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = locked || morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
+        // long：系统返回优先收起当前控制面板，避免选轨时直接离开播放。
+        locked = false
+        morePanel = false
+        chaptersVisible = false
+        trackPanel = TrackPanel.NONE
+        controlsVisible = true
+    }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val configuration = LocalConfiguration.current
@@ -613,6 +668,7 @@ private fun PlayerStage(
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                applyCurrentTrackSelection()
                 tracks.groups.forEach { g ->
                     val formats = (0 until g.length).map { i ->
                         val f = g.mediaTrackGroup.getFormat(i)
@@ -718,11 +774,61 @@ private fun PlayerStage(
         }
     }
 
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
+    var screenshotInProgress by remember { mutableStateOf(false) }
+    val screenshotScope = rememberCoroutineScope()
+    val takePlayerScreenshot: () -> Unit = capture@{
+        val surface = playerView?.videoSurfaceView as? SurfaceView
+        if (surface == null || !surface.holder.surface.isValid || screenshotInProgress) return@capture
+        val bitmap = runCatching {
+            Bitmap.createBitmap(surface.width.coerceAtLeast(1), surface.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        }.getOrElse {
+            Toast.makeText(context, "无法截取当前播放画面", Toast.LENGTH_SHORT).show()
+            return@capture
+        }
+        screenshotInProgress = true
+        // long：直接读取视频表面可避开控制层，编码与写盘转到后台，连续点击不会重复占用大图内存。
+        runCatching {
+            PixelCopy.request(surface, bitmap, { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    screenshotInProgress = false
+                    Toast.makeText(context, "无法截取当前播放画面", Toast.LENGTH_SHORT).show()
+                } else {
+                    screenshotScope.launch {
+                        val saved = runCatching { withContext(Dispatchers.IO) { savePlayerScreenshot(context, bitmap) } }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .isSuccess
+                        Toast.makeText(context, if (saved) "播放截图已保存" else "播放截图保存失败", Toast.LENGTH_SHORT).show()
+                    }.invokeOnCompletion {
+                        bitmap.recycle()
+                        screenshotInProgress = false
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+        }.onFailure {
+            bitmap.recycle()
+            screenshotInProgress = false
+            Toast.makeText(context, "无法截取当前播放画面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     var seekAccumulator by remember { mutableLongStateOf(0L) }
 
     val togglePlay: () -> Unit = {
         if (player.isPlaying) player.pause() else player.play()
         controlsVisible = true
+    }
+    val speedStops = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+    fun adjustSpeed(direction: Int) {
+        val next = if (direction > 0) {
+            speedStops.firstOrNull { it > speed + 0.01f } ?: speedStops.last()
+        } else {
+            speedStops.lastOrNull { it < speed - 0.01f } ?: speedStops.first()
+        }
+        speed = next
+        vm.setSpeed(next)
+        vm.updatePrefs { it.copy(lastSpeed = next) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -745,9 +851,11 @@ private fun PlayerStage(
                     this.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     keepScreenOn = true
                     this.player = player
+                    playerView = this
                 }
             },
             update = { view ->
+                playerView = view
                 view.player = player
                 view.resizeMode = resizeMode
             },
@@ -758,7 +866,15 @@ private fun PlayerStage(
             modifier = Modifier
                 .fillMaxSize()
                 .playerGestures(
-                    onTap = { controlsVisible = !controlsVisible },
+                    onTap = {
+                        if (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
+                            morePanel = false
+                            chaptersVisible = false
+                            trackPanel = TrackPanel.NONE
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
+                    },
                     onDoubleTap = { ratio ->
                         when {
                             ratio < 0.33f -> {
@@ -834,7 +950,7 @@ private fun PlayerStage(
         val outroWindow = !outroDismissed && outroUsable &&
             positionMs in outroStart..(durationMs - 1_000L)
 
-        if (introWindow) {
+        if (introWindow && !locked) {
             SkipChip(
                 text = if (plan.introEndMs != null) "跳过片头" else "跳过片头（${prefs.introSeconds}s）",
                 modifier = Modifier
@@ -848,7 +964,7 @@ private fun PlayerStage(
             )
         }
 
-        if (outroWindow) {
+        if (outroWindow && !locked) {
             SkipChip(
                 text = "跳过片尾",
                 modifier = Modifier
@@ -882,7 +998,7 @@ private fun PlayerStage(
             )
         }
 
-        if (statsVisible && !inPip) {
+        if (statsVisible && !inPip && !locked) {
             val groups = player.currentTracks.groups
             val videoFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
                 ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
@@ -898,7 +1014,7 @@ private fun PlayerStage(
         }
 
         val activeHint = holdSpeedHint ?: hint
-        if (activeHint != null) {
+        if (activeHint != null && !locked) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -940,7 +1056,7 @@ private fun PlayerStage(
                     .offset(y = (-72).dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-            if (thumb != null && info != null) {
+            if (thumb != null) {
                 Box(
                     modifier = Modifier
                         .padding(bottom = 6.dp)
@@ -976,26 +1092,30 @@ private fun PlayerStage(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = onBack,
+                Row(
                     modifier = Modifier
-                        .size(42.dp)
-                        .background(Color.Black.copy(alpha = 0.38f), CircleShape),
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                    IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = itemTitle,
+                        color = PlayerHudColors.primary.copy(alpha = 0.94f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = itemTitle,
-                    color = Color.White.copy(alpha = 0.92f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
                 if (plan.transcode) {
                     Text(
                         text = "转码 · ${plan.videoLabel ?: "HLS"}",
-                        color = Color.White.copy(alpha = 0.82f),
+                        color = PlayerHudColors.secondary,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
                             .padding(end = 8.dp)
@@ -1007,7 +1127,7 @@ private fun PlayerStage(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.38f))
+                        .background(Color.Black.copy(alpha = 0.44f))
                         .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1050,6 +1170,32 @@ private fun PlayerStage(
             ) { tint ->
                 LockGlyph(Modifier.size(18.dp), tint)
             }
+            PlayerQuickOption(
+                description = "截取播放器画面",
+                active = false,
+                enabled = !screenshotInProgress,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(y = (-50).dp)
+                    .padding(start = 10.dp)
+                    .background(Color.Black.copy(alpha = 0.34f), CircleShape),
+                onClick = takePlayerScreenshot,
+            ) { tint -> ScreenshotGlyph(Modifier.size(18.dp), tint) }
+
+            PlayerSpeedControl(
+                speedLabel = formatSpeed(speed),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(end = 10.dp),
+                onDecrease = { adjustSpeed(-1) },
+                onSelect = {
+                    morePanel = false
+                    chaptersVisible = false
+                    trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
+                },
+                onIncrease = { adjustSpeed(1) },
+            )
 
             if (!playing) {
                 Box(
@@ -1072,12 +1218,12 @@ private fun PlayerStage(
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.66f)),
                         ),
                     )
                     .windowInsetsPadding(WindowInsets.systemGestures)
                     .padding(horizontal = 18.dp)
-                    .padding(top = 24.dp, bottom = 14.dp),
+                    .padding(top = 12.dp, bottom = 4.dp),
             ) {
                 // Progress row: current time, thin seek bar, duration (GSY-style compact row).
                 Row(
@@ -1106,16 +1252,17 @@ private fun PlayerStage(
                     }
                     Text(
                         text = formatClock(seekPreview ?: positionMs),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        modifier = Modifier.width(58.dp),
+                        color = PlayerHudColors.primary,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.width(48.dp),
                     )
                     SeekTrack(
                         progress = seekProgress,
                         buffered = bufferedProgress,
                         modifier = Modifier
                             .weight(1f)
-                            .height(26.dp)
+                            .height(44.dp)
                             .padding(horizontal = 4.dp),
                         onSeek = { fraction ->
                             val target = (fraction * durationMs).toLong()
@@ -1129,9 +1276,10 @@ private fun PlayerStage(
                     )
                     Text(
                         text = formatClock(durationMs),
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 12.sp,
-                        modifier = Modifier.width(58.dp),
+                        color = PlayerHudColors.secondary,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.width(48.dp),
                         textAlign = TextAlign.End,
                     )
                 }
@@ -1145,9 +1293,21 @@ private fun PlayerStage(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.40f))
+                            .background(Color.Black.copy(alpha = 0.46f))
                             .padding(2.dp),
                     ) {
+                        ControlIconButton(
+                            label = "",
+                            description = "后退10秒",
+                            active = false,
+                            showLabel = false,
+                            onClick = {
+                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                hint = "« 10 秒"
+                            },
+                        ) { tint ->
+                            StepSeekGlyph(Modifier.size(22.dp), tint, backward = true)
+                        }
                         ControlIconButton(
                             label = "",
                             description = if (playing) "暂停" else "播放",
@@ -1157,61 +1317,69 @@ private fun PlayerStage(
                         ) { tint ->
                             PlayPauseGlyph(playing = playing, modifier = Modifier.size(22.dp))
                         }
+                        ControlIconButton(
+                            label = "",
+                            description = "快进10秒",
+                            active = false,
+                            showLabel = false,
+                            onClick = {
+                                player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs))
+                                hint = "10 秒 »"
+                            },
+                        ) { tint ->
+                            StepSeekGlyph(Modifier.size(22.dp), tint, backward = false)
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.40f))
+                            .background(Color.Black.copy(alpha = 0.46f))
                             .padding(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ControlIconButton(
-                            label = "",
-                            description = "音轨",
-                            active = trackPanel == TrackPanel.AUDIO,
-                            showLabel = false,
-                            onClick = {
-                                morePanel = false
-                                chaptersVisible = false
-                                trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
-                            },
-                        ) { tint ->
-                            AudioTrackGlyph(Modifier.size(20.dp), tint)
-                        }
-                        ControlIconButton(
-                            label = "",
-                            description = if (selectedSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
-                            active = selectedSubtitle != null,
-                            showLabel = false,
-                            onClick = {
-                                morePanel = false
-                                chaptersVisible = false
-                                trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
-                            },
-                        ) { tint ->
-                            SubtitleGlyph(Modifier.size(20.dp), tint)
-                        }
-                        ControlIconButton(
-                            label = formatSpeed(speed),
-                            description = "播放速度 ${formatSpeed(speed)}",
-                            active = speed != 1f,
-                            showLabel = false,
-                            onClick = {
-                                morePanel = false
-                                chaptersVisible = false
-                                trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
-                            },
-                        ) { tint ->
-                            Text(
-                                text = formatSpeed(speed).removeSuffix("x"),
-                                color = tint,
-                                fontSize = 12.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            )
-                        }
+                    PlayerQuickOption(
+                        description = "章节列表",
+                        active = chaptersVisible,
+                        enabled = plan.chapters.isNotEmpty(),
+                        onClick = {
+                            morePanel = false
+                            trackPanel = TrackPanel.NONE
+                            chaptersVisible = !chaptersVisible
+                        },
+                    ) { tint -> ChapterGlyph(Modifier.size(18.dp), tint) }
+                    PlayerQuickOption(
+                        description = "音轨",
+                        active = trackPanel == TrackPanel.AUDIO,
+                        enabled = plan.audioTracks.isNotEmpty(),
+                        onClick = {
+                            morePanel = false
+                            chaptersVisible = false
+                            trackPanel = if (trackPanel == TrackPanel.AUDIO) TrackPanel.NONE else TrackPanel.AUDIO
+                        },
+                    ) { tint -> AudioTrackGlyph(Modifier.size(18.dp), tint) }
+                    PlayerQuickOption(
+                        description = if (selectedSubtitle == null && localSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
+                        active = trackPanel == TrackPanel.SUBTITLE || selectedSubtitle != null || localSubtitle != null,
+                        onClick = {
+                            morePanel = false
+                            chaptersVisible = false
+                            trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
+                        },
+                    ) { tint -> SubtitleGlyph(Modifier.size(18.dp), tint) }
                     }
                 }
+            }
+
+            if (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
+                // long：面板打开时空白点击只收起面板，避免触发底下的暂停按钮或播放手势。
+                Box(
+                    Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) {
+                        morePanel = false
+                        chaptersVisible = false
+                        trackPanel = TrackPanel.NONE
+                    },
+                )
             }
 
             if (morePanel) {
@@ -1219,7 +1387,7 @@ private fun PlayerStage(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(top = 58.dp, end = 12.dp),
+                        .padding(top = 58.dp, bottom = 68.dp, end = 12.dp),
                     prefs = prefs,
                     timerMinutes = timerMinutes,
                     timerRemainingMinutes = (timerRemainingMs / 60_000L).toInt(),
@@ -1244,6 +1412,11 @@ private fun PlayerStage(
                         morePanel = false
                     },
                     externalPlayers = remember { ExternalPlayer.candidates(context).map { it.label } },
+                    subtitleSettingsAvailable = true,
+                    onOpenSubtitleSettings = {
+                        morePanel = false
+                        trackPanel = TrackPanel.SUBTITLE_SETTINGS
+                    },
                     onOpenExternalPlayer = { label ->
                         val current = player.currentPosition
                         val candidates = ExternalPlayer.candidates(context)
@@ -1268,7 +1441,6 @@ private fun PlayerStage(
                         morePanel = false
                         trackPanel = TrackPanel.NONE
                     },
-                    onClose = { morePanel = false },
                 )
             }
 
@@ -1277,9 +1449,10 @@ private fun PlayerStage(
                     chapters = plan.chapters,
                     positionMs = positionMs,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
+                        .align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(end = 14.dp),
+                        .padding(end = 14.dp, bottom = 72.dp)
+                        .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp),
                     onSeek = { target ->
                         player.seekTo(target)
                         chaptersVisible = false
@@ -1290,13 +1463,16 @@ private fun PlayerStage(
             if (trackPanel != TrackPanel.NONE) {
                 TrackPanelContent(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
+                        .align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(end = 14.dp),
+                        .padding(end = 14.dp, bottom = 72.dp)
+                        .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp),
                     panel = trackPanel,
                     plan = plan,
                     selectedAudio = selectedAudio,
                     selectedSubtitle = selectedSubtitle,
+                    localSubtitleSelected = localSubtitle != null,
+                    selectedSubtitleLanguage = prefs.subtitleLanguage,
                     speed = speed,
                     onAudio = { idx ->
                         selectedAudio = idx
@@ -1304,23 +1480,41 @@ private fun PlayerStage(
                         applyTrackSelection()
                     },
                     onSubtitle = { idx ->
-                        selectedSubtitle = idx
-                        trackPanel = TrackPanel.NONE
+                        val hadLocalSubtitle = localSubtitle != null
+                        val hadAttachedSubtitle = player.currentMediaItem
+                            ?.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true
                         val textGroup = player.currentTracks.groups
                             .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
                         val position = plan.subtitleTracks.indexOfFirst { it.index == idx }
-                        if (idx != null && (textGroup == null || position !in 0 until textGroup.length) &&
-                            plan.subtitleUrls[idx] != null
-                        ) {
-                            val playhead = player.currentPosition
-                            val wasPlaying = player.playWhenReady
-                            player.setMediaItem(buildMediaItem(plan, idx))
-                            player.seekTo(playhead)
-                            player.prepare()
-                            player.playWhenReady = wasPlaying
+                        val needsServerSubtitleFile = idx != null &&
+                            (textGroup == null || position !in 0 until textGroup.length)
+                        selectedSubtitle = idx
+                        localSubtitle = null
+                        trackPanel = TrackPanel.NONE
+                        if (hadLocalSubtitle || hadAttachedSubtitle || needsServerSubtitleFile) {
+                            // long：内嵌轨直接切换选择，外挂轨或本地轨则重载源并保留当前位置。
+                            reloadSubtitleSource(
+                                player,
+                                plan,
+                                if (needsServerSubtitleFile) serverSubtitleConfiguration(plan, idx) else null,
+                            )
                         } else {
                             applyTrackSelection()
                         }
+                    },
+                    onAddSubtitleFile = {
+                        resumeAfterSubtitlePicker = player.playWhenReady
+                        subtitleFilePicker.launch(
+                            arrayOf("text/*", "application/x-subrip", "application/octet-stream", "application/x-ass", "application/x-ssa"),
+                        )
+                    },
+                    onOpenSubtitleSettings = {
+                        trackPanel = if (trackPanel == TrackPanel.SUBTITLE_SETTINGS) TrackPanel.SUBTITLE else TrackPanel.SUBTITLE_SETTINGS
+                    },
+                    onSubtitleLanguageSelected = { language ->
+                        vm.updatePrefs { it.copy(subtitleLanguage = language) }
+                        // long：首选字幕语言作用于本次会话后续播放，设置页保留当前位置供用户接着选当前轨道。
+                        trackPanel = TrackPanel.SUBTITLE
                     },
                     onSpeed = { value ->
                         speed = value
@@ -1343,26 +1537,32 @@ private fun TrackPanelContent(
     plan: PlaybackPlan,
     selectedAudio: Int?,
     selectedSubtitle: Int?,
+    localSubtitleSelected: Boolean,
+    selectedSubtitleLanguage: String,
     speed: Float,
     onAudio: (Int) -> Unit,
     onSubtitle: (Int?) -> Unit,
+    onAddSubtitleFile: () -> Unit,
+    onOpenSubtitleSettings: () -> Unit,
+    onSubtitleLanguageSelected: (String) -> Unit,
     onSpeed: (Float) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
         modifier = modifier
-            .widthIn(min = 184.dp, max = 260.dp)
-            .heightIn(max = 420.dp)
+            .width(190.dp)
+            .heightIn(max = 340.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1E2228).copy(alpha = 0.97f))
+            .background(PlayerHudColors.panel.copy(alpha = 0.97f))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
     ) {
         when (panel) {
             TrackPanel.AUDIO -> {
                 PanelTitle("音轨")
-                if (plan.audioTracks.size <= 1) {
-                    PanelEmpty("当前媒体只有一条音轨")
+                if (plan.audioTracks.isEmpty()) {
+                    PanelEmpty("当前媒体没有可用音轨")
+                } else if (plan.audioTracks.size == 1) {
                     plan.audioTracks.firstOrNull()?.let { OptionRow(it.label, selected = true, onClick = { onClose() }) }
                 } else {
                     plan.audioTracks.forEach { track ->
@@ -1378,8 +1578,27 @@ private fun TrackPanelContent(
                 PanelTitle("字幕")
                 OptionRow(
                     label = "关闭字幕",
-                    selected = selectedSubtitle == null,
+                    selected = selectedSubtitle == null && !localSubtitleSelected,
                     onClick = { onSubtitle(null) },
+                )
+                if (localSubtitleSelected) {
+                    OptionRow(
+                        label = "本地字幕文件 · 已加载",
+                        selected = true,
+                        onClick = { onSubtitle(null) },
+                    )
+                }
+                OptionRow(
+                    label = "添加字幕文件",
+                    selected = false,
+                    role = Role.Button,
+                    onClick = onAddSubtitleFile,
+                )
+                OptionRow(
+                    label = "字幕设置　›",
+                    selected = false,
+                    role = Role.Button,
+                    onClick = onOpenSubtitleSettings,
                 )
                 if (plan.subtitleTracks.isEmpty()) {
                     PanelEmpty("这个媒体没有内嵌或外挂字幕")
@@ -1394,6 +1613,30 @@ private fun TrackPanelContent(
                         )
                     }
                 }
+            }
+            TrackPanel.SUBTITLE_SETTINGS -> {
+                PanelTitle("字幕设置")
+                OptionRow(
+                    label = "首选语言 · 自动",
+                    selected = selectedSubtitleLanguage.isBlank(),
+                    onClick = { onSubtitleLanguageSelected("") },
+                )
+                plan.subtitleTracks
+                    .mapNotNull { it.language?.takeIf(String::isNotBlank) }
+                    .distinct()
+                    .forEach { language ->
+                        OptionRow(
+                            label = "首选语言 · $language",
+                            selected = selectedSubtitleLanguage.equals(language, ignoreCase = true),
+                            onClick = { onSubtitleLanguageSelected(language) },
+                        )
+                    }
+                OptionRow(
+                    label = "返回字幕列表",
+                    selected = false,
+                    role = Role.Button,
+                    onClick = onOpenSubtitleSettings,
+                )
             }
             TrackPanel.SPEED -> {
                 PanelTitle("播放速度")
@@ -1414,9 +1657,9 @@ private fun TrackPanelContent(
 private fun PanelTitle(text: String) {
     Text(
         text = text,
-        color = Color.White.copy(alpha = 0.45f),
-        fontSize = 11.sp,
-        modifier = Modifier.padding(bottom = 6.dp),
+        color = PlayerHudColors.secondary,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
     )
 }
 
@@ -1424,9 +1667,9 @@ private fun PanelTitle(text: String) {
 private fun PanelEmpty(text: String) {
     Text(
         text = text,
-        color = Color.White.copy(alpha = 0.42f),
-        fontSize = 12.sp,
-        modifier = Modifier.padding(vertical = 8.dp),
+        color = PlayerHudColors.secondary,
+        fontSize = 11.sp,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
 }
 
@@ -1435,6 +1678,7 @@ private fun OptionRow(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
+    role: Role = Role.RadioButton,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1443,13 +1687,13 @@ private fun OptionRow(
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
-                if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                if (selected) PlayerHudColors.selected else Color.Transparent,
             )
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .clickable(enabled = enabled, role = role, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
-                role = Role.RadioButton
-                this.selected = selected
+                this.role = role
+                if (role == Role.RadioButton) this.selected = selected
                 if (!enabled) stateDescription = "不可用"
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1458,16 +1702,18 @@ private fun OptionRow(
         Text(
             text = label,
             color = when {
-                !enabled -> Color.White.copy(alpha = 0.32f)
-                selected -> Color.White
-                else -> Color.White.copy(alpha = 0.88f)
+                !enabled -> PlayerHudColors.secondary.copy(alpha = 0.40f)
+                selected -> PlayerHudColors.primary
+                else -> PlayerHudColors.primary.copy(alpha = 0.92f)
             },
-            fontSize = 14.sp,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         if (selected) {
-            Text("✓", color = Color.White, fontSize = 14.sp)
+            Text("✓", color = PlayerHudColors.primary, fontSize = 14.sp)
         }
     }
 }
@@ -1496,7 +1742,7 @@ private fun TopBarIcon(
     }
 }
 
-/** Compact seek bar: 4dp rounded track, tiny thumb, drag anywhere to scrub. */
+/** long：细轨道保留 44dp 触控区域，方便横屏拖动且不挤占画面。 */
 @Composable
 private fun SeekTrack(
     progress: Float,
@@ -1505,21 +1751,24 @@ private fun SeekTrack(
     onSeek: (Float) -> Unit,
     onSeekFinished: () -> Unit,
 ) {
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
     Box(
         modifier = modifier
             .pointerInput(Unit) {
                 // long：按下轨道任意位置即可定位，拖动中连续更新，键盘辅助操作也复用同一进度入口。
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    onSeek(down.position.x / size.width.toFloat())
+                    currentOnSeek((down.position.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
+                    down.consume()
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            onSeekFinished()
+                            currentOnSeekFinished()
                             break
                         }
-                        onSeek(change.position.x / size.width.toFloat())
+                        currentOnSeek((change.position.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
                         change.consume()
                     }
                 }
@@ -1543,8 +1792,8 @@ private fun SeekTrack(
                 bufferedColor = Color.White.copy(alpha = 0.38f),
                 progressColor = Color.White,
                 thumbColor = Color.White,
-                trackHeight = 4.dp.toPx(),
-                thumbRadius = 6.dp.toPx(),
+                trackHeight = 3.dp.toPx(),
+                thumbRadius = 7.dp.toPx(),
             )
         }
     }
@@ -1557,20 +1806,22 @@ private fun ControlIconButton(
     description: String = label,
     active: Boolean,
     showLabel: Boolean = true,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable (tint: Color) -> Unit,
 ) {
-    val tint = Color.White
+    val tint = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.35f)
     Column(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .background(if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
+            .background(if (active) PlayerHudColors.selected else Color.Transparent)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 role = Role.Button
                 if (active) stateDescription = "已选中"
+                if (!enabled) stateDescription = "不可用"
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -1625,22 +1876,101 @@ private fun formatSpeed(speed: Float): String {
     return "${text}x"
 }
 
-private fun buildMediaItem(plan: PlaybackPlan, subtitleIndex: Int?): MediaItem {
+private fun buildMediaItem(
+    plan: PlaybackPlan,
+    subtitleConfiguration: MediaItem.SubtitleConfiguration? = null,
+): MediaItem {
     val builder = MediaItem.Builder().setUri(plan.url)
-    val url = subtitleIndex?.let { plan.subtitleUrls[it] }
-    if (url != null) {
-        val track = plan.subtitleTracks.firstOrNull { it.index == subtitleIndex }
-        builder.setSubtitleConfigurations(
-            listOf(
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
-                    .setMimeType(subtitleMime(track?.codec))
-                    .setLanguage(track?.language ?: "und")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .build(),
-            ),
-        )
-    }
+    subtitleConfiguration?.let { builder.setSubtitleConfigurations(listOf(it)) }
     return builder.build()
+}
+
+private const val LOCAL_SUBTITLE_TRACK_ID = "emby-local-subtitle"
+
+private fun reloadSubtitleSource(
+    player: ExoPlayer,
+    plan: PlaybackPlan,
+    subtitleConfiguration: MediaItem.SubtitleConfiguration?,
+) {
+    val position = player.currentPosition
+    val wasPlaying = player.playWhenReady
+    player.setMediaItem(buildMediaItem(plan, subtitleConfiguration))
+    player.seekTo(position)
+    player.prepare()
+    player.playWhenReady = wasPlaying
+}
+
+private fun serverSubtitleConfiguration(
+    plan: PlaybackPlan,
+    subtitleIndex: Int,
+): MediaItem.SubtitleConfiguration? {
+    val url = plan.subtitleUrls[subtitleIndex] ?: return null
+    val track = plan.subtitleTracks.firstOrNull { it.index == subtitleIndex }
+    return MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+        .setId("emby-subtitle-$subtitleIndex")
+        .setMimeType(subtitleMime(track?.codec))
+        .setLanguage(track?.language ?: "und")
+        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+        .build()
+}
+
+private fun savePlayerScreenshot(context: Context, bitmap: Bitmap) {
+    val filename = "Emby-${System.currentTimeMillis()}.png"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Emby")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法创建截图文件")
+        try {
+            resolver.openOutputStream(uri)?.use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法保存截图" }
+            } ?: error("无法写入截图文件")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) > 0) { "无法发布截图" }
+        } catch (error: Exception) {
+            // long：失败时撤销本次创建的媒体库记录，防止留下未发布或部分写入的图片。
+            runCatching { resolver.delete(uri, null, null) }
+            throw error
+        }
+    } else {
+        // long：旧系统保存到应用自己的相册目录，避免为了单次截图申请整库写入权限。
+        val folder = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: error("截图目录不可用")
+        check(folder.exists() || folder.mkdirs()) { "无法创建截图目录" }
+        val file = File(folder, filename)
+        try {
+            file.outputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法保存截图" }
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+    }
+}
+
+private fun localSubtitleConfiguration(context: Context, uri: Uri): MediaItem.SubtitleConfiguration {
+    // long：文档 URI 的 ID 可能没有扩展名，以提供方的显示名称判断格式，兼容下载和云盘文件。
+    val filename = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    val mime = when (context.contentResolver.getType(uri)) {
+        MimeTypes.TEXT_VTT -> MimeTypes.TEXT_VTT
+        MimeTypes.TEXT_SSA, "application/x-ass", "application/x-ssa" -> MimeTypes.TEXT_SSA
+        MimeTypes.APPLICATION_TTML -> MimeTypes.APPLICATION_TTML
+        else -> subtitleMime(filename?.substringAfterLast('.', ""))
+    }
+    return MediaItem.SubtitleConfiguration.Builder(uri)
+        .setId(LOCAL_SUBTITLE_TRACK_ID)
+        .setMimeType(mime)
+        .setLanguage("und")
+        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+        .build()
 }
 
 private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
@@ -1650,7 +1980,7 @@ private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
     else -> MimeTypes.APPLICATION_SUBRIP
 }
 
-private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SPEED }
+private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SUBTITLE_SETTINGS, SPEED }
 
 private fun applyWindowBrightness(value: Float, activity: Activity?) {
     val window = activity?.window ?: return
@@ -1689,6 +2019,7 @@ private fun PlayPauseGlyph(playing: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.playerGestures(
     onTap: () -> Unit,
@@ -1700,73 +2031,85 @@ private fun Modifier.playerGestures(
     onPressStart: () -> Unit,
     onPressMove: () -> Unit,
     onPressEnd: () -> Unit,
-): Modifier = this.pointerInput(Unit) {
-    var lastTapTime = 0L
-    var lastTapPos = Offset.Zero
-    var lastTapRatio = 0f
+): Modifier {
+    // long：播放进度与弹层状态会持续变化，手势协程读取最新回调且不打断正在进行的拖动。
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragSeek by rememberUpdatedState(onDragSeek)
+    val currentOnDragVertical by rememberUpdatedState(onDragVertical)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnPressStart by rememberUpdatedState(onPressStart)
+    val currentOnPressMove by rememberUpdatedState(onPressMove)
+    val currentOnPressEnd by rememberUpdatedState(onPressEnd)
+    return this.pointerInput(Unit) {
+        var lastTapTime = 0L
+        var lastTapPos = Offset.Zero
+        var lastTapRatio = 0f
 
-    while (true) {
-        var activeMode: DragMode = DragMode.SEEK
-        var accumulated = Offset.Zero
-        var last = Offset.Zero
-        var dragging = false
-        var downPos = Offset.Zero
+        while (true) {
+            var activeMode: DragMode = DragMode.SEEK
+            var accumulated = Offset.Zero
+            var last = Offset.Zero
+            var dragging = false
+            var downPos = Offset.Zero
 
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            downPos = down.position
-            last = down.position
-            accumulated = Offset.Zero
-            dragging = false
-            onPressStart()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                downPos = down.position
+                last = down.position
+                accumulated = Offset.Zero
+                dragging = false
+                currentOnPressStart()
 
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
-                if (!change.pressed) {
-                    onPressEnd()
-                    if (dragging) {
-                        onDragEnd()
-                    } else {
-                        val now = SystemClock.uptimeMillis()
-                        if (now - lastTapTime < 300 &&
-                            (downPos - lastTapPos).getDistance() < 120f
-                        ) {
-                            lastTapTime = 0
-                            onDoubleTap(lastTapRatio)
+                    if (!change.pressed) {
+                        currentOnPressEnd()
+                        if (dragging) {
+                            currentOnDragEnd()
                         } else {
-                            lastTapTime = now
-                            lastTapPos = downPos
-                            lastTapRatio = downPos.x / size.width.toFloat()
-                            onTap()
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastTapTime < 300 &&
+                                (downPos - lastTapPos).getDistance() < 120f
+                            ) {
+                                lastTapTime = 0
+                                currentOnDoubleTap(lastTapRatio)
+                            } else {
+                                lastTapTime = now
+                                lastTapPos = downPos
+                                lastTapRatio = downPos.x / size.width.toFloat()
+                                currentOnTap()
+                            }
                         }
+                        break
                     }
-                    break
-                }
 
-                val delta = change.position - last
-                last = change.position
-                accumulated += delta
-                if (accumulated.getDistance() > 8f) onPressMove()
+                    val delta = change.position - last
+                    last = change.position
+                    accumulated += delta
+                    if (accumulated.getDistance() > 8f) currentOnPressMove()
 
-                if (!dragging && accumulated.getDistance() > viewConfiguration.touchSlop) {
-                    dragging = true
-                    activeMode = when {
-                        abs(accumulated.x) > abs(accumulated.y) -> DragMode.SEEK
-                        down.position.x > size.width / 2f -> DragMode.VOLUME
-                        else -> DragMode.BRIGHTNESS
+                    if (!dragging && accumulated.getDistance() > viewConfiguration.touchSlop) {
+                        dragging = true
+                        activeMode = when {
+                            abs(accumulated.x) > abs(accumulated.y) -> DragMode.SEEK
+                            down.position.x > size.width / 2f -> DragMode.VOLUME
+                            else -> DragMode.BRIGHTNESS
+                        }
+                        currentOnDragStart(activeMode)
                     }
-                    onDragStart(activeMode)
-                }
 
-                if (dragging) {
-                    when (activeMode) {
-                        DragMode.SEEK -> onDragSeek(delta.x / size.width.toFloat())
-                        DragMode.VOLUME, DragMode.BRIGHTNESS ->
-                            onDragVertical(activeMode, delta.y / size.height.toFloat())
+                    if (dragging) {
+                        when (activeMode) {
+                            DragMode.SEEK -> currentOnDragSeek(delta.x / size.width.toFloat())
+                            DragMode.VOLUME, DragMode.BRIGHTNESS ->
+                                currentOnDragVertical(activeMode, delta.y / size.height.toFloat())
+                        }
+                        change.consume()
                     }
-                    change.consume()
                 }
             }
         }

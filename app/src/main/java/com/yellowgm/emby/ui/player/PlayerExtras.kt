@@ -4,16 +4,10 @@ package com.yellowgm.emby.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +30,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
@@ -44,6 +47,13 @@ import androidx.media3.common.ColorInfo
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.ui.common.formatClock
+
+internal object PlayerHudColors {
+    val panel = Color(0xFF1E2228)
+    val selected = Color(0xFF35393E)
+    val primary = Color(0xFFF5F7FA)
+    val secondary = Color(0xFFBCC1C8)
+}
 
 /** Live playback statistics pulled from the decoder's active tracks. */
 data class PlaybackStats(
@@ -144,184 +154,367 @@ fun PlayerMorePanel(
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
     externalPlayers: List<String> = emptyList(),
+    subtitleSettingsAvailable: Boolean = false,
     onOpenExternalPlayer: (String?) -> Unit = {},
-    onClose: () -> Unit,
+    onOpenSubtitleSettings: () -> Unit = {},
 ) {
+    var submenu by remember { mutableStateOf<MoreSubmenu?>(null) }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(submenu) { scrollState.scrollTo(0) }
     Column(
         modifier = modifier
-            .widthIn(min = 184.dp, max = 220.dp)
-            .heightIn(max = 360.dp)
+            .width(204.dp)
+            .heightIn(max = 420.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1E2228).copy(alpha = 0.97f))
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .verticalScroll(rememberScrollState()),
+            .background(PlayerHudColors.panel)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .verticalScroll(scrollState),
     ) {
-        if (externalPlayers.isNotEmpty()) {
-            PanelSection(title = "播放方式") {
-                ListRow(
-                    title = "用外部播放器打开",
-                    subtitle = externalPlayers.joinToString(" / ").take(40),
+        when (submenu) {
+            null -> {
+                if (externalPlayers.isNotEmpty()) {
+                    PlayerPanelActionRow(
+                        title = "外部播放器",
+                        subtitle = externalPlayers.joinToString(" / ").take(36),
+                        enabled = true,
+                        icon = { ExternalPlayerGlyph(Modifier.size(18.dp), it) },
+                        onClick = {
+                            if (externalPlayers.size == 1) onOpenExternalPlayer(externalPlayers.first())
+                            else submenu = MoreSubmenu.EXTERNAL_PLAYER
+                        },
+                    )
+                }
+                PlayerPanelActionRow(
+                    title = "画面比例",
+                    subtitle = listOf("适应", "裁剪", "拉伸").getOrElse(scaling) { "适应" },
                     enabled = true,
-                    onClick = { onOpenExternalPlayer(externalPlayers.firstOrNull()) },
+                    icon = { AspectGlyph(Modifier.size(18.dp), it) },
+                    onClick = { submenu = MoreSubmenu.SCALING },
+                )
+                PlayerPanelActionRow(
+                    title = "定时关闭",
+                    subtitle = if (timerMinutes == 0) "关闭" else "剩余约 ${timerRemainingMinutes.coerceAtLeast(1)} 分钟",
+                    enabled = true,
+                    icon = { TimerGlyph(Modifier.size(18.dp), it) },
+                    onClick = { submenu = MoreSubmenu.TIMER },
+                )
+                PlayerPanelToggleRow(
+                    title = "跳过片头/片尾",
+                    subtitle = "片头前 ${prefs.introSeconds} 秒显示跳过按钮",
+                    checked = prefs.skipIntro,
+                    icon = { SkipGlyph(Modifier.size(18.dp), it) },
+                    onClick = { onToggleSkipIntro(!prefs.skipIntro) },
+                )
+                PlayerPanelToggleRow(
+                    title = "统计信息",
+                    subtitle = "显示编码、码率和色彩信息",
+                    checked = statsVisible,
+                    icon = { StatsGlyph(Modifier.size(18.dp), it) },
+                    onClick = onToggleStats,
+                )
+                PlayerPanelActionRow(
+                    title = "字幕设置",
+                    subtitle = if (subtitleSettingsAvailable) "选择首选字幕语言" else "当前没有外挂字幕",
+                    enabled = subtitleSettingsAvailable,
+                    icon = { SubtitleGlyph(Modifier.size(18.dp), it) },
+                    onClick = onOpenSubtitleSettings,
+                )
+                PlayerPanelActionRow(
+                    title = "章节列表",
+                    subtitle = if (chapterCount > 0) "$chapterCount 个章节" else "当前媒体没有章节",
+                    enabled = chapterCount > 0,
+                    icon = { ChapterGlyph(Modifier.size(18.dp), it) },
+                    onClick = onOpenChapters,
                 )
             }
-        }
 
-        PanelSection(
-            title = "定时关闭" +
-                if (timerMinutes > 0) " · 剩余约 ${timerRemainingMinutes.coerceAtLeast(1)} 分钟" else "",
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            MoreSubmenu.TIMER -> {
+                PlayerPanelBackRow("定时关闭", onClick = { submenu = null })
                 listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
-                    ChoicePill(
-                        text = if (minutes == 0) "关闭" else "${minutes}分",
+                    PlayerPanelChoiceRow(
+                        title = if (minutes == 0) "关闭" else "${minutes} 分钟",
                         selected = timerMinutes == minutes,
-                        onClick = { onTimerSelected(minutes) },
+                        onClick = {
+                            onTimerSelected(minutes)
+                            submenu = null
+                        },
                     )
                 }
             }
-        }
 
-        PanelSection(title = "画面比例") {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            MoreSubmenu.SCALING -> {
+                PlayerPanelBackRow("画面比例", onClick = { submenu = null })
                 listOf("适应", "裁剪", "拉伸").forEachIndexed { index, label ->
-                    ChoicePill(
-                        text = label,
+                    PlayerPanelChoiceRow(
+                        title = label,
                         selected = scaling == index,
-                        onClick = { onScalingSelected(index) },
+                        onClick = {
+                            onScalingSelected(index)
+                            submenu = null
+                        },
                     )
                 }
             }
-        }
 
-        PanelSection(title = "本片设置") {
-            SwitchRow(
-                title = "跳过片头",
-                subtitle = "前 ${prefs.introSeconds} 秒显示跳过按钮",
-                checked = prefs.skipIntro,
-                onCheckedChange = { onToggleSkipIntro(it) },
-            )
-            SwitchRow(
-                title = "播放统计",
-                subtitle = "显示编码、码率、色彩等信息",
-                checked = statsVisible,
-                onCheckedChange = { onToggleStats() },
-            )
-            ListRow(
-                title = if (chapterCount > 0) "章节" else "章节",
-                subtitle = if (chapterCount > 0) "$chapterCount 个章节" else "当前媒体没有章节",
-                enabled = chapterCount > 0,
-                onClick = onOpenChapters,
-            )
-        }
-
-        TextButton(
-            onClick = onClose,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        ) {
-            Text("收起", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+            MoreSubmenu.EXTERNAL_PLAYER -> {
+                PlayerPanelBackRow("外部播放器", onClick = { submenu = null })
+                externalPlayers.forEach { player ->
+                    PlayerPanelChoiceRow(
+                        title = player,
+                        selected = false,
+                        onClick = {
+                            onOpenExternalPlayer(player)
+                            submenu = null
+                        },
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun PanelSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Text(
-            text = title,
-            color = Color.White.copy(alpha = 0.45f),
-            fontSize = 11.sp,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
+fun PlayerSpeedControl(
+    speedLabel: String,
+    modifier: Modifier = Modifier,
+    onDecrease: () -> Unit,
+    onSelect: () -> Unit,
+    onIncrease: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .width(42.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.46f))
+            .padding(vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SpeedControlAction("提高播放速度", onClick = onIncrease) {
+            Text("+", color = PlayerHudColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clickable(role = Role.Button, onClick = onSelect)
+                .semantics {
+                    contentDescription = "播放速度 $speedLabel，打开速度选项"
+                    role = Role.Button
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(speedLabel, color = PlayerHudColors.primary, fontSize = 11.sp, maxLines = 1)
+        }
+        SpeedControlAction("降低播放速度", onClick = onDecrease) {
+            Text("−", color = PlayerHudColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+fun PlayerQuickOption(
+    description: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit,
+) {
+    val tint = when {
+        !enabled -> PlayerHudColors.secondary.copy(alpha = 0.4f)
+        active -> PlayerHudColors.primary
+        else -> PlayerHudColors.secondary
+    }
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+                if (active) stateDescription = "已选中"
+                if (!enabled) stateDescription = "不可用"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        icon(tint)
+    }
+}
+
+@Composable
+private fun SpeedControlAction(
+    description: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
         content()
     }
 }
 
 @Composable
-private fun ChoicePill(text: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f)
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = text,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 46.dp)
-            .clickable { onCheckedChange(!checked) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp)
-            Text(subtitle, color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF1E2228),
-                checkedTrackColor = Color.White,
-                uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
-                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
-                uncheckedBorderColor = Color.Transparent,
-            ),
-            modifier = Modifier.padding(start = 12.dp),
-        )
-    }
-}
-
-@Composable
-private fun ListRow(
+private fun PlayerPanelActionRow(
     title: String,
     subtitle: String,
     enabled: Boolean,
+    icon: @Composable (Color) -> Unit,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
-            .clickable(enabled = enabled, onClick = onClick),
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title，$subtitle"
+                role = Role.Button
+                if (!enabled) stateDescription = "不可用"
+            }
+            .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            icon(if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.4f))
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
             Text(
                 title,
-                color = if (enabled) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.35f),
+                color = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.4f),
                 fontSize = 14.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(subtitle, color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
+            Text(
+                subtitle,
+                color = PlayerHudColors.secondary.copy(alpha = if (enabled) 0.82f else 0.36f),
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        if (enabled) {
-            Text("›", color = Color.White.copy(alpha = 0.5f), fontSize = 20.sp)
+        Text("›", color = PlayerHudColors.secondary.copy(alpha = if (enabled) 0.75f else 0.3f), fontSize = 18.sp)
+    }
+}
+
+@Composable
+private fun PlayerPanelToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    icon: @Composable (Color) -> Unit,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Switch, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title，$subtitle"
+                role = Role.Switch
+                this.selected = checked
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            icon(PlayerHudColors.primary)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = PlayerHudColors.primary, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 1)
+            Text(subtitle, color = PlayerHudColors.secondary, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(
+            Modifier
+                .size(width = 27.dp, height = 16.dp)
+                .clip(CircleShape)
+                .background(if (checked) PlayerHudColors.primary else Color.White.copy(alpha = 0.20f)),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier
+                    .padding(horizontal = 2.dp)
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) PlayerHudColors.panel else PlayerHudColors.secondary),
+            )
         }
     }
 }
+
+@Composable
+private fun PlayerPanelBackRow(title: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("‹", color = PlayerHudColors.secondary, fontSize = 22.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            title,
+            color = PlayerHudColors.primary,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun PlayerPanelChoiceRow(title: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) PlayerHudColors.selected else Color.Transparent)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = title
+                role = Role.RadioButton
+                this.selected = selected
+            }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            color = PlayerHudColors.primary,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) Text("✓", color = PlayerHudColors.primary, fontSize = 14.sp)
+    }
+}
+
+private enum class MoreSubmenu { TIMER, SCALING, EXTERNAL_PLAYER }
 
 @Composable
 fun ChapterList(
@@ -332,32 +525,33 @@ fun ChapterList(
 ) {
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .width(178.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF15171F).copy(alpha = 0.96f))
-            .heightIn(max = 360.dp)
+            .background(PlayerHudColors.panel.copy(alpha = 0.97f))
+            .heightIn(max = 340.dp)
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),
     ) {
         SectionTitle("章节")
         chapters.forEach { chapter ->
-            val active = positionMs >= chapter.startMs
+                val active = chapter == chapters.lastOrNull { it.startMs <= positionMs }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(if (active) PlayerHudColors.selected else Color.Transparent)
                     .clickable { onSeek(chapter.startMs) }
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = formatClock(chapter.startMs),
-                    color = if (active) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.55f),
+                    color = if (active) PlayerHudColors.primary else PlayerHudColors.secondary,
                     fontSize = 12.sp,
                     modifier = Modifier.width(64.dp),
                 )
                 Text(
                     text = chapter.name.ifBlank { "未命名章节" },
-                    color = if (active) MaterialTheme.colorScheme.secondary else Color.White,
+                    color = PlayerHudColors.primary,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
