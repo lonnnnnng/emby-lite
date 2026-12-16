@@ -98,6 +98,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
@@ -126,6 +127,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.yellowgm.emby.data.EmbyApi
+import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.PlaybackPrefs
@@ -169,6 +171,8 @@ class PlayerViewModel(
         val selectedSubtitleIndex: Int? = null,
         val speed: Float = 1f,
         val resumePositionMs: Long? = null,
+        val episodeQueue: List<EmbyItem> = emptyList(),
+        val episodeQueueLoading: Boolean = false,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -179,6 +183,10 @@ class PlayerViewModel(
     private var forceTranscodeNext = repository.autoTranscode.value
     private var resolveJob: Job? = null
     private var resolveRequestId = 0L
+    private var episodeQueueJob: Job? = null
+    private var loadingEpisodeQueueSeriesId: String? = null
+    private var loadedEpisodeQueueSeriesId: String? = null
+    private var episodeQueueRequestId = 0L
 
     init {
         reload(forceTranscode = repository.shouldForceTranscode())
@@ -206,6 +214,7 @@ class PlayerViewModel(
             try {
                 val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId).also { item = it }
+                loadEpisodeQueue(detail.seriesId.takeIf { detail.type == "Episode" })
                 val plan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
@@ -239,6 +248,47 @@ class PlayerViewModel(
             } catch (error: Throwable) {
                 if (requestId == resolveRequestId) {
                     _state.value = _state.value.copy(loading = false, error = error.userMessage())
+                }
+            }
+        }
+    }
+
+    private fun loadEpisodeQueue(seriesId: String?) {
+        if (seriesId.isNullOrBlank()) {
+            episodeQueueRequestId += 1
+            episodeQueueJob?.cancel()
+            loadingEpisodeQueueSeriesId = null
+            loadedEpisodeQueueSeriesId = null
+            _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = false)
+            return
+        }
+        if (loadedEpisodeQueueSeriesId == seriesId ||
+            (loadingEpisodeQueueSeriesId == seriesId && episodeQueueJob?.isActive == true)
+        ) return
+
+        episodeQueueJob?.cancel()
+        loadingEpisodeQueueSeriesId = seriesId
+        val requestId = ++episodeQueueRequestId
+        _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = true)
+        episodeQueueJob = viewModelScope.launch {
+            try {
+                val episodes = repository.episodes(seriesId)
+                    .filter { it.type == "Episode" && it.isPlayable }
+                    .sortedWith(
+                        compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }
+                            .thenBy { it.indexNumber ?: Int.MAX_VALUE },
+                    )
+                if (requestId == episodeQueueRequestId) {
+                    loadingEpisodeQueueSeriesId = null
+                    loadedEpisodeQueueSeriesId = seriesId
+                    _state.value = _state.value.copy(episodeQueue = episodes, episodeQueueLoading = false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (requestId == episodeQueueRequestId) {
+                    loadingEpisodeQueueSeriesId = null
+                    _state.value = _state.value.copy(episodeQueueLoading = false)
                 }
             }
         }
@@ -335,6 +385,7 @@ fun PlayerScreen(
     itemId: String,
     title: String,
     onBack: () -> Unit,
+    onPlayEpisode: (EmbyItem) -> Unit,
 ) {
     val vm: PlayerViewModel = viewModel(
         key = "player-$itemId",
@@ -373,8 +424,11 @@ fun PlayerScreen(
                     handle = handle,
                     itemTitle = title.ifBlank { plan.title },
                     notice = state.notice,
+                    episodeQueue = state.episodeQueue,
+                    episodeQueueLoading = state.episodeQueueLoading,
                     prefs = prefs,
                     onBack = onBack,
+                    onPlayEpisode = onPlayEpisode,
                     vm = vm,
                 )
             }
@@ -390,12 +444,27 @@ private fun PlayerStage(
     handle: PlaybackHandle,
     itemTitle: String,
     notice: String?,
+    episodeQueue: List<EmbyItem>,
+    episodeQueueLoading: Boolean,
     prefs: PlaybackPrefs,
     onBack: () -> Unit,
+    onPlayEpisode: (EmbyItem) -> Unit,
     vm: PlayerViewModel,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val currentEpisodeIndex = episodeQueue.indexOfFirst { it.id == plan.itemId }
+    val currentEpisode = episodeQueue.getOrNull(currentEpisodeIndex)
+    val previousEpisode = episodeQueue.getOrNull(currentEpisodeIndex - 1).takeIf { currentEpisodeIndex > 0 }
+    val nextEpisode = episodeQueue.getOrNull(currentEpisodeIndex + 1).takeIf { currentEpisodeIndex >= 0 }
+    val playbackTitle = currentEpisode?.let { episode ->
+        val episodeNumber = if (episode.parentIndexNumber != null && episode.indexNumber != null) {
+            "S${episode.parentIndexNumber}:E${episode.indexNumber} · "
+        } else {
+            ""
+        }
+        episodeNumber + episode.name
+    } ?: itemTitle
 
     val player = remember(handle.id) {
         val headers = mapOf(
@@ -1092,53 +1161,31 @@ private fun PlayerStage(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
+                IconButton(
+                    onClick = onBack,
                     modifier = Modifier
-                        .weight(1f)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.38f))
-                        .padding(end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(Color.Black.copy(alpha = 0.42f)),
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = itemTitle,
-                        color = PlayerHudColors.primary.copy(alpha = 0.94f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", modifier = Modifier.size(18.dp), tint = PlayerHudColors.primary)
                 }
-                if (plan.transcode) {
-                    Text(
-                        text = "转码 · ${plan.videoLabel ?: "HLS"}",
-                        color = PlayerHudColors.secondary,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .background(Color.Black.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        maxLines = 1,
-                    )
-                }
+                Spacer(Modifier.weight(1f))
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.44f))
-                        .padding(2.dp),
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TopBarIcon(
-                        description = if (miniMode) "全屏" else "小窗",
+                        description = if (miniMode) "恢复全屏播放器" else "缩小播放器",
                         onClick = { miniMode = !miniMode },
                     ) { tint ->
-                        MiniWindowGlyph(Modifier.size(20.dp), tint, expanded = miniMode)
+                        MiniWindowGlyph(Modifier.size(17.dp), tint, expanded = miniMode)
                     }
                     TopBarIcon(description = "画中画", onClick = { enterPip() }) { tint ->
-                        PictureInPictureGlyph(Modifier.size(20.dp), tint)
+                        PictureInPictureGlyph(Modifier.size(17.dp), tint)
                     }
                     TopBarIcon(
                         description = "更多播放选项",
@@ -1148,8 +1195,8 @@ private fun PlayerStage(
                             chaptersVisible = false
                         },
                     ) { tint ->
-                        Canvas(Modifier.size(20.dp)) {
-                            val r = size.width * 0.12f
+                        Canvas(Modifier.size(16.dp)) {
+                            val r = size.width * 0.10f
                             val cx = size.width / 2f
                             listOf(0.25f, 0.5f, 0.75f).forEach { ratio ->
                                 drawCircle(tint, r, Offset(cx, size.height * ratio))
@@ -1225,7 +1272,31 @@ private fun PlayerStage(
                     .padding(horizontal = 18.dp)
                     .padding(top = 12.dp, bottom = 4.dp),
             ) {
-                // Progress row: current time, thin seek bar, duration (GSY-style compact row).
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 48.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = playbackTitle,
+                        color = PlayerHudColors.primary,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (plan.transcode) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "转码 · ${plan.videoLabel ?: "HLS"}",
+                            color = PlayerHudColors.secondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                // long：片名放在进度条上方，进度与两侧操作组共享同一底栏对齐线。
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1296,17 +1367,26 @@ private fun PlayerStage(
                             .background(Color.Black.copy(alpha = 0.46f))
                             .padding(2.dp),
                     ) {
-                        ControlIconButton(
-                            label = "",
-                            description = "后退10秒",
-                            active = false,
-                            showLabel = false,
-                            onClick = {
-                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                hint = "« 10 秒"
-                            },
-                        ) { tint ->
-                            StepSeekGlyph(Modifier.size(22.dp), tint, backward = true)
+                        if (plan.seriesId.isNullOrBlank()) {
+                            ControlIconButton(
+                                label = "",
+                                description = "后退10秒",
+                                active = false,
+                                showLabel = false,
+                                onClick = {
+                                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                    hint = "« 10 秒"
+                                },
+                            ) { tint -> StepSeekGlyph(Modifier.size(21.dp), tint, backward = true) }
+                        } else {
+                            ControlIconButton(
+                                label = "",
+                                description = "上一集",
+                                active = false,
+                                showLabel = false,
+                                enabled = previousEpisode != null,
+                                onClick = { previousEpisode?.let(onPlayEpisode) },
+                            ) { tint -> EpisodeNavigationGlyph(Modifier.size(18.dp), tint, backward = true) }
                         }
                         ControlIconButton(
                             label = "",
@@ -1315,19 +1395,28 @@ private fun PlayerStage(
                             showLabel = false,
                             onClick = togglePlay,
                         ) { tint ->
-                            PlayPauseGlyph(playing = playing, modifier = Modifier.size(22.dp))
+                            PlayPauseGlyph(playing = playing, modifier = Modifier.size(18.dp))
                         }
-                        ControlIconButton(
-                            label = "",
-                            description = "快进10秒",
-                            active = false,
-                            showLabel = false,
-                            onClick = {
-                                player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs))
-                                hint = "10 秒 »"
-                            },
-                        ) { tint ->
-                            StepSeekGlyph(Modifier.size(22.dp), tint, backward = false)
+                        if (plan.seriesId.isNullOrBlank()) {
+                            ControlIconButton(
+                                label = "",
+                                description = "快进10秒",
+                                active = false,
+                                showLabel = false,
+                                onClick = {
+                                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs))
+                                    hint = "10 秒 »"
+                                },
+                            ) { tint -> StepSeekGlyph(Modifier.size(21.dp), tint, backward = false) }
+                        } else {
+                            ControlIconButton(
+                                label = "",
+                                description = "下一集",
+                                active = false,
+                                showLabel = false,
+                                enabled = nextEpisode != null,
+                                onClick = { nextEpisode?.let(onPlayEpisode) },
+                            ) { tint -> EpisodeNavigationGlyph(Modifier.size(18.dp), tint, backward = false) }
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -1339,15 +1428,14 @@ private fun PlayerStage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                     PlayerQuickOption(
-                        description = "章节列表",
-                        active = chaptersVisible,
-                        enabled = plan.chapters.isNotEmpty(),
+                        description = "弹幕",
+                        active = trackPanel == TrackPanel.DANMU,
                         onClick = {
                             morePanel = false
-                            trackPanel = TrackPanel.NONE
-                            chaptersVisible = !chaptersVisible
+                            chaptersVisible = false
+                            trackPanel = if (trackPanel == TrackPanel.DANMU) TrackPanel.NONE else TrackPanel.DANMU
                         },
-                    ) { tint -> ChapterGlyph(Modifier.size(18.dp), tint) }
+                    ) { tint -> DanmuGlyph(Modifier.size(18.dp), tint) }
                     PlayerQuickOption(
                         description = "音轨",
                         active = trackPanel == TrackPanel.AUDIO,
@@ -1360,13 +1448,24 @@ private fun PlayerStage(
                     ) { tint -> AudioTrackGlyph(Modifier.size(18.dp), tint) }
                     PlayerQuickOption(
                         description = if (selectedSubtitle == null && localSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
-                        active = trackPanel == TrackPanel.SUBTITLE || selectedSubtitle != null || localSubtitle != null,
+                        active = trackPanel == TrackPanel.SUBTITLE,
                         onClick = {
                             morePanel = false
                             chaptersVisible = false
                             trackPanel = if (trackPanel == TrackPanel.SUBTITLE) TrackPanel.NONE else TrackPanel.SUBTITLE
                         },
                     ) { tint -> SubtitleGlyph(Modifier.size(18.dp), tint) }
+                    if (episodeQueue.size > 1 || episodeQueueLoading) {
+                        PlayerQuickOption(
+                            description = "播放列表，${episodeQueue.size} 集",
+                            active = trackPanel == TrackPanel.PLAYLIST,
+                            onClick = {
+                                morePanel = false
+                                chaptersVisible = false
+                                trackPanel = if (trackPanel == TrackPanel.PLAYLIST) TrackPanel.NONE else TrackPanel.PLAYLIST
+                            },
+                        ) { tint -> PlaylistGlyph(Modifier.size(18.dp), tint) }
+                    }
                     }
                 }
             }
@@ -1461,12 +1560,26 @@ private fun PlayerStage(
             }
 
             if (trackPanel != TrackPanel.NONE) {
-                TrackPanelContent(
+                val panelModifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(end = 14.dp, bottom = 72.dp)
+                    .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp)
+                if (trackPanel == TrackPanel.PLAYLIST) {
+                    EpisodeQueuePanel(
+                        episodes = episodeQueue,
+                        currentEpisodeId = plan.itemId,
+                        loading = episodeQueueLoading,
+                        modifier = panelModifier,
+                        onSelect = { episode ->
+                            trackPanel = TrackPanel.NONE
+                            onPlayEpisode(episode)
+                        },
+                    )
+                } else {
+                    TrackPanelContent(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .windowInsetsPadding(WindowInsets.systemGestures)
-                        .padding(end = 14.dp, bottom = 72.dp)
-                        .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp),
+                        .then(panelModifier),
                     panel = trackPanel,
                     plan = plan,
                     selectedAudio = selectedAudio,
@@ -1524,6 +1637,7 @@ private fun PlayerStage(
                     },
                     onClose = { trackPanel = TrackPanel.NONE },
                 )
+                }
             }
         }
 
@@ -1638,6 +1752,11 @@ private fun TrackPanelContent(
                     onClick = onOpenSubtitleSettings,
                 )
             }
+            TrackPanel.DANMU -> {
+                PanelTitle("弹幕")
+                PanelEmpty("当前播放器暂不支持弹幕播放")
+            }
+            TrackPanel.PLAYLIST -> Unit
             TrackPanel.SPEED -> {
                 PanelTitle("播放速度")
                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
@@ -1728,7 +1847,7 @@ private fun TopBarIcon(
 ) {
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(38.dp)
             .clip(CircleShape)
             .background(surface)
             .clickable(role = Role.Button, onClick = onClick)
@@ -1813,7 +1932,7 @@ private fun ControlIconButton(
     val tint = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.35f)
     Column(
         modifier = Modifier
-            .size(44.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(if (active) PlayerHudColors.selected else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -1826,7 +1945,7 @@ private fun ControlIconButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
             content(tint)
         }
         if (showLabel) {
@@ -1980,7 +2099,7 @@ private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
     else -> MimeTypes.APPLICATION_SUBRIP
 }
 
-private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SUBTITLE_SETTINGS, SPEED }
+private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SUBTITLE_SETTINGS, SPEED, DANMU, PLAYLIST }
 
 private fun applyWindowBrightness(value: Float, activity: Activity?) {
     val window = activity?.window ?: return

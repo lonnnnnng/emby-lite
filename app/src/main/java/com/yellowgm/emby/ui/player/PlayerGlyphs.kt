@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
@@ -27,82 +28,63 @@ fun AudioTrackGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val barWidth = w * 0.13f
-        val heights = listOf(0.45f, 0.78f, 0.60f, 0.92f)
-        heights.forEachIndexed { index, ratio ->
-            val x = w * 0.08f + index * (barWidth + w * 0.10f)
-            val barHeight = h * ratio
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(x, (h - barHeight) / 2f),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-            )
+        val stemWidth = size.minDimension * 0.10f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.58f, h * 0.13f),
+            size = Size(stemWidth, h * 0.64f),
+            cornerRadius = CornerRadius(stemWidth / 2f),
+        )
+        val flag = Path().apply {
+            moveTo(w * 0.62f, h * 0.13f)
+            cubicTo(w * 0.90f, h * 0.20f, w * 0.86f, h * 0.40f, w * 0.62f, h * 0.50f)
+            lineTo(w * 0.62f, h * 0.39f)
+            cubicTo(w * 0.77f, h * 0.31f, w * 0.77f, h * 0.23f, w * 0.62f, h * 0.21f)
+            close()
         }
+        drawPath(flag, tint)
+        drawOval(
+            color = tint,
+            topLeft = Offset(w * 0.16f, h * 0.62f),
+            size = Size(w * 0.44f, h * 0.28f),
+        )
     }
 }
 
 @Composable
 fun SubtitleGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier = modifier) {
-        val stroke = size.height * 0.09f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(stroke / 2f, stroke / 2f),
-            size = Size(size.width - stroke, size.height - stroke),
-            cornerRadius = CornerRadius(size.height * 0.18f, size.height * 0.18f),
-            style = Stroke(width = stroke),
-        )
-        val lineHeight = size.height * 0.12f
-        val lineY = size.height * 0.66f
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.18f, lineY),
-            size = Size(size.width * 0.28f, lineHeight),
-            cornerRadius = CornerRadius(lineHeight / 2f, lineHeight / 2f),
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.54f, lineY),
-            size = Size(size.width * 0.28f, lineHeight),
-            cornerRadius = CornerRadius(lineHeight / 2f, lineHeight / 2f),
-        )
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = size.height * 0.085f
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(stroke / 2f, stroke / 2f),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(size.height * 0.18f),
+                style = Stroke(width = stroke),
+            )
+        }
+        Text("CC", color = tint, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
 fun MiniWindowGlyph(modifier: Modifier = Modifier, tint: Color = Color.White, expanded: Boolean = false) {
     Canvas(modifier = modifier) {
-        val stroke = size.height * 0.08f
-        if (expanded) {
-            // four corner arrows pointing outward
-            val armX = size.width * 0.28f
-            val armY = size.height * 0.28f
-            val corners = listOf(
-                Triple(Offset(0f, 0f), Offset(armX, 0f), Offset(0f, armY)),
-                Triple(Offset(size.width, 0f), Offset(size.width - armX, 0f), Offset(size.width, armY)),
-                Triple(Offset(0f, size.height), Offset(armX, size.height), Offset(0f, size.height - armY)),
-                Triple(Offset(size.width, size.height), Offset(size.width - armX, size.height), Offset(size.width, size.height - armY)),
-            )
-            corners.forEach { (corner, hEnd, vEnd) ->
-                drawLine(tint, corner, hEnd, strokeWidth = stroke)
-                drawLine(tint, corner, vEnd, strokeWidth = stroke)
-            }
-        } else {
-            // big frame with a small inner rectangle at the bottom-right
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(stroke / 2f, stroke / 2f),
-                size = Size(size.width - stroke, size.height - stroke),
-                cornerRadius = CornerRadius(size.height * 0.14f),
-                style = Stroke(width = stroke),
-            )
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(size.width * 0.52f, size.height * 0.55f),
-                size = Size(size.width * 0.38f, size.height * 0.30f),
-                cornerRadius = CornerRadius(size.height * 0.06f),
-            )
+        val stroke = size.minDimension * 0.075f
+        val edge = if (expanded) 0.14f else 0.25f
+        val arm = 0.25f
+        val right = 1f - edge
+        val bottom = 1f - edge
+        val corners = listOf(
+            Triple(Offset(size.width * edge, size.height * edge), Offset(size.width * (edge + arm), size.height * edge), Offset(size.width * edge, size.height * (edge + arm))),
+            Triple(Offset(size.width * right, size.height * edge), Offset(size.width * (right - arm), size.height * edge), Offset(size.width * right, size.height * (edge + arm))),
+            Triple(Offset(size.width * edge, size.height * bottom), Offset(size.width * (edge + arm), size.height * bottom), Offset(size.width * edge, size.height * (bottom - arm))),
+            Triple(Offset(size.width * right, size.height * bottom), Offset(size.width * (right - arm), size.height * bottom), Offset(size.width * right, size.height * (bottom - arm))),
+        )
+        corners.forEach { (corner, horizontal, vertical) ->
+            drawLine(tint, corner, horizontal, strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(tint, corner, vertical, strokeWidth = stroke, cap = StrokeCap.Round)
         }
     }
 }
@@ -361,6 +343,77 @@ fun ScreenshotGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
             center = Offset(size.width * 0.52f, size.height * 0.55f),
             style = Stroke(width = stroke),
         )
+    }
+}
+
+@Composable
+fun EpisodeNavigationGlyph(
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    backward: Boolean,
+) {
+    Canvas(modifier = modifier) {
+        val barWidth = size.width * 0.08f
+        val inset = size.width * 0.14f
+        val middle = size.height / 2f
+        val barX = if (backward) inset else size.width - inset - barWidth
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(barX, size.height * 0.18f),
+            size = Size(barWidth, size.height * 0.64f),
+            cornerRadius = CornerRadius(barWidth / 2f),
+        )
+        val triangle = Path().apply {
+            if (backward) {
+                moveTo(size.width * 0.24f, middle)
+                lineTo(size.width * 0.72f, size.height * 0.18f)
+                lineTo(size.width * 0.72f, size.height * 0.82f)
+            } else {
+                moveTo(size.width * 0.76f, middle)
+                lineTo(size.width * 0.28f, size.height * 0.18f)
+                lineTo(size.width * 0.28f, size.height * 0.82f)
+            }
+            close()
+        }
+        drawPath(triangle, tint)
+    }
+}
+
+@Composable
+fun DanmuGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
+    Canvas(modifier = modifier) {
+        val stroke = size.height * 0.08f
+        listOf(0.24f, 0.50f, 0.76f).forEach { ratio ->
+            drawCircle(tint, radius = stroke * 0.65f, center = Offset(size.width * 0.15f, size.height * ratio))
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(size.width * 0.34f, size.height * ratio - stroke / 2f),
+                size = Size(size.width * 0.56f, stroke),
+                cornerRadius = CornerRadius(stroke / 2f),
+            )
+        }
+    }
+}
+
+@Composable
+fun PlaylistGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
+    Canvas(modifier = modifier) {
+        val stroke = size.height * 0.09f
+        listOf(0.23f, 0.50f, 0.77f).forEachIndexed { index, ratio ->
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(size.width * 0.08f, size.height * ratio - stroke / 2f),
+                size = Size(size.width * if (index == 2) 0.50f else 0.56f, stroke),
+                cornerRadius = CornerRadius(stroke / 2f),
+            )
+        }
+        val path = Path().apply {
+            moveTo(size.width * 0.71f, size.height * 0.61f)
+            lineTo(size.width * 0.96f, size.height * 0.77f)
+            lineTo(size.width * 0.71f, size.height * 0.93f)
+            close()
+        }
+        drawPath(path, tint)
     }
 }
 

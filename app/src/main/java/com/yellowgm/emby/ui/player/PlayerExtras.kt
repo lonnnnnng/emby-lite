@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +48,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ColorInfo
 import com.yellowgm.emby.data.ChapterMarker
+import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.ui.common.formatClock
 
@@ -323,12 +327,12 @@ fun PlayerQuickOption(
     val tint = when {
         !enabled -> PlayerHudColors.secondary.copy(alpha = 0.4f)
         active -> PlayerHudColors.primary
-        else -> PlayerHudColors.secondary
+        else -> PlayerHudColors.primary.copy(alpha = 0.92f)
     }
     Box(
         modifier = modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(34.dp)
+            .clip(CircleShape)
             .background(if (active) Color.White.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -558,6 +562,97 @@ fun ChapterList(
             }
         }
     }
+}
+
+@Composable
+fun EpisodeQueuePanel(
+    episodes: List<EmbyItem>,
+    currentEpisodeId: String,
+    loading: Boolean,
+    modifier: Modifier = Modifier,
+    onSelect: (EmbyItem) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val currentEpisodeIndex = episodes.indexOfFirst { it.id == currentEpisodeId }
+    LaunchedEffect(currentEpisodeId, episodes) {
+        if (currentEpisodeIndex >= 0) {
+            // long：长剧集打开选集面板时将正在播放的一集移入视野，避免用户从头翻找当前位置。
+            listState.animateScrollToItem(currentEpisodeIndex + 1)
+        }
+    }
+    LazyColumn(
+        state = listState,
+        modifier = modifier
+            .width(244.dp)
+            .heightIn(max = 360.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(PlayerHudColors.panel.copy(alpha = 0.97f))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+    ) {
+        item(key = "title") {
+            Text(
+                text = "播放列表",
+                color = PlayerHudColors.primary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+        when {
+            loading -> item(key = "loading") { PlayerQueueMessage("正在加载剧集…") }
+            episodes.isEmpty() -> item(key = "empty") { PlayerQueueMessage("当前剧集列表暂不可用") }
+            else -> items(episodes, key = { it.id }) { episode ->
+                val selected = episode.id == currentEpisodeId
+                val episodeLabel = buildString {
+                    episode.parentIndexNumber?.let { append("S$it:") }
+                    episode.indexNumber?.let { append("E$it") }
+                }.ifBlank { "剧集" }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) PlayerHudColors.selected else Color.Transparent)
+                        .clickable(enabled = !selected, role = Role.Button) { onSelect(episode) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "$episodeLabel，${episode.name}"
+                            role = Role.Button
+                            this.selected = selected
+                            if (selected) stateDescription = "正在播放"
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = episodeLabel,
+                        color = if (selected) PlayerHudColors.primary else PlayerHudColors.secondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.width(48.dp),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = episode.name,
+                        color = PlayerHudColors.primary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (selected) Text("✓", color = PlayerHudColors.primary, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerQueueMessage(text: String) {
+    Text(
+        text = text,
+        color = PlayerHudColors.secondary,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+    )
 }
 
 /** Floating skip button shown during the intro / outro window. */

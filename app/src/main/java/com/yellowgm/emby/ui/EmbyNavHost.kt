@@ -220,6 +220,12 @@ private fun AppDestinations(
                     itemId = itemId,
                     title = title,
                     onBack = { navController.popBackStack() },
+                    onPlayEpisode = { episode ->
+                        navController.navigate(Routes.player(episode.id, episode.name)) {
+                            // long：切换剧集后移除旧播放器，返回键仍回到详情页而不回到上一集。
+                            popUpTo(Routes.PLAYER) { inclusive = true }
+                        }
+                    },
                 )
             }
         }
