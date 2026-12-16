@@ -69,41 +69,56 @@ fun SubtitleGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
 }
 
 @Composable
-fun MiniWindowGlyph(modifier: Modifier = Modifier, tint: Color = Color.White, expanded: Boolean = false) {
+fun FullscreenGlyph(modifier: Modifier = Modifier, tint: Color = Color.White, filled: Boolean = false) {
     Canvas(modifier = modifier) {
-        val stroke = size.minDimension * 0.075f
-        val edge = if (expanded) 0.14f else 0.25f
-        val arm = 0.25f
-        val right = 1f - edge
-        val bottom = 1f - edge
-        val corners = listOf(
-            Triple(Offset(size.width * edge, size.height * edge), Offset(size.width * (edge + arm), size.height * edge), Offset(size.width * edge, size.height * (edge + arm))),
-            Triple(Offset(size.width * right, size.height * edge), Offset(size.width * (right - arm), size.height * edge), Offset(size.width * right, size.height * (edge + arm))),
-            Triple(Offset(size.width * edge, size.height * bottom), Offset(size.width * (edge + arm), size.height * bottom), Offset(size.width * edge, size.height * (bottom - arm))),
-            Triple(Offset(size.width * right, size.height * bottom), Offset(size.width * (right - arm), size.height * bottom), Offset(size.width * right, size.height * (bottom - arm))),
-        )
-        corners.forEach { (corner, horizontal, vertical) ->
-            drawLine(tint, corner, horizontal, strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(tint, corner, vertical, strokeWidth = stroke, cap = StrokeCap.Round)
+        val stroke = size.minDimension * 0.09f
+        val horizontalInset = size.width * if (filled) 0.28f else 0.10f
+        val verticalInset = size.height * if (filled) 0.30f else 0.14f
+        val arm = size.minDimension * if (filled) -0.17f else 0.19f
+        val left = horizontalInset
+        val right = size.width - horizontalInset
+        val top = verticalInset
+        val bottom = size.height - verticalInset
+        val outline = Path().apply {
+            moveTo(left + arm, top)
+            lineTo(left, top)
+            lineTo(left, top + arm)
+            moveTo(right - arm, top)
+            lineTo(right, top)
+            lineTo(right, top + arm)
+            moveTo(left + arm, bottom)
+            lineTo(left, bottom)
+            lineTo(left, bottom - arm)
+            moveTo(right - arm, bottom)
+            lineTo(right, bottom)
+            lineTo(right, bottom - arm)
         }
+        drawPath(outline, tint, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(size.width * 0.35f, size.height * 0.35f),
+            size = Size(size.width * 0.30f, size.height * 0.30f),
+            cornerRadius = CornerRadius(stroke / 2),
+            style = Stroke(width = stroke * 0.8f),
+        )
     }
 }
 
 @Composable
 fun PictureInPictureGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
     Canvas(modifier = modifier) {
-        val stroke = size.height * 0.08f
+        val stroke = size.height * 0.115f
         drawRoundRect(
             color = tint,
-            topLeft = Offset(stroke / 2f, stroke / 2f),
-            size = Size(size.width - stroke, size.height - stroke),
-            cornerRadius = CornerRadius(size.height * 0.14f),
+            topLeft = Offset(size.width * 0.08f, size.height * 0.12f),
+            size = Size(size.width * 0.84f, size.height * 0.76f),
+            cornerRadius = CornerRadius(stroke),
             style = Stroke(width = stroke),
         )
         drawRoundRect(
             color = tint,
-            topLeft = Offset(size.width * 0.46f, size.height * 0.50f),
-            size = Size(size.width * 0.44f, size.height * 0.36f),
+            topLeft = Offset(size.width * 0.53f, size.height * 0.29f),
+            size = Size(size.width * 0.24f, size.height * 0.30f),
             cornerRadius = CornerRadius(size.height * 0.06f),
         )
     }

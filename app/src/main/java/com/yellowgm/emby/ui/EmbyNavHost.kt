@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
@@ -51,6 +52,7 @@ import com.yellowgm.emby.ui.search.SearchScreen
 import com.yellowgm.emby.ui.login.LoginScreen
 import com.yellowgm.emby.ui.player.PlayerScreen
 import com.yellowgm.emby.ui.theme.PlayerTheme
+import com.yellowgm.emby.ui.theme.SystemBarAppearance
 import com.yellowgm.emby.ui.settings.SettingsScreen
 import com.yellowgm.emby.ui.settings.SettingsPage
 import com.yellowgm.emby.ui.settings.ServersScreen
@@ -101,6 +103,8 @@ fun EmbyNavHost(repository: EmbyRepository) {
     val backStack by navController.currentBackStackEntryAsState()
     val activeRoute = backStack?.destination?.route
     val session by repository.session.collectAsStateWithLifecycle()
+    // long：竖屏播放器沿用系统状态栏，图标要按视频画布着色，离开后恢复应用主题的颜色。
+    SystemBarAppearance(dark = activeRoute == Routes.PLAYER || MaterialTheme.colorScheme.background.luminance() < 0.5f)
 
     LaunchedEffect(session) {
         val currentRoute = navController.currentBackStackEntry?.destination?.route
@@ -221,9 +225,11 @@ private fun AppDestinations(
                     title = title,
                     onBack = { navController.popBackStack() },
                     onPlayEpisode = { episode ->
-                        navController.navigate(Routes.player(episode.id, episode.name)) {
-                            // long：切换剧集后移除旧播放器，返回键仍回到详情页而不回到上一集。
-                            popUpTo(Routes.PLAYER) { inclusive = true }
+                        // long：片尾自动切集可能与用户选集同时到达，只有当前播放器可以切换一次。
+                        if (navController.currentBackStackEntry == entry) {
+                            navController.navigate(Routes.player(episode.id, episode.name)) {
+                                popUpTo(Routes.PLAYER) { inclusive = true }
+                            }
                         }
                     },
                 )

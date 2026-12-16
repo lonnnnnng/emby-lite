@@ -71,7 +71,6 @@ fun EmbyLiteTheme(content: @Composable () -> Unit) {
         Appearance.LIGHT -> false
         Appearance.DARK -> true
     }
-    SystemBarAppearance(dark)
     // long: 外观单独保存在本机，不混入账号密文或随服务器切换，重启后仍沿用个人选择。
     CompositionLocalProvider(LocalAppearance provides AppearanceState(mode) {
         mode = it
@@ -93,7 +92,7 @@ fun PlayerTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SystemBarAppearance(dark: Boolean) {
+internal fun SystemBarAppearance(dark: Boolean) {
     val view = LocalView.current
     SideEffect {
         // long: 浅底用深色状态栏图标，海报与播放器沉浸区反向切为浅色图标保持可读。

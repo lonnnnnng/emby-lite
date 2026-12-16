@@ -52,7 +52,11 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.ui.common.formatClock
 
+internal val PlayerHudButtonHeight = 42.dp
+internal val PlayerHudHorizontalMargin = 16.dp
+
 internal object PlayerHudColors {
+    val buttonSurface = Color(0x9E171F28)
     val panel = Color(0xFF1E2228)
     val selected = Color(0xFF35393E)
     val primary = Color(0xFFF5F7FA)
@@ -203,7 +207,7 @@ fun PlayerMorePanel(
                     onClick = { submenu = MoreSubmenu.TIMER },
                 )
                 PlayerPanelToggleRow(
-                    title = "跳过片头/片尾",
+                    title = "跳过片头",
                     subtitle = "片头前 ${prefs.introSeconds} 秒显示跳过按钮",
                     checked = prefs.skipIntro,
                     icon = { SkipGlyph(Modifier.size(18.dp), it) },
@@ -316,11 +320,13 @@ fun PlayerSpeedControl(
 }
 
 @Composable
-fun PlayerQuickOption(
+internal fun PlayerHudButton(
     description: String,
-    active: Boolean,
+    active: Boolean = false,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    width: androidx.compose.ui.unit.Dp = PlayerHudButtonHeight,
+    surface: Color = Color.Transparent,
     onClick: () -> Unit,
     icon: @Composable (Color) -> Unit,
 ) {
@@ -331,9 +337,9 @@ fun PlayerQuickOption(
     }
     Box(
         modifier = modifier
-            .size(34.dp)
+            .size(width = width, height = PlayerHudButtonHeight)
             .clip(CircleShape)
-            .background(if (active) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .background(if (active) Color.White.copy(alpha = 0.16f) else surface)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
