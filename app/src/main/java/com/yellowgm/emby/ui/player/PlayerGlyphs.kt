@@ -176,6 +176,7 @@ fun StepSeekGlyph(
     modifier: Modifier = Modifier,
     tint: Color = Color.White,
     backward: Boolean,
+    seconds: Int,
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -202,7 +203,7 @@ fun StepSeekGlyph(
             }
             drawPath(path, tint)
         }
-        Text("10", color = tint, fontSize = 8.sp, lineHeight = 10.sp)
+        Text(seconds.toString(), color = tint, fontSize = 8.sp, lineHeight = 10.sp)
     }
 }
 

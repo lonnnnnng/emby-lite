@@ -100,6 +100,9 @@ fun PosterCard(
     modifier: Modifier = Modifier,
     width: Dp = 118.dp,
     catalog: Boolean = false,
+    showRating: Boolean = false,
+    hideUnplayedCount: Boolean = false,
+    qualityLabel: String? = null,
 ) {
     val fraction = progressFraction(item)
     val artShape = RoundedCornerShape(if (catalog) 12.dp else 10.dp)
@@ -149,7 +152,7 @@ fun PosterCard(
             if (catalog) {
                 val count = item.userData?.unplayedItemCount ?: 0
                 val badge = when {
-                    count > 0 -> count.toString()
+                    count > 0 && !hideUnplayedCount -> count.toString()
                     item.userData?.played == true -> "✓"
                     else -> null
                 }
@@ -172,6 +175,16 @@ fun PosterCard(
                         color = Color.White,
                     )
                 }
+            }
+            if (showRating) item.communityRating?.takeIf { it > 0 }?.let { rating ->
+                Text(
+                    "★ %.1f".format(rating),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                        .background(Color.Black.copy(alpha = .72f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
             }
             if (fraction != null) {
                 LinearProgressIndicator(
@@ -204,6 +217,10 @@ fun PosterCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (qualityLabel != null) {
+            Text(qualityLabel, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

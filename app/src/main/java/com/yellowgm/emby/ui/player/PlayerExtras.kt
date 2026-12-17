@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,9 +49,11 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ColorInfo
+import coil3.compose.AsyncImage
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.PlaybackPrefs
+import com.yellowgm.emby.data.PlayerControlPreferences
 import com.yellowgm.emby.ui.common.formatClock
 
 internal val PlayerHudButtonHeight = 42.dp
@@ -155,6 +158,7 @@ fun PlayerMorePanel(
     timerRemainingMinutes: Int,
     statsVisible: Boolean,
     chapterCount: Int,
+    showChapters: Boolean,
     scaling: Int,
     modifier: Modifier = Modifier,
     onTimerSelected: (Int) -> Unit,
@@ -228,7 +232,7 @@ fun PlayerMorePanel(
                     icon = { SubtitleGlyph(Modifier.size(18.dp), it) },
                     onClick = onOpenSubtitleSettings,
                 )
-                PlayerPanelActionRow(
+                if (showChapters) PlayerPanelActionRow(
                     title = "章节列表",
                     subtitle = if (chapterCount > 0) "$chapterCount 个章节" else "当前媒体没有章节",
                     enabled = chapterCount > 0,
@@ -349,6 +353,41 @@ internal fun PlayerHudButton(
         contentAlignment = Alignment.Center,
     ) {
         icon(tint)
+    }
+}
+
+@Composable
+internal fun PlayerCenterControls(
+    modifier: Modifier,
+    safety: PlayerGestureSafety,
+    controls: PlayerControlPreferences,
+    pauseAction: Boolean,
+    onPlay: () -> Unit,
+    onSeek: (Boolean) -> Unit,
+) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (controls.showSideButtons) {
+            PlayerHudButton(
+                "快退 ${controls.rewindSeconds} 秒", surface = PlayerHudColors.buttonSurface,
+                modifier = safety.control(), onClick = { onSeek(true) },
+            ) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = true, seconds = controls.rewindSeconds) }
+        }
+        if (controls.showCenterButton) {
+            PlayerHudButton(
+                if (pauseAction) "暂停" else "播放", surface = PlayerHudColors.buttonSurface,
+                modifier = safety.control(), onClick = onPlay,
+            ) { tint ->
+                if (pauseAction) PauseGlyph(Modifier.size(18.dp), tint) else PlayGlyph(Modifier.size(18.dp), tint)
+            }
+        } else {
+            Spacer(Modifier.width(PlayerHudButtonHeight))
+        }
+        if (controls.showSideButtons) {
+            PlayerHudButton(
+                "快进 ${controls.forwardSeconds} 秒", surface = PlayerHudColors.buttonSurface,
+                modifier = safety.control(), onClick = { onSeek(false) },
+            ) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = false, seconds = controls.forwardSeconds) }
+        }
     }
 }
 
@@ -541,7 +580,7 @@ fun ChapterList(
 ) {
     Column(
         modifier = modifier
-            .width(178.dp)
+            .width(if (chapters.any { it.imageUrl != null }) 252.dp else 178.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(PlayerHudColors.panel.copy(alpha = 0.97f))
             .heightIn(max = 340.dp)
@@ -550,7 +589,7 @@ fun ChapterList(
     ) {
         SectionTitle("章节")
         chapters.forEach { chapter ->
-                val active = chapter == chapters.lastOrNull { it.startMs <= positionMs }
+            val active = chapter == chapters.lastOrNull { it.startMs <= positionMs }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -559,6 +598,13 @@ fun ChapterList(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                chapter.imageUrl?.let { url ->
+                    AsyncImage(
+                        model = url, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(58.dp, 34.dp).clip(RoundedCornerShape(4.dp)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     text = formatClock(chapter.startMs),
                     color = if (active) PlayerHudColors.primary else PlayerHudColors.secondary,

@@ -1,6 +1,7 @@
 package com.yellowgm.emby.ui.detail
 
 import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.ui.Routes
 import org.junit.Assert.assertEquals
@@ -19,6 +20,7 @@ class EpisodeSelectionTest {
         val selected = episode("second", 2, 3, position = 300)
         val seasons = groupSeasons(listOf(selected, episode("first", 1, 1, 120), episode("other", 2, 1, 400)))
         assertEquals("detail/series?episodeId=second", Routes.detail(selected))
+        assertEquals("detail/second", Routes.detail(selected, EpisodeDestination.EPISODE))
         assertEquals(selected, selectPlayTarget(seasons.values.flatten(), selected.id))
         assertEquals(selected, selectPlayTarget(seasons.getValue(2), selected.id))
         assertEquals("first", selectPlayTarget(seasons.getValue(1), selected.id)?.id)

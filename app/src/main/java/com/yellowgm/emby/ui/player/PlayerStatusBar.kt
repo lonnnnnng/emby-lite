@@ -40,17 +40,23 @@ private data class PlayerStatus(
 )
 
 @Composable
-internal fun PlayerStatusBar(modifier: Modifier = Modifier) {
+internal fun PlayerStatusBar(
+    showTime: Boolean,
+    showSpeed: Boolean,
+    showBattery: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
-    val status by produceState(PlayerStatus(), context) {
-        val battery = context.getSystemService(BatteryManager::class.java)
+    val status by produceState(PlayerStatus(), context, showSpeed, showBattery) {
+        val battery = if (showBattery) context.getSystemService(BatteryManager::class.java) else null
         val timeFormat = DateFormat.getTimeFormat(context)
-        var lastRx = TrafficStats.getTotalRxBytes()
+        val uid = context.applicationInfo.uid
+        var lastRx = if (showSpeed) TrafficStats.getUidRxBytes(uid) else -1L
         var lastSample = SystemClock.elapsedRealtime()
         while (true) {
             val now = SystemClock.elapsedRealtime()
-            val received = TrafficStats.getTotalRxBytes()
-            // long：以实际采样间隔换算设备接收速率，避免后台调度延迟或计数重置造成网速跳变。
+            val received = if (showSpeed) TrafficStats.getUidRxBytes(uid) else -1L
+            // long：只计本应用接收量，避免其他应用下载让播放器的缓冲速度看起来偏高。
             val rate = if (now > lastSample && lastRx >= 0 && received >= lastRx) {
                 (received - lastRx) * 1_000 / (now - lastSample)
             } else {
@@ -74,18 +80,18 @@ internal fun PlayerStatusBar(modifier: Modifier = Modifier) {
         ),
     ) {
         val clockAlignment = if (maxWidth < 360.dp) Alignment.TopStart else Alignment.TopCenter
-        StatusText(status.time, Modifier.align(clockAlignment).padding(top = 2.dp))
+        if (showTime) StatusText(status.time, Modifier.align(clockAlignment).padding(top = 2.dp))
         Row(
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            StatusText(formatNetworkRate(status.bytesPerSecond))
-            StatusText(
+            if (showSpeed) StatusText(formatNetworkRate(status.bytesPerSecond))
+            if (showBattery) StatusText(
                 status.battery?.let { "$it%" } ?: "—",
                 Modifier.semantics { contentDescription = status.battery?.let { "电量 $it%" } ?: "电量未知" },
             )
-            Canvas(Modifier.size(width = 15.dp, height = 8.dp)) {
+            if (showBattery) Canvas(Modifier.size(width = 15.dp, height = 8.dp)) {
                 val stroke = 1.dp.toPx()
                 val bodyWidth = size.width - 3.dp.toPx()
                 val tint = PlayerHudColors.primary

@@ -42,7 +42,7 @@ import com.yellowgm.emby.ui.common.userMessage
 fun FavoritesScreen(
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onOpenDetail: (id: String) -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
     onPlay: (id: String, title: String) -> Unit,
 ) {
     var loading by remember { mutableStateOf(true) }
@@ -113,9 +113,9 @@ fun FavoritesScreen(
                             posterUrl = repository.posterUrl(item),
                             onClick = {
                                 when {
-                                    item.type == "Series" || item.type == "Season" -> onOpenDetail(item.id)
+                                    item.type in setOf("Episode", "Series", "Season") -> onOpenDetail(item)
                                     item.isPlayable -> onPlay(item.id, item.name)
-                                    else -> onOpenDetail(item.id)
+                                    else -> onOpenDetail(item)
                                 }
                             },
                         )

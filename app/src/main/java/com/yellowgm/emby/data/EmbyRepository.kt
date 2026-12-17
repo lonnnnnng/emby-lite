@@ -7,6 +7,8 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 
 internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>): EmbyItem? {
@@ -90,9 +92,13 @@ class EmbyRepository(
 
     private val _playbackPrefs = MutableStateFlow(PlaybackPrefs())
     val playbackPrefs: StateFlow<PlaybackPrefs> = _playbackPrefs.asStateFlow()
+    private val _mediaPreferences = MutableStateFlow(MediaPreferences())
+    val mediaPreferences: StateFlow<MediaPreferences> = _mediaPreferences.asStateFlow()
+    private val preferenceWrites = Mutex()
 
     init {
         scope.launch {
+            _mediaPreferences.value = runCatching { store.mediaPreferences() }.getOrDefault(MediaPreferences())
             val stored = try {
                 store.read()
             } catch (cancelled: CancellationException) {
@@ -295,7 +301,7 @@ class EmbyRepository(
                 (account.serverUrl == session.serverUrl || account.routes.any { it.url == session.serverUrl })
         }?.id ?: StoredAccount.idOf(session.serverUrl, session.userId)
 
-    private fun currentAccountId(): String? = _session.value?.let(::accountIdForSession)
+    fun currentAccountId(): String? = _session.value?.let(::accountIdForSession)
 
     /** Mirrors the active session into the API layer so identity headers can be injected. */
     private fun publish(session: Session?) {
@@ -420,9 +426,42 @@ class EmbyRepository(
 
     /** Applies a preference change and persists every field. */
     suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
-        val next = transform(_playbackPrefs.value)
-        _playbackPrefs.value = next
-        store.savePlaybackPrefs(next)
+        preferenceWrites.withLock {
+            val next = transform(_playbackPrefs.value)
+            store.savePlaybackPrefs(next)
+            _playbackPrefs.value = next
+        }
+    }
+
+    fun updateMediaPreferences(transform: (MediaPreferences) -> MediaPreferences) {
+        scope.launch {
+            preferenceWrites.withLock {
+                val next = transform(_mediaPreferences.value)
+                store.saveMediaPreferences(next)
+                _mediaPreferences.value = next
+            }
+        }
+    }
+
+    suspend fun libraryView(accountId: String, libraryId: String): LibraryViewPreference? =
+        if (_mediaPreferences.value.rememberLibraryView) store.libraryView(accountId, libraryId) else null
+
+    fun saveLibraryView(accountId: String, libraryId: String, value: LibraryViewPreference) {
+        scope.launch {
+            preferenceWrites.withLock {
+                if (_mediaPreferences.value.rememberLibraryView) store.saveLibraryView(accountId, libraryId, value)
+            }
+        }
+    }
+
+    fun searchHistory(accountId: String) = store.searchHistory(accountId)
+
+    fun recordSearch(accountId: String, query: String) {
+        scope.launch { preferenceWrites.withLock { store.recordSearch(accountId, query) } }
+    }
+
+    fun clearSearchHistory(accountId: String) {
+        scope.launch { preferenceWrites.withLock { store.clearSearchHistory(accountId) } }
     }
 
     suspend fun setAutoTranscode(enabled: Boolean) {
@@ -542,7 +581,7 @@ class EmbyRepository(
             append(personId)
             append("/Images/Primary?maxHeight=")
             append(maxHeight)
-            append("&quality=90&api_key=")
+            append("&quality=${_mediaPreferences.value.imageQuality.serverValue}&api_key=")
             append(session.token)
             if (!tag.isNullOrBlank()) {
                 append("&tag=")
@@ -591,26 +630,11 @@ class EmbyRepository(
         }
     }
 
-    /** Tile image URL for the scrub preview. */
-    fun trickplayTileUrl(itemId: String, width: Int, tileIndex: Int): String? {
-        val session = _session.value ?: return null
-        return buildString {
-            append(session.serverUrl)
-            append("/Videos/")
-            append(itemId)
-            append("/Trickplay/")
-            append(width)
-            append("/")
-            append(tileIndex)
-            append(".jpg?api_key=")
-            append(session.token)
-        }
-    }
+    suspend fun thumbnailSet(session: Session, plan: PlaybackPlan): ThumbnailSet =
+        api.thumbnailSet(session, plan.itemId, plan.mediaSourceId)
 
-    suspend fun trickplayInfo(itemId: String, width: Int = 320): TrickplayInfo? {
-        val session = _session.value ?: return null
-        return api.trickplayInfo(session, itemId, width)
-    }
+    fun thumbnailUrl(session: Session, plan: PlaybackPlan, frame: ThumbnailFrame): String =
+        api.thumbnailUrl(session, plan.itemId, plan.mediaSourceId, frame)
 
     /** Warms the next episode's stream so the following play starts faster. */
     fun prefetchNextEpisode(currentItemId: String, seriesId: String?) {
@@ -674,7 +698,7 @@ class EmbyRepository(
     suspend fun item(itemId: String): EmbyItem = api.item(requireSession(), itemId)
 
     suspend fun search(query: String): List<EmbyItem> =
-        api.search(requireSession(), query.trim()).items
+        api.search(requireSession(), query.trim(), includeQuality = _mediaPreferences.value.showSearchQuality).items
 
     suspend fun favorites(): List<EmbyItem> = api.favorites(requireSession()).items
 
@@ -718,6 +742,7 @@ class EmbyRepository(
         subtitleStreamIndex: Int? = null,
         prefs: PlaybackPrefs = _playbackPrefs.value,
         session: Session = requireSession(),
+        mediaSourceId: String? = null,
     ): PlaybackPlan {
         ensureCapabilities(session)
         val bitrate = when {
@@ -728,105 +753,145 @@ class EmbyRepository(
         var playSessionId: String? = null
         var releaseSession = false
         try {
-            val playback = api.playbackInfo(
-                session = session,
-                itemId = item.id,
-                forceTranscode = forceTranscode,
-                maxBitrate = bitrate,
-                audioStreamIndex = audioStreamIndex,
-                subtitleStreamIndex = subtitleStreamIndex,
-                maxHeight = prefs.preferredHeight.takeIf { it > 0 },
+            suspend fun negotiate(audioIndex: Int?, sourceId: String? = null) = api.playbackInfo(
+                session = session, itemId = item.id, forceTranscode = forceTranscode,
+                maxBitrate = bitrate, audioStreamIndex = audioIndex,
+                // long：文本字幕由客户端渲染；转码时保留同一字幕偏好，但不要求 Emby 烧录到画面。
+                maxHeight = prefs.preferredHeight.takeIf { it > 0 }, mediaSourceId = sourceId,
             )
+            val selectedId = mediaSourceId ?: item.mediaSources.preferredVersion(prefs.options.versionPreference)
+                ?.id?.takeIf { prefs.options.versionPreference != VersionPreference.SERVER }
+            var playback = negotiate(audioStreamIndex, selectedId)
             playSessionId = playback.playSessionId
             releaseSession = forceTranscode || !playSessionId.isNullOrBlank()
-            val source = playback.mediaSources.firstOrNull()
-                ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
+            // long：手动版本与转码重试都需要同一片源，不能把另一版本的轨道索引和播放进度套进来。
+            var source = (if (selectedId == null) {
+                playback.mediaSources.preferredVersion(prefs.options.versionPreference)
+            } else {
+                playback.mediaSources.firstOrNull { it.id == selectedId }
+            }) ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
             releaseSession = releaseSession || source.transcodingUrl != null
-        val canDirectPlay = source.supportsDirectPlay && !forceTranscode
-        val directUrl = api.directStreamUrl(session, item.id, source.id, playback.playSessionId, source.etag)
-        val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
-        // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
-        // directly (like Emby clients' strmDirectLinkPlay) avoids a pointless transcode that
-        // many servers fail to start.
-        val directLink = source.path?.takeIf {
-            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-        }
-        val url = when {
-            directLink != null && !forceTranscode -> directLink
-            canDirectPlay || transcodeUrl == null -> directUrl
-            else -> transcodeUrl
-        }
-        val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
-        val videoLabel = video?.let { stream ->
-            buildString {
-                stream.codec?.uppercase()?.let { append(it) }
-                if (stream.width != null && stream.height != null) {
-                    if (isNotEmpty()) append(' ')
-                    append("${stream.width}x${stream.height}")
+            val sourceAudio = source.mediaStreams.filter { it.type == "Audio" }
+                .ifEmpty { item.mediaSources.firstOrNull { it.id == source.id }?.mediaStreams.orEmpty().filter { it.type == "Audio" } }
+            val requestedAudio = audioStreamIndex ?: preferredLanguageTrack(
+                sourceAudio, prefs.audioLanguage, MediaStream::language,
+            )?.index
+            if (source.transcodingUrl != null && (forceTranscode || !source.supportsDirectPlay) &&
+                (forceTranscode || source.path?.isRemoteLink() != true) && requestedAudio != null &&
+                requestedAudio != audioStreamIndex && requestedAudio != source.defaultAudioStreamIndex
+            ) {
+                // long：转码流通常只保留一条音轨，需要在服务器协商阶段指定原始轨道索引，并锁定同一片源。
+                val preferred = try {
+                    negotiate(requestedAudio, source.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // long：不能重协商首选轨时还可以播放原转码流，语言偏好失败不能阻断开播。
+                    null
                 }
-            }.ifBlank { null }
-        }
-        val audioTracks = source.mediaStreams
-            .filter { it.type == "Audio" }
-            .mapIndexed { position, stream -> stream.toTrackOption(position + 1) }
+                val preferredSource = preferred?.mediaSources?.firstOrNull { it.id == source.id }
+                if (preferred != null && preferredSource?.transcodingUrl != null) {
+                    if (preferred.playSessionId != playSessionId) schedulePlaybackRelease(session, playSessionId)
+                    playback = preferred
+                    playSessionId = preferred.playSessionId
+                    source = preferredSource
+                } else if (preferred?.playSessionId != playSessionId) {
+                    schedulePlaybackRelease(session, preferred?.playSessionId)
+                }
+            }
+            val canDirectPlay = source.supportsDirectPlay && !forceTranscode
+            val directUrl = api.directStreamUrl(session, item.id, source.id, playback.playSessionId, source.etag)
+            val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
+            // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
+            // directly (like Emby clients' strmDirectLinkPlay) avoids a pointless transcode that
+            // many servers fail to start.
+            val directLink = source.path?.takeIf { it.isRemoteLink() }
+            val transcode = !(directLink != null && !forceTranscode) && !canDirectPlay && transcodeUrl != null
+            val url = when {
+                directLink != null && !forceTranscode -> directLink
+                canDirectPlay || transcodeUrl == null -> directUrl
+                else -> transcodeUrl
+            }
+            val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
+            val videoLabel = video?.let { stream ->
+                buildString {
+                    stream.codec?.uppercase()?.let { append(it) }
+                    if (stream.width != null && stream.height != null) {
+                        if (isNotEmpty()) append(' ')
+                        append("${stream.width}x${stream.height}")
+                    }
+                }.ifBlank { null }
+            }
+            val audioTracks = source.mediaStreams
+                .filter { it.type == "Audio" }
+                .mapIndexed { position, stream -> stream.toTrackOption(position + 1) }
 
-        val subtitleStreams = source.mediaStreams.filter { it.type == "Subtitle" }
-        val subtitleTracks = subtitleStreams.mapIndexed { position, stream ->
-            stream.toTrackOption(position + 1)
-        }
-        val subtitleUrls = subtitleStreams
-            .filter { it.isTextSubtitleStream }
-            .associate { stream ->
-                val format = if (stream.codec?.lowercase() in setOf("webvtt", "vtt")) "vtt" else "srt"
-                stream.index to api.subtitleUrl(session, item.id, source.id, stream.index, format)
+            val subtitleStreams = source.mediaStreams.filter { it.type == "Subtitle" }
+            val subtitleTracks = subtitleStreams.mapIndexed { position, stream ->
+                stream.toTrackOption(position + 1)
+            }
+            val subtitleUrls = subtitleStreams
+                .filter { it.isTextSubtitleStream }
+                .associate { stream ->
+                    val format = if (stream.codec?.lowercase() in setOf("webvtt", "vtt")) "vtt" else "srt"
+                    stream.index to api.subtitleUrl(session, item.id, source.id, stream.index, format)
+                }
+
+            val itemChapters = item.chapters.takeIf { item.mediaSources.isEmpty() || item.mediaSources.first().id == source.id }
+                .orEmpty()
+            val sourceChapters = source.chapters.ifEmpty { itemChapters }
+            val chapters = sourceChapters.mapIndexed { ordinal, chapter ->
+                // long：章节图跟随 Emby 的章节索引，进度条预览图开关不影响章节面板。
+                val imageChapter = chapter.takeIf { !it.imageTag.isNullOrBlank() } ?: itemChapters.firstOrNull {
+                    it.startPositionTicks == chapter.startPositionTicks && !it.imageTag.isNullOrBlank()
+                }
+                val image = imageChapter?.imageTag?.let { tag ->
+                    val index = imageChapter.chapterIndex ?: itemChapters.indexOf(imageChapter).takeIf { it >= 0 } ?: ordinal
+                    taggedImageUrl(session, item.id, "Chapter/$index", 240, tag)
+                }
+                ChapterMarker(
+                    startMs = ticksToMs(chapter.startPositionTicks),
+                    name = chapter.name?.takeIf { it.isNotBlank() } ?: "",
+                    imageUrl = image,
+                )
             }
 
-        val chapters = source.chapters.map { chapter ->
-            ChapterMarker(
-                startMs = ticksToMs(chapter.startPositionTicks),
-                name = chapter.name?.takeIf { it.isNotBlank() } ?: "",
+            val markers = sourceChapters + itemChapters
+            val intro = markers.introBoundsMs()
+            val durationMs = ticksToMs(source.runTimeTicks?.takeIf { it > 0 } ?: item.runTimeTicks ?: 0)
+
+            return PlaybackPlan(
+                itemId = item.id,
+                seriesId = item.seriesId,
+                title = item.name,
+                url = url,
+                isHls = url.contains(".m3u8", ignoreCase = true),
+                transcode = transcode,
+                mediaSourceId = source.id,
+                playSessionId = playback.playSessionId,
+                startPositionMs = resumeStartMs(
+                    resumeTicks = item.userData?.playbackPositionTicks ?: 0,
+                    durationMs = durationMs,
+                ),
+                durationMs = durationMs,
+                videoLabel = videoLabel,
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+                initialAudioIndex = if (transcode) source.defaultAudioStreamIndex ?: requestedAudio else requestedAudio
+                    ?: source.defaultAudioStreamIndex,
+                defaultSubtitleIndex = if (subtitleStreamIndex != null) subtitleStreamIndex.takeIf { it >= 0 } else preferredLanguageTrack(
+                    subtitleTracks.filter(TrackOption::isText), prefs.subtitleLanguage, TrackOption::language,
+                )?.index ?: source.defaultSubtitleStreamIndex?.takeIf { it >= 0 },
+                subtitleUrls = subtitleUrls,
+                chapters = chapters,
+                container = source.container,
+                videoWidth = video?.width,
+                videoHeight = video?.height,
+                introStartMs = intro?.first,
+                introEndMs = intro?.second,
+                creditsStartMs = markers.firstOrNull { it.markerType.equals("CreditsStart", true) }
+                    ?.let { ticksToMs(it.startPositionTicks) },
             )
-        }
-
-        // Emby's media-segment feature records where the intro and credits are.
-        val segments = try {
-            api.segments(session, item.id)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val introSegment = segments.firstOrNull { it.type.equals("Intro", true) }
-        val creditsSegment = segments.firstOrNull { it.type.equals("Outro", true) }
-            ?: segments.firstOrNull { it.type.equals("Credits", true) }
-
-        return PlaybackPlan(
-            itemId = item.id,
-            seriesId = item.seriesId,
-            title = item.name,
-            url = url,
-            isHls = url.contains(".m3u8", ignoreCase = true),
-            transcode = !canDirectPlay,
-            mediaSourceId = source.id,
-            playSessionId = playback.playSessionId,
-            startPositionMs = resumeStartMs(
-                resumeTicks = item.userData?.playbackPositionTicks ?: 0,
-                durationMs = ticksToMs(item.runTimeTicks ?: source.runTimeTicks ?: 0),
-            ),
-            durationMs = ticksToMs(item.runTimeTicks ?: source.runTimeTicks ?: 0),
-            videoLabel = videoLabel,
-            audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks,
-            defaultSubtitleIndex = source.defaultSubtitleStreamIndex,
-            subtitleUrls = subtitleUrls,
-            chapters = chapters,
-            container = source.container,
-            videoWidth = video?.width,
-            videoHeight = video?.height,
-            introStartMs = introSegment?.startTicks?.let { ticksToMs(it) },
-            introEndMs = introSegment?.endTicks?.let { ticksToMs(it) },
-            creditsStartMs = creditsSegment?.startTicks?.let { ticksToMs(it) },
-        )
         } catch (cancelled: CancellationException) {
             if (releaseSession) schedulePlaybackRelease(session, playSessionId)
             throw cancelled
@@ -840,6 +905,9 @@ class EmbyRepository(
         if (playSessionId.isNullOrBlank()) return
         scope.launch { runCatching { api.releaseTranscoding(session, playSessionId) } }
     }
+
+    private fun String.isRemoteLink(): Boolean = startsWith("http://", ignoreCase = true) ||
+        startsWith("https://", ignoreCase = true)
 
     fun posterUrl(item: EmbyItem, maxHeight: Int = 480, accountId: String? = null): String? {
         val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
@@ -855,7 +923,7 @@ class EmbyRepository(
             append(imageItemId)
             append("/Images/Primary?maxHeight=")
             append(maxHeight)
-            append("&quality=90&api_key=")
+            append("&quality=${_mediaPreferences.value.imageQuality.serverValue}&api_key=")
             append(session.token)
             if (tag != null) {
                 append("&tag=")
@@ -875,13 +943,40 @@ class EmbyRepository(
 
     fun previewImageUrl(item: EmbyItem, maxHeight: Int = 480, accountId: String? = null): String? {
         // long：分集优先用自身画面，整部影视则用横向背景，服务端缺图时回退主海报。
-        val backdrop = item.backdropImageTags.firstOrNull()
-        if (backdrop.isNullOrBlank() || (item.type == "Episode" && item.primaryImageTag != null)) {
-            return posterUrl(item, maxHeight, accountId)
-        }
-        val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
-        return "${session.serverUrl}/Items/${item.id}/Images/Backdrop/0?maxHeight=$maxHeight&quality=90&api_key=${session.token}&tag=$backdrop"
+        if (item.type == "Episode" && item.primaryImageTag != null) return posterUrl(item, maxHeight, accountId)
+        return backdropImageUrl(item, maxHeight, accountId) ?: posterUrl(item, maxHeight, accountId)
     }
+
+    fun backdropImageUrl(item: EmbyItem, maxHeight: Int, accountId: String? = null): String? {
+        val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
+        val own = item.backdropImageTags.firstOrNull()?.takeIf(String::isNotBlank)
+        val inherited = item.parentBackdropImageTags.firstOrNull()?.takeIf(String::isNotBlank)
+        val (id, tag) = when {
+            own != null -> item.id to own
+            inherited != null && item.parentBackdropItemId != null -> item.parentBackdropItemId to inherited
+            else -> return null
+        }
+        return taggedImageUrl(session, id, "Backdrop/0", maxHeight, tag)
+    }
+
+    fun logoUrl(item: EmbyItem): String? {
+        val session = _session.value ?: return null
+        val tag = item.imageTags["Logo"]?.takeIf(String::isNotBlank) ?: return null
+        return taggedImageUrl(session, item.id, "Logo", 260, tag)
+    }
+
+    internal fun ownDetailArtwork(item: EmbyItem, preferPoster: Boolean): String? {
+        val session = _session.value ?: return null
+        val poster = item.primaryImageTag?.takeIf(String::isNotBlank)?.let { "Primary" to it }
+        val backdrop = item.backdropImageTags.firstOrNull()?.takeIf(String::isNotBlank)?.let { "Backdrop/0" to it }
+            ?: item.imageTags["Thumb"]?.takeIf(String::isNotBlank)?.let { "Thumb" to it }
+        val (type, tag) = (if (preferPoster) poster ?: backdrop else backdrop ?: poster) ?: return null
+        return taggedImageUrl(session, item.id, type, 1200, tag)
+    }
+
+    private fun taggedImageUrl(session: Session, itemId: String, type: String, height: Int, tag: String): String =
+        "${session.serverUrl}/Items/$itemId/Images/$type?maxHeight=$height" +
+            "&quality=${_mediaPreferences.value.imageQuality.serverValue}&api_key=${session.token}&tag=$tag"
 
     fun detailGalleryUrls(item: EmbyItem, maxHeight: Int = 720): List<String> {
         val session = _session.value ?: return emptyList()
@@ -900,23 +995,7 @@ class EmbyRepository(
 
         // long：相册优先展示横向缩略图与多个背景图，避免把竖版主海报裁切后误作剧照。
         return gallery.map { image ->
-            buildString {
-                append(session.serverUrl)
-                append("/Items/")
-                append(item.id)
-                append("/Images/")
-                append(image.type)
-                if (image.type != "Primary") {
-                    append('/')
-                    append(image.index)
-                }
-                append("?maxHeight=")
-                append(maxHeight)
-                append("&quality=90&api_key=")
-                append(session.token)
-                append("&tag=")
-                append(image.tag)
-            }
+            taggedImageUrl(session, item.id, "${image.type}/${image.index}", maxHeight, image.tag)
         }
     }
 
@@ -1038,6 +1117,7 @@ class EmbyRepository(
             codec = codec,
             isDefault = isDefault,
             isText = isTextSubtitleStream,
+            isExternal = isExternal,
         )
     }
 

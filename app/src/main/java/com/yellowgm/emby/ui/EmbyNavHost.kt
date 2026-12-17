@@ -3,8 +3,21 @@ package com.yellowgm.emby.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.selection.selectable
@@ -35,13 +48,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.StartupPage
 import com.yellowgm.emby.ui.accounts.AddAccountScreen
 import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
@@ -52,6 +68,8 @@ import com.yellowgm.emby.ui.search.SearchScreen
 import com.yellowgm.emby.ui.login.LoginScreen
 import com.yellowgm.emby.ui.player.PlayerScreen
 import com.yellowgm.emby.ui.theme.PlayerTheme
+import com.yellowgm.emby.ui.theme.LocalAppearance
+import com.yellowgm.emby.ui.theme.PageTransition
 import com.yellowgm.emby.ui.theme.SystemBarAppearance
 import com.yellowgm.emby.ui.settings.SettingsScreen
 import com.yellowgm.emby.ui.settings.SettingsPage
@@ -63,7 +81,7 @@ object Routes {
     const val BROWSE = "browse"
     const val LIBRARY = "library/{libraryId}?title={title}&type={type}"
     const val DETAIL = "detail/{itemId}?episodeId={episodeId}"
-    const val PLAYER = "player/{itemId}?title={title}"
+    const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
     const val SETTINGS = "settings"
     const val SERVERS = "servers"
     const val SEARCH = "search"
@@ -73,28 +91,32 @@ object Routes {
     const val PERSON = "person/{personId}?name={name}"
 
     fun library(libraryId: String, title: String, type: String): String {
-        val encodedTitle = URLEncoder.encode(title, "UTF-8")
-        val encodedType = URLEncoder.encode(type, "UTF-8")
+        val encodedTitle = encodeArgument(title)
+        val encodedType = encodeArgument(type)
         return "library/$libraryId?title=$encodedTitle&type=$encodedType"
     }
 
     fun detail(itemId: String): String = "detail/$itemId"
 
-    fun detail(item: EmbyItem): String {
-        // long：续播卡指向分集，详情展示整剧。只传标识，实际进度仍由当前账号从服务器读取。
+    fun detail(item: EmbyItem, destination: EpisodeDestination = EpisodeDestination.SERIES): String {
+        // long：打开整剧时保留目标集，详情页可以恢复到该季和该集。
         val seriesId = item.seriesId?.takeIf { it.isNotBlank() && item.type == "Episode" }
-        return if (seriesId == null) detail(item.id) else "${detail(seriesId)}?episodeId=${item.id}"
+        return if (seriesId == null || destination == EpisodeDestination.EPISODE) detail(item.id)
+        else "${detail(seriesId)}?episodeId=${item.id}"
     }
 
     fun person(personId: String, name: String): String {
-        val encodedName = URLEncoder.encode(name, "UTF-8")
+        val encodedName = encodeArgument(name)
         return "person/$personId?name=$encodedName"
     }
 
-    fun player(itemId: String, title: String): String {
-        val encodedTitle = URLEncoder.encode(title, "UTF-8")
-        return "player/$itemId?title=$encodedTitle"
+    fun player(itemId: String, title: String, sourceId: String? = null): String {
+        val encodedTitle = encodeArgument(title)
+        return "player/$itemId?title=$encodedTitle" + sourceId?.let { "&sourceId=${encodeArgument(it)}" }.orEmpty()
     }
+
+    // long：Navigation 使用 URI 解码，空格必须编码为 %20，片名中的原始加号才会正确保留。
+    private fun encodeArgument(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 }
 
 @Composable
@@ -103,6 +125,10 @@ fun EmbyNavHost(repository: EmbyRepository) {
     val backStack by navController.currentBackStackEntryAsState()
     val activeRoute = backStack?.destination?.route
     val session by repository.session.collectAsStateWithLifecycle()
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val startRoute = rememberSaveable { if (session == null) Routes.LOGIN else media.startupPage.route() }
+    var tabRoot by rememberSaveable { mutableStateOf(startRoute) }
+    val selectTab: (String) -> Unit = remember(navController) { { navController.selectTab(it, tabRoot) } }
     // long：竖屏播放器沿用系统状态栏，图标要按视频画布着色，离开后恢复应用主题的颜色。
     SystemBarAppearance(dark = activeRoute == Routes.PLAYER || MaterialTheme.colorScheme.background.luminance() < 0.5f)
 
@@ -115,15 +141,17 @@ fun EmbyNavHost(repository: EmbyRepository) {
                 }
             }
         } else if (currentRoute == Routes.LOGIN || currentRoute == null) {
-            navController.navigate(Routes.BROWSE) {
+            // long：只有从登录页建立会话才应用启动页，聚合页切换来源账号仍停留在原导航链。
+            tabRoot = media.startupPage.route()
+            navController.navigate(tabRoot) {
                 popUpTo(navController.graph.id) { inclusive = true }
             }
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        AppDestinations(navController, repository, session == null)
-        RootTabBar(activeRoute, navController::selectTab)
+        AppDestinations(navController, repository, startRoute, selectTab)
+        RootTabBar(activeRoute, selectTab)
     }
 }
 
@@ -131,11 +159,36 @@ fun EmbyNavHost(repository: EmbyRepository) {
 private fun AppDestinations(
     navController: androidx.navigation.NavHostController,
     repository: EmbyRepository,
-    signedOut: Boolean,
+    startRoute: String,
+    selectTab: (String) -> Unit,
 ) {
+    val transition = LocalAppearance.current.transition
+    val openDetail: (EmbyItem) -> Unit = { item ->
+        navController.navigate(Routes.detail(item, repository.mediaPreferences.value.episodeDestination))
+    }
     NavHost(
         navController = navController,
-        startDestination = if (signedOut) Routes.LOGIN else Routes.BROWSE,
+        startDestination = startRoute,
+        enterTransition = {
+            if (involvesPlayer()) return@NavHost EnterTransition.None
+            if (transition == PageTransition.PARALLAX) slideInHorizontally(tween(260)) { it } else
+                scaleIn(tween(240), initialScale = 1.06f) + fadeIn(tween(220))
+        },
+        exitTransition = {
+            if (involvesPlayer()) return@NavHost ExitTransition.None
+            if (transition == PageTransition.PARALLAX) slideOutHorizontally(tween(260)) { -it / 4 } else
+                scaleOut(tween(240), targetScale = .94f) + fadeOut(tween(220))
+        },
+        popEnterTransition = {
+            if (involvesPlayer()) return@NavHost EnterTransition.None
+            if (transition == PageTransition.PARALLAX) slideInHorizontally(tween(260)) { -it / 4 } else
+                scaleIn(tween(240), initialScale = .94f) + fadeIn(tween(220))
+        },
+        popExitTransition = {
+            if (involvesPlayer()) return@NavHost ExitTransition.None
+            if (transition == PageTransition.PARALLAX) slideOutHorizontally(tween(260)) { it } else
+                scaleOut(tween(240), targetScale = 1.06f) + fadeOut(tween(220))
+        },
     ) {
         composable(Routes.LOGIN) {
             LoginScreen(repository)
@@ -146,8 +199,8 @@ private fun AppDestinations(
                 onOpenLibrary = { id, title, type ->
                     navController.navigate(Routes.library(id, title, type))
                 },
-                onOpenDetail = { item -> navController.navigate(Routes.detail(item)) },
-                onOpenServers = { navController.selectTab(Routes.SERVERS) },
+                onOpenDetail = openDetail,
+                onOpenServers = { selectTab(Routes.SERVERS) },
                 onOpenSearch = { navController.navigate(Routes.SEARCH) },
                 onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
             )
@@ -169,7 +222,7 @@ private fun AppDestinations(
                 title = title,
                 collectionType = type,
                 onBack = { navController.popBackStack() },
-                onOpenDetail = { item -> navController.navigate(Routes.detail(item)) },
+                onOpenDetail = openDetail,
                 onPlay = { itemId, itemTitle -> navController.navigate(Routes.player(itemId, itemTitle)) },
             )
         }
@@ -186,8 +239,8 @@ private fun AppDestinations(
                 itemId = itemId,
                 preferredEpisodeId = entry.arguments?.getString("episodeId"),
                 onBack = { navController.popBackStack() },
-                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
-                onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
+                onOpenDetail = openDetail,
+                onPlay = { id, title, sourceId -> navController.navigate(Routes.player(id, title, sourceId)) },
                 onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
             )
         }
@@ -205,7 +258,7 @@ private fun AppDestinations(
                 personId = personId,
                 personName = name,
                 onBack = { navController.popBackStack() },
-                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                onOpenDetail = openDetail,
                 onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
             )
         }
@@ -214,6 +267,7 @@ private fun AppDestinations(
             arguments = listOf(
                 navArgument("itemId") { type = NavType.StringType },
                 navArgument("title") { type = NavType.StringType; defaultValue = "" },
+                navArgument("sourceId") { type = NavType.StringType; nullable = true; defaultValue = null },
             ),
         ) { entry ->
             val itemId = entry.arguments?.getString("itemId").orEmpty()
@@ -223,6 +277,7 @@ private fun AppDestinations(
                     repository = repository,
                     itemId = itemId,
                     title = title,
+                    sourceId = entry.arguments?.getString("sourceId"),
                     onBack = { navController.popBackStack() },
                     onPlayEpisode = { episode ->
                         // long：片尾自动切集可能与用户选集同时到达，只有当前播放器可以切换一次。
@@ -240,7 +295,7 @@ private fun AppDestinations(
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {},
-                onServers = { navController.selectTab(Routes.SERVERS) })
+                onServers = { selectTab(Routes.SERVERS) })
         }
         SettingsPage.entries.forEach { page ->
             composable(page.route) {
@@ -257,7 +312,7 @@ private fun AppDestinations(
         composable(Routes.AGGREGATE) {
             AggregateScreen(
                 repository = repository,
-                onOpenItem = { item -> navController.navigate(Routes.detail(item)) },
+                onOpenItem = openDetail,
                 onOpenLibrary = { library ->
                     navController.navigate(Routes.library(library.id, library.name, library.collectionType.orEmpty()))
                 },
@@ -267,7 +322,7 @@ private fun AppDestinations(
             SearchScreen(
                 repository = repository,
                 onBack = { navController.popBackStack() },
-                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                onOpenDetail = openDetail,
                 onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
             )
         }
@@ -275,21 +330,31 @@ private fun AppDestinations(
             FavoritesScreen(
                 repository = repository,
                 onBack = { navController.popBackStack() },
-                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                onOpenDetail = openDetail,
                 onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
             )
         }
     }
 }
 
+// long：播放器进退场会切换方向和系统栏，同场动画会让旧视频继续占用窗口，连播时也可能同时保留两路声音。
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.involvesPlayer(): Boolean =
+    initialState.destination.route == Routes.PLAYER || targetState.destination.route == Routes.PLAYER
+
 private val rootTabs = listOf(
     Routes.BROWSE to "首页", Routes.AGGREGATE to "聚合视界", Routes.SERVERS to "服务器", Routes.SETTINGS to "设置",
 )
 
-private fun androidx.navigation.NavHostController.selectTab(route: String) {
+private fun StartupPage.route() = when (this) {
+    StartupPage.HOME -> Routes.BROWSE
+    StartupPage.AGGREGATE -> Routes.AGGREGATE
+    StartupPage.SERVERS -> Routes.SERVERS
+}
+
+private fun androidx.navigation.NavHostController.selectTab(route: String, tabRoot: String) {
     if (currentDestination?.route == route) return
     navigate(route) {
-        popUpTo(Routes.BROWSE) { saveState = true }
+        popUpTo(tabRoot) { saveState = true }
         launchSingleTop = true
         restoreState = true
     }

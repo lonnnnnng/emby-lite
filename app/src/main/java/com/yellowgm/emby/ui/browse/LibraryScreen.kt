@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.libraryItemTypes
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.LibraryViewPreference
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.PosterCard
@@ -75,6 +76,8 @@ class LibraryViewModel(
     private val repository: EmbyRepository,
     private val root: LibraryLevel,
 ) : ViewModel() {
+    private val accountId = repository.currentAccountId()
+    private var restoring = true
 
     data class UiState(
         val level: LibraryLevel,
@@ -116,10 +119,26 @@ class LibraryViewModel(
     }
 
     init {
-        load(reset = true)
+        viewModelScope.launch {
+            // long：先恢复筛选和排序再请求，避免进库时先闪现默认结果，随后又拉取记忆中的列表。
+            val saved = try {
+                accountId?.let { repository.libraryView(it, root.id) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: java.io.IOException) {
+                null
+            }
+            if (saved != null) {
+                stack.removeLast()
+                stack.addLast(rootWithFilter(root.copy(sortBy = saved.sortBy, sortOrder = saved.sortOrder), saved.filter, saved.folders))
+            }
+            restoring = false
+            load(reset = true)
+        }
     }
 
     fun load(reset: Boolean, forceRefresh: Boolean = false) {
+        if (restoring) return
         val level = stack.last()
         if (!reset && (_state.value.loadingMore || !_state.value.canLoadMore)) return
         val currentRequestId = ++requestId
@@ -274,18 +293,29 @@ class LibraryViewModel(
     }
 
     fun setSort(sortBy: String, sortOrder: String) {
+        if (restoring) return
         val level = stack.last()
         if (level.sortBy == sortBy && level.sortOrder == sortOrder) return
         val current = stack.removeLast()
         stack.addLast(current.copy(sortBy = sortBy, sortOrder = sortOrder))
+        saveRootView()
         load(reset = true, forceRefresh = true)
     }
 
     // long：混合库的整剧没有续播点，切到「继续观看」时需查同一库下的可播放单集。
     fun selectFilter(filter: String?, folders: Boolean = false) {
+        if (restoring) return
         val level = stack.last()
-        val next = when {
-            stack.size > 1 -> level.copy(filters = filter)
+        val next = if (stack.size > 1) level.copy(filters = filter) else rootWithFilter(level, filter, folders)
+        if (level == next) return
+        stack.removeLast()
+        stack.addLast(next)
+        saveRootView()
+        load(reset = true, forceRefresh = true)
+    }
+
+    private fun rootWithFilter(level: LibraryLevel, filter: String?, folders: Boolean): LibraryLevel =
+        when {
             folders -> level.copy(includeItemTypes = null, recursive = false, filters = null)
             else -> level.copy(
                 includeItemTypes = if (filter == "IsResumable") "Movie,Episode,Video,MusicVideo,Audio" else root.includeItemTypes,
@@ -293,10 +323,13 @@ class LibraryViewModel(
                 filters = filter,
             )
         }
-        if (level == next) return
-        stack.removeLast()
-        stack.addLast(next)
-        load(reset = true, forceRefresh = true)
+
+    private fun saveRootView() {
+        if (stack.size != 1 || accountId == null) return
+        val level = stack.last()
+        repository.saveLibraryView(accountId, root.id, LibraryViewPreference(
+            level.sortBy, level.sortOrder, level.filters, folders = !level.recursive,
+        ))
     }
 
     fun loadMore() = load(reset = false)
@@ -339,6 +372,7 @@ fun LibraryScreen(
     onPlay: (id: String, title: String) -> Unit,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
     val root = LibraryLevel(
         id = libraryId,
         title = title.ifBlank { "媒体库" },
@@ -485,7 +519,7 @@ fun LibraryScreen(
                         }
                         else -> androidx.compose.runtime.key(state.level) {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 112.dp),
+                                columns = GridCells.Adaptive(minSize = 112.dp * media.posterSizeMultiplier),
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -516,10 +550,12 @@ fun LibraryScreen(
                                         posterUrl = repository.posterUrl(item),
                                         modifier = Modifier.fillMaxWidth(),
                                         catalog = true,
+                                        showRating = media.showPosterRating,
+                                        hideUnplayedCount = media.hideUnplayedCount,
                                         onClick = {
                                             when {
                                                 state.level.filters == "IsResumable" -> onOpenDetail(item)
-                                                item.type in setOf("Series", "Season", "Movie") -> onOpenDetail(item)
+                                                item.type in setOf("Series", "Season", "Movie", "Episode") -> onOpenDetail(item)
                                                 item.isPlayable -> onPlay(item.id, item.name)
                                                 item.isFolder || item.type in setOf("CollectionFolder", "BoxSet", "Playlist", "MusicAlbum") -> vm.open(item)
                                                 else -> onOpenDetail(item)

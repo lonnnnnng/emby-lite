@@ -85,7 +85,7 @@ internal fun DetailGallerySection(images: List<String>, onOpen: (String) -> Unit
 }
 
 @Composable
-internal fun DetailSimilarSection(items: List<EmbyItem>, repository: EmbyRepository, onOpen: (String) -> Unit) {
+internal fun DetailSimilarSection(items: List<EmbyItem>, repository: EmbyRepository, onOpen: (EmbyItem) -> Unit) {
     DetailShelf("更多类似") {
         items(items, key = { it.id }) { entry ->
             PosterCard(
@@ -93,7 +93,7 @@ internal fun DetailSimilarSection(items: List<EmbyItem>, repository: EmbyReposit
                 posterUrl = repository.posterUrl(entry, maxHeight = 400),
                 width = 112.dp,
                 catalog = true,
-                onClick = { onOpen(entry.id) },
+                onClick = { onOpen(entry) },
             )
         }
     }
@@ -146,7 +146,8 @@ internal fun DetailLinksSection(links: List<DetailExternalLink>, onOpen: (Detail
 internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaSource) {
     val colors = MaterialTheme.colorScheme
     val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
-    val audio = source.mediaStreams.firstOrNull { it.type.equals("Audio", true) }
+    val audio = source.mediaStreams.filter { it.type.equals("Audio", true) }
+    val subtitles = source.mediaStreams.filter { it.type.equals("Subtitle", true) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DetailSectionHeading("媒体信息")
         Column(Modifier.fillMaxWidth().padding(horizontal = sectionGutter)) {
@@ -176,7 +177,14 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MediaTrackCard("视频", video, source, Modifier.width(cardWidth).fillMaxHeight())
-                MediaTrackCard("音频", audio, source, Modifier.width(cardWidth).fillMaxHeight())
+                audio.forEachIndexed { index, stream ->
+                    val title = if (audio.size == 1) "音频" else "音频 ${index + 1}"
+                    MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                }
+                subtitles.forEachIndexed { index, stream ->
+                    val title = if (subtitles.size == 1) "字幕" else "字幕 ${index + 1}"
+                    MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                }
             }
         }
     }

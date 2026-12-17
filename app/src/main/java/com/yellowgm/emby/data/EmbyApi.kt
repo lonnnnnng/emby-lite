@@ -193,7 +193,7 @@ class EmbyApi(
                     "SortBy" to sortBy,
                     "SortOrder" to sortOrder,
                     "SearchTerm" to searchTerm,
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear",
+                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear,CommunityRating",
                     "ImageTypeLimit" to "1",
                     "EnableImageTypes" to "Primary",
                     "api_key" to session.token,
@@ -205,18 +205,21 @@ class EmbyApi(
         return decode(request, QueryResult.serializer())
     }
 
-    suspend fun search(session: Session, query: String, limit: Int = 60): QueryResult {
+    suspend fun search(session: Session, query: String, limit: Int = 60, includeQuality: Boolean = false): QueryResult {
+        // long：画质标签随查询批量取回，关闭时保持原响应体积，也无需逐条读取详情。
+        val fields = "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,CommunityRating" +
+            if (includeQuality) ",MediaStreams" else ""
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Users/${session.userId}/Items",
-                    "searchTerm" to query,
+                    "SearchTerm" to query,
                     "Recursive" to "true",
                     "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio",
                     "Limit" to limit.toString(),
                     "SortBy" to "SortName",
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+                    "Fields" to fields,
                     "ImageTypeLimit" to "1",
                     "EnableImageTypes" to "Primary",
                     "api_key" to session.token,
@@ -288,7 +291,7 @@ class EmbyApi(
                     "UserId" to session.userId,
                     "Limit" to limit.toString(),
                     "Fields" to "Overview,RunTimeTicks,SeriesInfo",
-                    "EnableImageTypes" to "Primary,Thumb",
+                    "EnableImageTypes" to "Primary,Thumb,Backdrop",
                     "api_key" to session.token,
                 ),
             )
@@ -353,23 +356,29 @@ class EmbyApi(
         return results.filter { it.id != null }
     }
 
-    /** Reads the per-user home layout Emby stores under DisplayPreferences. */
-    /** Trickplay thumbnail metadata: tile size and position interval. */
-    suspend fun trickplayInfo(session: Session, itemId: String, width: Int = 320): TrickplayInfo? {
+    suspend fun thumbnailSet(session: Session, itemId: String, sourceId: String?, width: Int = 320): ThumbnailSet {
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Items/$itemId/ThumbnailSet",
+                    "MediaSourceId" to sourceId,
                     "Width" to width.toString(),
                     "api_key" to session.token,
                 ),
             )
             .get()
             .build()
-        return runCatching { decode(request, TrickplayInfo.serializer()) }.getOrNull()
+        val result = decode(request, ThumbnailSet.serializer())
+        return result.copy(thumbnails = result.thumbnails.sortedBy(ThumbnailFrame::positionTicks))
     }
 
+    fun thumbnailUrl(session: Session, itemId: String, sourceId: String?, frame: ThumbnailFrame): String =
+        url(session.serverUrl, "/Items/$itemId/Images/Thumbnail",
+            "PositionTicks" to frame.positionTicks.toString(), "MediaSourceId" to sourceId,
+            "tag" to frame.imageTag, "maxWidth" to "320", "quality" to "90", "api_key" to session.token).toString()
+
+    /** Reads the per-user home layout Emby stores under DisplayPreferences. */
     suspend fun displayPreferences(session: Session, client: String = "EmbyLite"): DisplayPreferences? {
         val request = Request.Builder()
             .url(
@@ -508,7 +517,7 @@ class EmbyApi(
                     session.serverUrl,
                     "/Users/${session.userId}/Items/$itemId",
                     // long：详情页一次读取演员、工作室、外链与完整媒体源信息，向下滚动无需再发逐项请求。
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Genres,Status,PremiereDate,DateCreated",
+                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated",
                     "api_key" to session.token,
                 ),
             )
@@ -526,6 +535,7 @@ class EmbyApi(
         audioStreamIndex: Int? = null,
         subtitleStreamIndex: Int? = null,
         maxHeight: Int? = null,
+        mediaSourceId: String? = null,
     ): PlaybackInfoResponse {
         // Emby clients put every business parameter in the query string and send only the
         // DeviceProfile in the body; some gateways reject requests that differ from that shape.
@@ -547,6 +557,7 @@ class EmbyApi(
                     "UserId" to session.userId,
                     "IsPlayback" to "true",
                     "MaxStreamingBitrate" to maxBitrate.toString(),
+                    "MediaSourceId" to mediaSourceId,
                     "AudioStreamIndex" to audioStreamIndex?.toString(),
                     "SubtitleStreamIndex" to (subtitleStreamIndex ?: -1).toString(),
                     "DeviceId" to session.deviceId,
@@ -564,16 +575,6 @@ class EmbyApi(
                 android.util.Log.w("EmbyDebug", "PlaybackInfo rejected ($code), retrying without profile")
                 val minimal = buildJsonObject { put("UserId", session.userId) }
                 val retry = request.newBuilder()
-                    .url(
-                        url(
-                            session.serverUrl,
-                            "/Items/$itemId/PlaybackInfo",
-                            "UserId" to session.userId,
-                            "IsPlayback" to "true",
-                            "DeviceId" to session.deviceId,
-                            "api_key" to session.token,
-                        ),
-                    )
                     .post(json.encodeToString(JsonObject.serializer(), minimal).toRequestBody(JSON_MEDIA))
                     .build()
                 decode(retry, PlaybackInfoResponse.serializer())
@@ -663,23 +664,6 @@ class EmbyApi(
         "Tag" to etag,
         "api_key" to session.token,
     ).toString()
-
-    /** Intro/credits markers created by Emby's media-segment feature. */
-    suspend fun segments(session: Session, itemId: String): List<MediaSegment> {
-        val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Items/$itemId/Segments",
-                    "UserId" to session.userId,
-                    "api_key" to session.token,
-                ),
-            )
-            .get()
-            .build()
-        return runCatching { decode(request, SegmentList.serializer()) }.getOrDefault(SegmentList())
-            .items
-    }
 
     /** Stops a running transcode so the server does not keep an encoder alive. */
     suspend fun releaseTranscoding(session: Session, playSessionId: String?) {

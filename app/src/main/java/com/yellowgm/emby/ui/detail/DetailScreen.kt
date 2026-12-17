@@ -85,12 +85,21 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.compose.AsyncImage
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.UserItemData
+import com.yellowgm.emby.data.preferredVersion
+import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.common.ArtPlaceholder
 import com.yellowgm.emby.ui.common.ArtworkHero
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.artworkBackdrop
+import com.yellowgm.emby.ui.common.ArtworkPageBackground
+import com.yellowgm.emby.ui.common.HillsChoiceRow
+import com.yellowgm.emby.ui.common.HillsGroup
+import com.yellowgm.emby.ui.theme.BackgroundStyle
+import com.yellowgm.emby.ui.theme.LocalAppearance
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.ui.common.formatRuntime
 import com.yellowgm.emby.ui.common.progressFraction
 import com.yellowgm.emby.ui.common.userMessage
@@ -307,8 +316,8 @@ fun DetailScreen(
     itemId: String,
     preferredEpisodeId: String?,
     onBack: () -> Unit,
-    onOpenDetail: (id: String) -> Unit,
-    onPlay: (id: String, title: String) -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?) -> Unit,
     onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
 ) {
     val vm: DetailViewModel = viewModel(
@@ -375,8 +384,8 @@ private fun DetailContent(
     hiddenResumeItemIds: Set<String>,
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onPlay: (id: String, title: String) -> Unit,
-    onOpenDetail: (id: String) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?) -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
     onHideFromResume: (String) -> Unit,
@@ -385,8 +394,15 @@ private fun DetailContent(
     onArtworkTone: (String, Color?) -> Unit,
 ) {
     val context = LocalContext.current
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val playback by repository.playbackPrefs.collectAsStateWithLifecycle()
     // long：详情使用同一张头图决定整页底色，滑过选集、相册和媒体信息时仍保持一致。
-    val artwork = repository.previewImageUrl(item, maxHeight = 1200)
+    val defaultArtwork = if (media.detailUsePoster) {
+        repository.posterUrl(item, maxHeight = 1200) ?: repository.previewImageUrl(item, maxHeight = 1200)
+    } else repository.previewImageUrl(item, maxHeight = 1200)
+    val episodeArtwork = if (item.type == "Episode") rememberEpisodeArtwork(item, repository, media) else null
+    val artwork = if (episodeArtwork != null) episodeArtwork.url else defaultArtwork
+    val titleLogo = if (media.preferTitleLogo) repository.logoUrl(item) else null
     val backdrop = artworkBackdrop(savedArtworkTone?.takeIf { it.first == artwork }?.second)
     val episodic = item.type == "Series" || item.type == "Season"
     val seasons = remember(children, episodic) { if (episodic) groupSeasons(children) else emptyMap() }
@@ -417,31 +433,53 @@ private fun DetailContent(
         }
     }
     val actionTarget = enrichedTarget?.takeIf { it.id == target?.id } ?: target
-    val detailGallery = remember(item.id, item.imageTags, item.backdropImageTags) {
-        repository.detailGalleryUrls(item)
-    }
+    val detailGallery = if (media.hideDetailGallery) emptyList() else repository.detailGalleryUrls(item)
     val studios = remember(item.studios) {
         item.studios.mapNotNull { it.name?.takeIf(String::isNotBlank) }.distinct()
     }
     val externalLinks = remember(item.externalUrls, item.providerIds, item.type) {
         buildExternalLinks(item.externalUrls, item.providerIds, item.type)
     }
-    val mediaSource = actionTarget?.mediaSources?.firstOrNull()
+    val sources = actionTarget?.mediaSources.orEmpty()
+    var selectedSourceId by rememberSaveable(actionTarget?.id) { mutableStateOf<String?>(null) }
+    val mediaSource = sources.firstOrNull { selectedSourceId != null && it.id == selectedSourceId }
+        ?: sources.preferredVersion(playback.options.versionPreference)
+    val playTarget: (String, String) -> Unit = { id, title ->
+        onPlay(id, title, selectedSourceId?.takeIf { id == actionTarget?.id && mediaSource?.id == it })
+    }
     var showAll by rememberSaveable(item.id) { mutableStateOf(false) }
-    var selectedGalleryImage by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
+    var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }
     val playChild: (EmbyItem) -> Unit = { child ->
-        if (child.isPlayable) onPlay(child.id, child.name) else onOpenDetail(child.id)
+        if (child.isPlayable) playTarget(child.id, child.name) else onOpenDetail(child)
     }
 
     val detailListState = rememberLazyListState()
+    val artworkBackground = LocalAppearance.current.background == BackgroundStyle.ARTWORK
+    ArtworkPageBackground(artwork)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(backdrop.brush).navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize()
+            .then(if (artworkBackground) Modifier else Modifier.background(backdrop.brush))
+            .navigationBarsPadding(),
         state = detailListState,
     ) {
         item {
-            DetailHeader(item, artwork, onTone = { tone -> if (artwork != null) onArtworkTone(artwork, tone) })
+            DetailHeader(item, artwork, titleLogo,
+                onTone = { tone -> if (artwork != null) onArtworkTone(artwork, tone) },
+                onUnavailable = { episodeArtwork?.unavailable(it) })
+            val versions = sources.withIndex().filter { !it.value.id.isNullOrBlank() }
+            if (versions.size > 1 && mediaSource != null) {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    HillsGroup {
+                        HillsChoiceRow("播放版本", mediaSource.versionLabel(sources.indexOf(mediaSource)),
+                            versions.map { it.value.versionLabel(it.index) }) { index ->
+                            selectedSourceId = versions[index].value.id
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             DetailActions(
-                item, actionTarget, seasons.size, onPlay, onTogglePlayed, onToggleFavorite, onHideFromResume,
+                item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite, onHideFromResume,
                 pendingActions = pendingActions,
                 resumeHidden = actionTarget?.id?.let { it in hiddenResumeItemIds } == true,
             )
@@ -555,7 +593,7 @@ private fun DetailContent(
 
         if (detailGallery.isNotEmpty()) {
             item(key = "gallery") {
-                DetailGallerySection(detailGallery) { selectedGalleryImage = it }
+                DetailGallerySection(detailGallery) { selectedGalleryIndex = detailGallery.indexOf(it) }
             }
         }
 
@@ -584,12 +622,12 @@ private fun DetailContent(
                         name = attachment.name ?: "附加内容",
                         type = attachment.type ?: "Video",
                     ),
-                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容") } },
+                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null) } },
                 )
             }
         }
 
-        if (mediaSource != null) {
+        if (mediaSource != null && actionTarget != null) {
             item(key = "media-info") { DetailMediaSection(item, actionTarget, mediaSource) }
         }
 
@@ -632,8 +670,8 @@ private fun DetailContent(
             playChild(child)
         }
     }
-    selectedGalleryImage?.let { imageUrl ->
-        androidx.compose.ui.window.Dialog(onDismissRequest = { selectedGalleryImage = null }) {
+    selectedGalleryIndex?.let(detailGallery::getOrNull)?.let { imageUrl ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { selectedGalleryIndex = null }) {
             Box(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(14.dp)).background(Color.Black),
@@ -645,7 +683,7 @@ private fun DetailContent(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
                 )
-                TextButton(onClick = { selectedGalleryImage = null }) {
+                TextButton(onClick = { selectedGalleryIndex = null }) {
                     Text("关闭", color = Color.White)
                 }
             }
@@ -666,13 +704,25 @@ private fun DetailHeading(title: String) {
 private fun DetailHeader(
     item: EmbyItem,
     artwork: String?,
+    titleLogo: String?,
     onTone: (Color?) -> Unit,
+    onUnavailable: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val height = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(200.dp, 480.dp)
+    var logoLoaded by remember(titleLogo) { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().height(height)) {
-        ArtworkHero(item, artwork, Modifier.matchParentSize(), onTone)
-        Text(
+        ArtworkHero(item, artwork, Modifier.matchParentSize(), onTone, onUnavailable)
+        if (titleLogo != null) AsyncImage(
+            model = titleLogo,
+            contentDescription = item.name.takeIf { logoLoaded },
+            contentScale = ContentScale.Fit,
+            alignment = Alignment.BottomCenter,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(.7f).height(90.dp).padding(bottom = 6.dp),
+            onSuccess = { logoLoaded = true },
+            onError = { logoLoaded = false },
+        )
+        if (!logoLoaded) Text(
             item.name, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 6.dp),
             style = MaterialTheme.typography.headlineSmall, color = colors.onBackground,
             textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
@@ -684,6 +734,7 @@ private fun DetailHeader(
 private fun DetailActions(
     item: EmbyItem,
     target: EmbyItem?,
+    source: MediaSource?,
     seasonCount: Int,
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
@@ -700,7 +751,6 @@ private fun DetailActions(
         if (seasonCount > 0) add("共 $seasonCount 季")
         item.runTimeTicks?.let { add(formatRuntime(it / 10_000)) }
     }.filter { it.isNotBlank() }
-    val source = target?.mediaSources?.firstOrNull()
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
     val specs = listOfNotNull(
         video?.height?.let { "${it}p" },

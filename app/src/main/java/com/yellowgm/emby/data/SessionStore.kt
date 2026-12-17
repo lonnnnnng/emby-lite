@@ -9,10 +9,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -100,13 +102,68 @@ data class PlaybackPrefs(
     val maxBitrateMbps: Int = 120,
     /** 0 = source resolution, otherwise cap height (1080 / 720). */
     val preferredHeight: Int = 0,
-    /** 0 = follow the video's own aspect ratio, 1 = always landscape, 2 = always portrait. */
+    /** 保留已存储的方向编号，实际映射见 PlaybackOrientation。 */
     val orientationMode: Int = 0,
     /** Last chosen playback speed, restored on the next video. */
     val lastSpeed: Float = 1f,
     /** Reapply [lastSpeed] automatically instead of resetting to 1x. */
     val rememberSpeed: Boolean = true,
+    val controls: PlayerControlPreferences = PlayerControlPreferences(),
+    val options: PlayerOptions = PlayerOptions(),
 )
+
+@Serializable
+data class PlayerControlPreferences(
+    val doubleTapPlayPause: Boolean = true,
+    val doubleTapSeek: Boolean = true,
+    val rewindSeconds: Int = 10,
+    val forwardSeconds: Int = 10,
+    val longPressEnabled: Boolean = true,
+    val seekGesture: Boolean = true,
+    val brightnessGesture: Boolean = true,
+    val volumeGesture: Boolean = true,
+    val showStatusTime: Boolean = true,
+    val showStatusSpeed: Boolean = true,
+    val showStatusBattery: Boolean = true,
+    val showProgressThumbnails: Boolean = true,
+    val rememberBrightness: Boolean = true,
+    val rememberScaling: Boolean = true,
+    val showCenterButton: Boolean = false,
+    val showSideButtons: Boolean = false,
+    val adjustHoldSpeed: Boolean = false,
+    val autoPictureInPicture: Boolean = true,
+)
+
+@Serializable
+data class PlayerOptions(
+    val versionPreference: VersionPreference = VersionPreference.SERVER,
+    val chapterVisibility: ChapterVisibility = ChapterVisibility.ALWAYS,
+    val autoSkipIntro: Boolean = false,
+    val subtitles: SubtitleAppearance = SubtitleAppearance(),
+)
+
+@Serializable
+data class SubtitleAppearance(
+    val style: SubtitleStyle = SubtitleStyle.SYSTEM,
+    val scalePercent: Int = 100,
+    val fontUri: String? = null,
+    val fontName: String? = null,
+)
+
+enum class SubtitleStyle(val title: String) {
+    SYSTEM("系统字幕样式"), OUTLINE("白字描边"), BACKGROUND("白字黑底"), YELLOW("黄字描边"),
+}
+
+enum class PlaybackOrientation(val id: Int, val title: String) {
+    VIDEO(0, "跟随视频"), SENSOR_LANDSCAPE(1, "传感器横屏"), SENSOR_PORTRAIT(2, "传感器竖屏"),
+    LANDSCAPE(3, "固定横屏"), PORTRAIT(4, "固定竖屏"), FULL_SENSOR(5, "完全跟随传感器");
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: VIDEO
+    }
+}
+
+internal val seekStepOptions = listOf(5, 10, 15, 20, 30, 45, 60)
 
 data class StoredState(
     val accounts: List<StoredAccount> = emptyList(),
@@ -134,6 +191,9 @@ class SessionStore internal constructor(
         val ACTIVE_ID = stringPreferencesKey("active_account_id")
         val AUTO_TRANSCODE = booleanPreferencesKey("auto_transcode")
         val DEVICE_ID = stringPreferencesKey("device_id")
+        val MEDIA_PREFS = stringPreferencesKey("media_preferences")
+        val PLAYER_CONTROLS = stringPreferencesKey("player_controls")
+        val PLAYER_OPTIONS = stringPreferencesKey("player_options")
 
         val PREF_BRIGHTNESS = stringPreferencesKey("pref_brightness")
         val PREF_SCALING = stringPreferencesKey("pref_scaling")
@@ -189,6 +249,8 @@ class SessionStore internal constructor(
             orientationMode = prefs[Keys.PREF_ORIENTATION_MODE]?.toIntOrNull() ?: 0,
             lastSpeed = prefs[Keys.PREF_LAST_SPEED]?.toFloatOrNull() ?: 1f,
             rememberSpeed = prefs[Keys.PREF_REMEMBER_SPEED] ?: true,
+            controls = decode(prefs[Keys.PLAYER_CONTROLS], PlayerControlPreferences()),
+            options = decode(prefs[Keys.PLAYER_OPTIONS], PlayerOptions()),
         )
     }
 
@@ -208,8 +270,55 @@ class SessionStore internal constructor(
             p[Keys.PREF_ORIENTATION_MODE] = prefs.orientationMode.toString()
             p[Keys.PREF_LAST_SPEED] = prefs.lastSpeed.toString()
             p[Keys.PREF_REMEMBER_SPEED] = prefs.rememberSpeed
+            p[Keys.PLAYER_CONTROLS] = json.encodeToString(prefs.controls)
+            p[Keys.PLAYER_OPTIONS] = json.encodeToString(prefs.options)
         }
     }
+
+    suspend fun mediaPreferences(): MediaPreferences = decode(flow.first()[Keys.MEDIA_PREFS], MediaPreferences())
+
+    suspend fun saveMediaPreferences(value: MediaPreferences) {
+        dataStore.edit { it[Keys.MEDIA_PREFS] = json.encodeToString(value) }
+    }
+
+    suspend fun libraryView(accountId: String, libraryId: String): LibraryViewPreference? {
+        val raw = flow.first()[libraryViewKey(accountId, libraryId)] ?: return null
+        return decode<LibraryViewPreference?>(raw, null)
+    }
+
+    suspend fun saveLibraryView(accountId: String, libraryId: String, value: LibraryViewPreference) {
+        dataStore.edit { it[libraryViewKey(accountId, libraryId)] = json.encodeToString(value) }
+    }
+
+    // long：账号 ID 使用主线路，库 ID 以独立边界编码，切换线路后仍能恢复原库的偏好。
+    private fun libraryViewKey(accountId: String, libraryId: String) =
+        stringPreferencesKey("library_view_${accountId.length}_${accountId}_$libraryId")
+
+    fun searchHistory(accountId: String): Flow<List<String>> {
+        val key = searchHistoryKey(accountId)
+        return flow.map { decode(it[key], emptyList<String>()) }.distinctUntilChanged()
+    }
+
+    suspend fun recordSearch(accountId: String, query: String) {
+        val term = query.trim()
+        if (term.isEmpty()) return
+        val key = searchHistoryKey(accountId)
+        dataStore.edit { prefs ->
+            // long：与开关使用同一事务，关闭记录后已经排队的写入也不会追加关键词。
+            if (!decode(prefs[Keys.MEDIA_PREFS], MediaPreferences()).searchHistoryEnabled) return@edit
+            val older = decode(prefs[key], emptyList<String>())
+            prefs[key] = json.encodeToString((listOf(term) + older.filterNot { it.equals(term, ignoreCase = true) }).take(20))
+        }
+    }
+
+    suspend fun clearSearchHistory(accountId: String) {
+        dataStore.edit { it.remove(searchHistoryKey(accountId)) }
+    }
+
+    private fun searchHistoryKey(accountId: String) = stringPreferencesKey("search_history_$accountId")
+
+    private inline fun <reified T> decode(raw: String?, fallback: T): T =
+        raw?.let { runCatching { json.decodeFromString<T>(it) }.getOrDefault(fallback) } ?: fallback
 
     suspend fun saveAccounts(accounts: List<StoredAccount>, activeId: String?) {
         dataStore.edit { prefs ->

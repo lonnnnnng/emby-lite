@@ -162,6 +162,7 @@ fun BrowseScreen(
     onOpenFavorites: () -> Unit,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
     val server = session
     key(server?.serverId, server?.serverUrl, server?.userId) {
         val vm = viewModel<BrowseViewModel>(
@@ -177,6 +178,7 @@ fun BrowseScreen(
         val showNextSection = state.layout.showNextUp &&
             (hasNext || state.nextUpLoading || state.nextUpError != null)
         val featured = when {
+            !media.showHomeArtwork -> emptyList()
             hasResume -> state.resume
             hasNext -> state.nextUp
             else -> emptyList()
@@ -184,7 +186,12 @@ fun BrowseScreen(
         val configuration = LocalConfiguration.current
         val wide = configuration.screenWidthDp > configuration.screenHeightDp
         val featuredArt = featured.map { item ->
-            if (wide) repository.previewImageUrl(item, maxHeight = 800) else repository.featuredImageUrl(item)
+            when {
+                wide -> repository.previewImageUrl(item, maxHeight = 800)
+                media.homeLandscapeArtInPortrait -> repository.backdropImageUrl(item, maxHeight = 1000)
+                    ?: repository.featuredImageUrl(item)
+                else -> repository.featuredImageUrl(item)
+            }
         }
         val pager = rememberPagerState(pageCount = { featured.size })
         LaunchedEffect(featuredArt) {
@@ -234,6 +241,7 @@ fun BrowseScreen(
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Box(Modifier.fillMaxSize().background(backdrop.brush)) {
+            ArtworkPageBackground(selectedArtwork)
             PullToRefreshBox(
                 isRefreshing = state.loading && state.libraries.isNotEmpty(),
                 onRefresh = { vm.refresh++ },
@@ -651,6 +659,7 @@ private fun LibraryPreview(
     onOpenLibrary: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
 ) {
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
     val refresh = vm.refresh
     var failed by remember(library.id) { mutableStateOf(false) }
     var retry by remember(library.id) { mutableIntStateOf(0) }
@@ -673,7 +682,11 @@ private fun LibraryPreview(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(items, key = { it.id }) { item ->
-                    PosterCard(item, repository.posterUrl(item), { onOpenDetail(item) }, width = 116.dp, catalog = true)
+                    PosterCard(
+                        item, repository.posterUrl(item), { onOpenDetail(item) },
+                        width = 116.dp * media.posterSizeMultiplier, catalog = true,
+                        showRating = media.showPosterRating, hideUnplayedCount = media.hideUnplayedCount,
+                    )
                 }
             }
         }

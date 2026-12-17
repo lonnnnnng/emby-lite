@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -23,18 +25,22 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +50,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.searchQualityLabel
 import com.yellowgm.emby.ui.common.EmptyState
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
@@ -55,6 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 internal class SearchRequestVersion {
@@ -116,12 +124,31 @@ class SearchViewModel(private val repository: EmbyRepository) : ViewModel() {
 fun SearchScreen(
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onOpenDetail: (id: String) -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
     onPlay: (id: String, title: String) -> Unit,
 ) {
-    val vm: SearchViewModel = viewModel(factory = viewModelFactory { initializer { SearchViewModel(repository) } })
+    val session by repository.session.collectAsStateWithLifecycle()
+    val accountId = remember(session) { repository.currentAccountId() }
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val history by key(accountId, media.searchHistoryEnabled) {
+        val historyFlow = remember {
+            accountId?.takeIf { media.searchHistoryEnabled }?.let(repository::searchHistory) ?: flowOf(emptyList())
+        }
+        historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    }
+    val vm: SearchViewModel = viewModel(
+        key = "search-$accountId",
+        factory = viewModelFactory { initializer { SearchViewModel(repository) } },
+    )
     val state by vm.state.collectAsStateWithLifecycle()
     val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun useQuery(query: String) {
+        // long：只有提交关键词或打开结果才记历史，输入中途的每段前缀不会堆进列表。
+        if (media.searchHistoryEnabled && accountId != null) repository.recordSearch(accountId, query)
+        keyboard?.hide()
+    }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -146,6 +173,7 @@ fun SearchScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { useQuery(state.query) }),
                         trailingIcon = {
                             if (state.query.isNotEmpty()) {
                                 IconButton(onClick = { vm.onQueryChange("") }) {
@@ -171,6 +199,11 @@ fun SearchScreen(
                 .padding(padding),
         ) {
             when {
+                state.query.isBlank() && history.isNotEmpty() && media.searchHistoryEnabled -> SearchHistory(
+                    terms = history,
+                    onSelect = { query -> vm.onQueryChange(query); useQuery(query) },
+                    onClear = { accountId?.let(repository::clearSearchHistory) },
+                )
                 state.query.isBlank() -> SearchHint()
                 state.loading && state.results.isEmpty() -> LoadingState(
                     label = "正在搜索「${state.query.trim()}」…",
@@ -178,7 +211,7 @@ fun SearchScreen(
                 state.error != null -> ErrorState(state.error!!, onRetry = vm::retry)
                 state.results.isEmpty() && state.searched -> EmptyState("没有找到「${state.query}」相关的内容")
                 else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    columns = GridCells.Adaptive(minSize = 104.dp * media.posterSizeMultiplier),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -188,17 +221,40 @@ fun SearchScreen(
                         PosterCard(
                             item = item,
                             posterUrl = repository.posterUrl(item),
+                            modifier = Modifier.fillMaxWidth(),
+                            showRating = media.showPosterRating,
+                            qualityLabel = if (media.showSearchQuality) item.searchQualityLabel() else null,
                             onClick = {
+                                useQuery(state.query)
                                 when {
-                                    item.type == "Series" || item.type == "Season" -> onOpenDetail(item.id)
+                                    item.type in setOf("Episode", "Series", "Season") -> onOpenDetail(item)
                                     item.isPlayable -> onPlay(item.id, item.name)
-                                    else -> onOpenDetail(item.id)
+                                    else -> onOpenDetail(item)
                                 }
                             },
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchHistory(terms: List<String>, onSelect: (String) -> Unit, onClear: () -> Unit) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        item {
+            androidx.compose.foundation.layout.Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("搜索历史", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onClear) { Text("清空") }
+            }
+        }
+        items(terms, key = { it }) { term ->
+            TextButton(onClick = { onSelect(term) }) { Text(term) }
         }
     }
 }

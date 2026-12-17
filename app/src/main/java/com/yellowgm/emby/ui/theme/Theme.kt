@@ -46,8 +46,19 @@ private val HillsLightColors = lightColorScheme(
 )
 
 enum class Appearance(val title: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
-data class AppearanceState(val mode: Appearance, val select: (Appearance) -> Unit)
-val LocalAppearance = staticCompositionLocalOf { AppearanceState(Appearance.SYSTEM) {} }
+enum class BackgroundStyle(val title: String) { DEFAULT("默认颜色"), DYNAMIC("动态颜色"), ARTWORK("背景图") }
+enum class PageTransition(val title: String) { PARALLAX("视差滑入"), DEPTH("景深缩放") }
+
+data class AppearanceState(
+    val mode: Appearance = Appearance.SYSTEM,
+    val background: BackgroundStyle = BackgroundStyle.DYNAMIC,
+    val transition: PageTransition = PageTransition.PARALLAX,
+    val select: (Appearance) -> Unit = {},
+    val selectBackground: (BackgroundStyle) -> Unit = {},
+    val selectTransition: (PageTransition) -> Unit = {},
+)
+
+val LocalAppearance = compositionLocalOf { AppearanceState() }
 
 private val EmbyTypography = Typography(
     headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
@@ -66,16 +77,37 @@ fun EmbyLiteTheme(content: @Composable () -> Unit) {
     var mode by remember {
         mutableStateOf(Appearance.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: Appearance.SYSTEM)
     }
+    var background by remember {
+        mutableStateOf(BackgroundStyle.entries.firstOrNull { it.name == prefs.getString("background_style", null) }
+            ?: BackgroundStyle.DYNAMIC)
+    }
+    var transition by remember {
+        mutableStateOf(PageTransition.entries.firstOrNull { it.name == prefs.getString("page_transition", null) }
+            ?: PageTransition.PARALLAX)
+    }
     val dark = when (mode) {
         Appearance.SYSTEM -> isSystemInDarkTheme()
         Appearance.LIGHT -> false
         Appearance.DARK -> true
     }
     // long: 外观单独保存在本机，不混入账号密文或随服务器切换，重启后仍沿用个人选择。
-    CompositionLocalProvider(LocalAppearance provides AppearanceState(mode) {
-        mode = it
-        prefs.edit { putString("theme", it.name) }
-    }) {
+    CompositionLocalProvider(LocalAppearance provides AppearanceState(
+        mode = mode,
+        background = background,
+        transition = transition,
+        select = { value ->
+            mode = value
+            prefs.edit { putString("theme", value.name) }
+        },
+        selectBackground = { value ->
+            background = value
+            prefs.edit { putString("background_style", value.name) }
+        },
+        selectTransition = { value ->
+            transition = value
+            prefs.edit { putString("page_transition", value.name) }
+        },
+    )) {
         MaterialTheme(
             colorScheme = if (dark) HillsDarkColors else HillsLightColors,
             typography = EmbyTypography,

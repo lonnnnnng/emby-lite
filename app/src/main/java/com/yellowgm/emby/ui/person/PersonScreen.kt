@@ -48,7 +48,7 @@ fun PersonScreen(
     personId: String,
     personName: String,
     onBack: () -> Unit,
-    onOpenDetail: (String) -> Unit,
+    onOpenDetail: (EmbyItem) -> Unit,
     onPlay: (String, String) -> Unit,
 ) {
     var items by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
@@ -113,7 +113,7 @@ fun PersonScreen(
                             item = item,
                             posterUrl = repository.posterUrl(item),
                             onClick = {
-                                if (item.isPlayable) onPlay(item.id, item.name) else onOpenDetail(item.id)
+                                if (item.isPlayable && item.type != "Episode") onPlay(item.id, item.name) else onOpenDetail(item)
                             },
                         )
                     }

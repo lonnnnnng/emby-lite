@@ -170,6 +170,48 @@ class SessionStoreSecurityTest {
     }
 
     @Test
+    fun settingsKeepLegacyPlaybackValuesAndRememberNewControls() = runBlocking {
+        dataStore.edit { it[stringPreferencesKey("pref_audio_lang")] = "eng" }
+        val store = SessionStore(dataStore, cipher)
+        val old = store.playbackPrefs()
+        assertEquals("eng", old.audioLanguage)
+        assertEquals(PlayerControlPreferences(), old.controls)
+        assertEquals(PlayerOptions(), old.options)
+        val updated = old.copy(
+            orientationMode = PlaybackOrientation.FULL_SENSOR.id,
+            controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true),
+            options = old.options.copy(autoSkipIntro = true, versionPreference = VersionPreference.HIGHEST,
+                subtitles = SubtitleAppearance(style = SubtitleStyle.OUTLINE, scalePercent = 125)),
+        )
+        store.savePlaybackPrefs(updated)
+        assertEquals(updated, SessionStore(dataStore, cipher).playbackPrefs())
+    }
+
+    @Test
+    fun browsingAndSearchPreferencesStayWithinTheSavedAccount() = runBlocking {
+        val store = SessionStore(dataStore, cipher)
+        val view = LibraryViewPreference("DateCreated", "Descending", "IsFavorite")
+        store.saveLibraryView("server-a|user", "movies", view)
+        assertEquals(view, store.libraryView("server-a|user", "movies"))
+        assertNull(store.libraryView("server-b|user", "movies"))
+        assertNull(store.libraryView("server-a|user", "shows"))
+
+        store.recordSearch("server-a|user", "disabled by default")
+        assertEquals(emptyList<String>(), store.searchHistory("server-a|user").first())
+        store.saveMediaPreferences(MediaPreferences(searchHistoryEnabled = true))
+        store.recordSearch("server-a|user", " Star ")
+        store.recordSearch("server-a|user", "star")
+        assertEquals(listOf("star"), store.searchHistory("server-a|user").first())
+        assertEquals(emptyList<String>(), store.searchHistory("server-b|user").first())
+        store.saveMediaPreferences(MediaPreferences(startupPage = StartupPage.AGGREGATE, searchHistoryEnabled = false))
+        assertEquals(StartupPage.AGGREGATE, store.mediaPreferences().startupPage)
+        store.recordSearch("server-a|user", "new")
+        assertEquals(listOf("star"), store.searchHistory("server-a|user").first())
+        store.clearSearchHistory("server-a|user")
+        assertEquals(emptyList<String>(), store.searchHistory("server-a|user").first())
+    }
+
+    @Test
     fun encryptionFailureDuringPlaintextMigrationPreservesOriginalRecord() = runBlocking {
         val legacyJson = Json.encodeToString(
             ListSerializer(StoredAccount.serializer()),

@@ -1,5 +1,8 @@
 package com.yellowgm.emby.ui.settings
 
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,14 +19,32 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yellowgm.emby.data.ChapterVisibility
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.EpisodeArtwork
+import com.yellowgm.emby.data.EpisodeDestination
+import com.yellowgm.emby.data.ImageQuality
+import com.yellowgm.emby.data.MediaPreferences
+import com.yellowgm.emby.data.PlayerControlPreferences
+import com.yellowgm.emby.data.PlaybackOrientation
+import com.yellowgm.emby.data.PlaybackPrefs
+import com.yellowgm.emby.data.StartupPage
+import com.yellowgm.emby.data.VersionPreference
+import com.yellowgm.emby.data.preferredLanguageTrack
+import com.yellowgm.emby.data.seekStepOptions
 import com.yellowgm.emby.ui.common.*
+import com.yellowgm.emby.ui.player.ExportPlaybackDiagnostics
+import com.yellowgm.emby.ui.player.PlaybackDiagnostics
 import com.yellowgm.emby.ui.theme.Appearance
+import com.yellowgm.emby.ui.theme.BackgroundStyle
 import com.yellowgm.emby.ui.theme.LocalAppearance
+import com.yellowgm.emby.ui.theme.PageTransition
 import kotlinx.coroutines.launch
 
 internal enum class SettingsPage(val route: String, val title: String) {
+    THEME("settings/theme", "主题"),
     LIBRARIES("settings/libraries", "媒体库"),
+    INTERACTION("settings/interaction", "交互"),
     PLAYER("settings/player", "播放器"),
     QUALITY("settings/quality", "流媒体与画质"),
 }
@@ -45,7 +66,9 @@ internal fun SettingsScreen(
         ) {
             when (page) {
                 null -> SettingsIndex(repository, onOpen, onServers)
-                SettingsPage.LIBRARIES -> HomeOptions(repository)
+                SettingsPage.THEME -> ThemeOptions()
+                SettingsPage.LIBRARIES -> MediaOptions(repository)
+                SettingsPage.INTERACTION -> InteractionOptions(repository)
                 SettingsPage.PLAYER -> PlaybackOptions(repository)
                 SettingsPage.QUALITY -> QualityOptions(repository)
             }
@@ -58,7 +81,6 @@ private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> 
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val account = accounts.firstOrNull { it.isActiveFor(session) }
-    val appearance = LocalAppearance.current
     val context = LocalContext.current
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -70,13 +92,14 @@ private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> 
     }
     HillsSectionTitle("通用")
     HillsGroup {
-        HillsChoiceRow("主题模式", appearance.mode.title, Appearance.entries.map { it.title },
-            leading = { AppearanceGlyph() }) { appearance.select(Appearance.entries[it]) }
+        SettingsLink(Icons.Outlined.Settings, SettingsPage.THEME.title) { onOpen(SettingsPage.THEME) }
         HillsDivider()
         SettingsLink(Icons.Outlined.List, SettingsPage.LIBRARIES.title) { onOpen(SettingsPage.LIBRARIES) }
     }
-    HillsSectionTitle("播放")
+    HillsSectionTitle("播放器")
     HillsGroup {
+        SettingsLink(Icons.Outlined.PlayArrow, SettingsPage.INTERACTION.title) { onOpen(SettingsPage.INTERACTION) }
+        HillsDivider()
         SettingsLink(Icons.Outlined.PlayArrow, SettingsPage.PLAYER.title) { onOpen(SettingsPage.PLAYER) }
         HillsDivider()
         SettingsLink(Icons.Outlined.Settings, SettingsPage.QUALITY.title) { onOpen(SettingsPage.QUALITY) }
@@ -91,6 +114,24 @@ private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> 
             Spacer(Modifier.width(12.dp))
             Text("Emby Lite", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text("v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ThemeOptions() {
+    val appearance = LocalAppearance.current
+    Spacer(Modifier.height(10.dp))
+    HillsGroup {
+        HillsChoiceRow("主题模式", appearance.mode.title, Appearance.entries.map { it.title },
+            leading = { AppearanceGlyph() }) { appearance.select(Appearance.entries[it]) }
+        HillsDivider()
+        HillsChoiceRow("背景样式", appearance.background.title, BackgroundStyle.entries.map { it.title }) {
+            appearance.selectBackground(BackgroundStyle.entries[it])
+        }
+        HillsDivider()
+        HillsChoiceRow("页面转场", appearance.transition.title, PageTransition.entries.map { it.title }) {
+            appearance.selectTransition(PageTransition.entries[it])
         }
     }
 }
@@ -141,26 +182,219 @@ private fun HomeOptions(repository: EmbyRepository) {
 }
 
 @Composable
+private fun MediaOptions(repository: EmbyRepository) {
+    val prefs by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val session by repository.session.collectAsStateWithLifecycle()
+    val accountId = remember(session) { repository.currentAccountId() }
+    fun update(transform: (MediaPreferences) -> MediaPreferences) = repository.updateMediaPreferences(transform)
+
+    HillsSectionTitle("首页与启动")
+    HillsGroup {
+        HillsChoiceRow("App 启动时打开", prefs.startupPage.title, StartupPage.entries.map { it.title }) { index ->
+            update { it.copy(startupPage = StartupPage.entries[index]) }
+        }
+        HillsDivider()
+        HillsToggleRow("记忆媒体库浏览状态", prefs.rememberLibraryView, "恢复各媒体库上次使用的排序和筛选") { enabled ->
+            update { it.copy(rememberLibraryView = enabled) }
+        }
+        HillsDivider()
+        HillsToggleRow("显示首页头图", prefs.showHomeArtwork) { enabled -> update { it.copy(showHomeArtwork = enabled) } }
+        HillsDivider()
+        HillsChoiceRow("竖屏首页头图", if (prefs.homeLandscapeArtInPortrait) "背景图" else "海报", listOf("海报", "背景图")) { index ->
+            update { it.copy(homeLandscapeArtInPortrait = index == 1) }
+        }
+    }
+    HomeOptions(repository)
+    HillsSectionTitle("海报与详情")
+    val scales = (7..15).map { it / 10f }
+    HillsGroup {
+        HillsToggleRow("显示评分", prefs.showPosterRating) { enabled -> update { it.copy(showPosterRating = enabled) } }
+        HillsDivider()
+        HillsToggleRow("隐藏未观看集数", prefs.hideUnplayedCount) { enabled -> update { it.copy(hideUnplayedCount = enabled) } }
+        HillsDivider()
+        HillsChoiceRow("海报缩放倍率", "${prefs.posterSizeMultiplier}x", scales.map { "${it}x" }) { index ->
+            update { it.copy(posterScale = scales[index]) }
+        }
+        HillsDivider()
+        HillsChoiceRow("剧集海报点击去向", prefs.episodeDestination.title, EpisodeDestination.entries.map { it.title }) { index ->
+            update { it.copy(episodeDestination = EpisodeDestination.entries[index]) }
+        }
+        HillsDivider()
+        HillsChoiceRow("单集详情头图来源", prefs.episodeArtwork.title, EpisodeArtwork.entries.map { it.title }) { index ->
+            update { it.copy(episodeArtwork = EpisodeArtwork.entries[index]) }
+        }
+        HillsDivider()
+        HillsChoiceRow("详情页标题样式", if (prefs.preferTitleLogo) "优先显示 Logo" else "仅文字标题",
+            listOf("优先显示 Logo", "仅文字标题")) { index -> update { it.copy(preferTitleLogo = index == 0) } }
+        HillsDivider()
+        HillsChoiceRow("详情页图片类型", if (prefs.detailUsePoster) "海报" else "背景图", listOf("背景图", "海报")) { index ->
+            update { it.copy(detailUsePoster = index == 1) }
+        }
+        HillsDivider()
+        HillsToggleRow("隐藏详情页相册", prefs.hideDetailGallery) { enabled -> update { it.copy(hideDetailGallery = enabled) } }
+        HillsDivider()
+        HillsChoiceRow("图片质量", prefs.imageQuality.title, ImageQuality.entries.map { it.title }) { index ->
+            update { it.copy(imageQuality = ImageQuality.entries[index]) }
+        }
+    }
+    HillsSectionTitle("搜索")
+    HillsGroup {
+        HillsToggleRow("显示画质标签", prefs.showSearchQuality, "显示服务器提供的分辨率、HDR 和码率") { enabled ->
+            update { it.copy(showSearchQuality = enabled) }
+        }
+        HillsDivider()
+        HillsToggleRow("开启搜索历史记录", prefs.searchHistoryEnabled) { enabled -> update { it.copy(searchHistoryEnabled = enabled) } }
+        if (accountId != null) {
+            HillsDivider()
+            SettingsLink(Icons.Outlined.Delete, "清空搜索历史") { repository.clearSearchHistory(accountId) }
+        }
+    }
+    HillsSectionTitle("图片缓存")
+    ImageCacheOptions()
+}
+
+@Composable
+private fun InteractionOptions(repository: EmbyRepository) {
+    val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
+    val controls = prefs.controls
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val supportsPip = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+    fun update(transform: (PlayerControlPreferences) -> PlayerControlPreferences) {
+        scope.launch { repository.updatePlaybackPrefs { it.copy(controls = transform(it.controls)) } }
+    }
+    HillsSectionTitle("播放控制")
+    HillsGroup {
+        HillsToggleRow("双击中央暂停／继续", controls.doubleTapPlayPause) { enabled -> update { it.copy(doubleTapPlayPause = enabled) } }
+        HillsDivider()
+        HillsToggleRow("双击两侧快退／快进", controls.doubleTapSeek) { enabled -> update { it.copy(doubleTapSeek = enabled) } }
+        HillsDivider()
+        val steps = seekStepOptions.map { "$it 秒" }
+        HillsChoiceRow("快退时间", "${controls.rewindSeconds} 秒", steps) { index ->
+            update { it.copy(rewindSeconds = seekStepOptions[index]) }
+        }
+        HillsDivider()
+        HillsChoiceRow("快进时间", "${controls.forwardSeconds} 秒", steps) { index ->
+            update { it.copy(forwardSeconds = seekStepOptions[index]) }
+        }
+        HillsDivider()
+        HillsToggleRow("显示中央播放／暂停按钮", controls.showCenterButton) { enabled -> update { it.copy(showCenterButton = enabled) } }
+        HillsDivider()
+        HillsToggleRow("显示两侧快退／快进按钮", controls.showSideButtons) { enabled -> update { it.copy(showSideButtons = enabled) } }
+        if (supportsPip) {
+            HillsDivider()
+            HillsChoiceRow("返回桌面时", if (controls.autoPictureInPicture) "进入画中画" else "暂停播放",
+                listOf("暂停播放", "进入画中画")) { index -> update { it.copy(autoPictureInPicture = index == 1) } }
+        }
+    }
+    HillsSectionTitle("长按倍速")
+    HillsGroup {
+        HillsToggleRow("开启长按倍速播放", controls.longPressEnabled) { enabled -> update { it.copy(longPressEnabled = enabled) } }
+        HillsDivider()
+        val speeds = listOf(1.5f, 2f, 3f)
+        HillsChoiceRow("长按倍速", "${prefs.longPressSpeed}x", speeds.map { "${it}x" }) { index ->
+            scope.launch { repository.updatePlaybackPrefs { it.copy(longPressSpeed = speeds[index]) } }
+        }
+        HillsDivider()
+        HillsToggleRow("长按时横滑调速", controls.adjustHoldSpeed, "向右加速，向左减速，松手恢复原速") { enabled ->
+            update { it.copy(adjustHoldSpeed = enabled) }
+        }
+    }
+    HillsSectionTitle("滑动手势")
+    HillsGroup {
+        HillsToggleRow("横滑调节进度", controls.seekGesture) { enabled -> update { it.copy(seekGesture = enabled) } }
+        HillsDivider()
+        HillsToggleRow("左侧竖滑调节亮度", controls.brightnessGesture) { enabled -> update { it.copy(brightnessGesture = enabled) } }
+        HillsDivider()
+        HillsToggleRow("右侧竖滑调节音量", controls.volumeGesture) { enabled -> update { it.copy(volumeGesture = enabled) } }
+    }
+    HillsSectionTitle("横屏状态栏")
+    HillsGroup {
+        HillsToggleRow("显示系统时间", controls.showStatusTime) { enabled -> update { it.copy(showStatusTime = enabled) } }
+        HillsDivider()
+        HillsToggleRow("显示缓冲速度", controls.showStatusSpeed) { enabled -> update { it.copy(showStatusSpeed = enabled) } }
+        HillsDivider()
+        HillsToggleRow("显示设备电量", controls.showStatusBattery) { enabled -> update { it.copy(showStatusBattery = enabled) } }
+    }
+}
+
+@Composable
 private fun PlaybackOptions(repository: EmbyRepository) {
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val orientations = listOf("跟随视频", "始终横屏", "始终竖屏")
-    val speeds = listOf(1.5f, 2f, 3f)
+    fun update(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+        scope.launch { repository.updatePlaybackPrefs(transform) }
+    }
+    val audio = listOf("" to "默认", "zh" to "中文", "en" to "英文", "ja" to "日文", "ko" to "韩文")
+    val subtitle = listOf("" to "默认", "zh-Hans" to "简体中文", "zh-Hant" to "繁体中文") + audio.drop(2)
+    HillsSectionTitle("语言")
+    HillsGroup {
+        LanguageChoice("首选音频语言", prefs.audioLanguage, audio) { value -> update { it.copy(audioLanguage = value) } }
+        HillsDivider()
+        LanguageChoice("首选字幕语言", prefs.subtitleLanguage, subtitle) { value -> update { it.copy(subtitleLanguage = value) } }
+    }
     HillsSectionTitle("画面")
     HillsGroup {
-        HillsChoiceRow("屏幕方向", orientations[prefs.orientationMode.coerceIn(orientations.indices)], orientations) { index ->
-            scope.launch { repository.updatePlaybackPrefs { it.copy(orientationMode = index) } }
+        HillsChoiceRow("屏幕方向", PlaybackOrientation.fromId(prefs.orientationMode).title,
+            PlaybackOrientation.entries.map { it.title }) { index ->
+            update { it.copy(orientationMode = PlaybackOrientation.entries[index].id) }
+        }
+        HillsDivider()
+        HillsChoiceRow("首选播放版本", prefs.options.versionPreference.title, VersionPreference.entries.map { it.title }) { index ->
+            update { it.copy(options = it.options.copy(versionPreference = VersionPreference.entries[index])) }
+        }
+        HillsDivider()
+        HillsChoiceRow("章节列表", prefs.options.chapterVisibility.title, ChapterVisibility.entries.map { it.title }) { index ->
+            update { it.copy(options = it.options.copy(chapterVisibility = ChapterVisibility.entries[index])) }
         }
     }
-    HillsSectionTitle("倍速与手势")
+    HillsSectionTitle("播放偏好")
     HillsGroup {
-        HillsChoiceRow("长按倍速", "${prefs.longPressSpeed}x", speeds.map { "${it}x" }) { index ->
-            scope.launch { repository.updatePlaybackPrefs { it.copy(longPressSpeed = speeds[index]) } }
+        HillsToggleRow("显示跳过片头按钮", prefs.skipIntro) { enabled -> update { it.copy(skipIntro = enabled) } }
+        HillsDivider()
+        HillsToggleRow("自动跳过片头", prefs.options.autoSkipIntro, "需要服务器提供有效的片头时间段") { enabled ->
+            update { it.copy(options = it.options.copy(autoSkipIntro = enabled)) }
+        }
+        HillsDivider()
+        HillsToggleRow("进度缩略图", prefs.controls.showProgressThumbnails, "需要服务器提供视频预览图") { enabled ->
+            update { it.copy(controls = it.controls.copy(showProgressThumbnails = enabled)) }
+        }
+        HillsDivider()
+        HillsToggleRow("记忆亮度", prefs.controls.rememberBrightness) { enabled ->
+            update { it.copy(controls = it.controls.copy(rememberBrightness = enabled)) }
+        }
+        HillsDivider()
+        HillsToggleRow("记忆缩放模式", prefs.controls.rememberScaling) { enabled ->
+            update { it.copy(controls = it.controls.copy(rememberScaling = enabled)) }
         }
         HillsDivider()
         HillsToggleRow("记住上次倍速", prefs.rememberSpeed, "上次播放 · ${prefs.lastSpeed}x") { enabled ->
             scope.launch { repository.updatePlaybackPrefs { it.copy(rememberSpeed = enabled) } }
         }
+    }
+    HillsSectionTitle("文字字幕")
+    SubtitleAppearanceOptions(repository, prefs.options.subtitles)
+    HillsSectionTitle("播放诊断")
+    val diagnostics by PlaybackDiagnostics.latest.collectAsStateWithLifecycle()
+    HillsGroup {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+            if (diagnostics == null) {
+                Text("开始播放后可导出本次运行的最近一段诊断", Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            ExportPlaybackDiagnostics(diagnostics)
+        }
+    }
+}
+
+@Composable
+private fun LanguageChoice(title: String, current: String, values: List<Pair<String, String>>, select: (String) -> Unit) {
+    val selected = values.firstOrNull { it.first == current }
+        ?: preferredLanguageTrack(values, current) { it.first }
+    HillsChoiceRow(title, selected?.second ?: current, values.map { it.second }) { index ->
+        select(values[index].first)
     }
 }
 

@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -31,11 +32,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.ui.theme.BackgroundStyle
+import com.yellowgm.emby.ui.theme.LocalAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,8 +49,9 @@ internal data class ArtworkBackdrop(val top: Color, val brush: Brush)
 internal fun artworkBackdrop(tone: Color?): ArtworkBackdrop {
     val colors = MaterialTheme.colorScheme
     val base = colors.background
+    val dynamicTone = tone.takeIf { LocalAppearance.current.background == BackgroundStyle.DYNAMIC }
     val dark = base.luminance() < 0.5f
-    val target = tone?.let { if (dark) it else lerp(it, Color.White, 0.74f) } ?: base
+    val target = dynamicTone?.let { if (dark) it else lerp(it, Color.White, 0.74f) } ?: base
     val top = readableTint(base, target, colors.onSurfaceVariant, if (dark) 0.92f else 0.54f)
     val animatedTop by animateColorAsState(top, tween(320), label = "artwork-background")
     val brush = remember(animatedTop, base, dark) {
@@ -58,6 +63,23 @@ internal fun artworkBackdrop(tone: Color?): ArtworkBackdrop {
         )
     }
     return ArtworkBackdrop(animatedTop, brush)
+}
+
+@Composable
+internal fun ArtworkPageBackground(artwork: String?) {
+    if (artwork == null || LocalAppearance.current.background != BackgroundStyle.ARTWORK) return
+    val context = LocalContext.current
+    val base = MaterialTheme.colorScheme.background
+    val request = remember(context, artwork) {
+        // long：背景只需要低分辨率的色块，用同一头图 URL，避免再请求不同的服务器图片规格。
+        ImageRequest.Builder(context).data(artwork).size(48, 96).build()
+    }
+    Box(Modifier.fillMaxSize()) {
+        AsyncImage(request, null, Modifier.fillMaxSize().blur(28.dp), contentScale = ContentScale.Crop)
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to base.copy(alpha = .73f), .55f to base.copy(alpha = .83f), 1f to base,
+        )))
+    }
 }
 
 private fun readableTint(base: Color, target: Color, text: Color, strength: Float): Color {
@@ -80,13 +102,15 @@ internal fun ArtworkHero(
     url: String?,
     modifier: Modifier,
     onTone: (Color?) -> Unit,
+    onUnavailable: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val base = MaterialTheme.colorScheme.background
+    val extractTone = LocalAppearance.current.background == BackgroundStyle.DYNAMIC
     var image by remember(url) { mutableStateOf<Bitmap?>(null) }
     val deliverTone by rememberUpdatedState(onTone)
-    LaunchedEffect(image, url) {
-        val artwork = image ?: return@LaunchedEffect
+    LaunchedEffect(image, url, extractTone) {
+        val artwork = image?.takeIf { extractTone } ?: return@LaunchedEffect
         // long：从已经解码的头图取色，避免为背景额外发图片请求或在主线程遍历像素。
         deliverTone(withContext(Dispatchers.Default) { sampleArtworkTone(artwork) })
     }
@@ -120,6 +144,7 @@ internal fun ArtworkHero(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = { image = (it.result.image as? BitmapImage)?.bitmap },
+                onError = { onUnavailable(url) },
             )
         }
         Box(

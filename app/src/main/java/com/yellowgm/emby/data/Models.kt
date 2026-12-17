@@ -24,25 +24,23 @@ data class AuthResult(
 )
 
 @Serializable
-data class TrickplayInfo(
-    @SerialName("Width") val width: Int = 320,
-    @SerialName("Height") val height: Int = 180,
-    @SerialName("TileWidth") val tileWidth: Int = 1,
-    @SerialName("TileHeight") val tileHeight: Int = 1,
-    @SerialName("ThumbnailCount") val thumbnailCount: Int = 0,
-    @SerialName("Interval") val intervalMs: Int = 0,
+data class ThumbnailSet(
+    @SerialName("AspectRatio") val aspectRatio: Float = 16f / 9f,
+    @SerialName("Thumbnails") val thumbnails: List<ThumbnailFrame> = emptyList(),
 ) {
-    /** Tile index and position inside that tile for a playback position. */
-    fun locate(positionMs: Long): Triple<Int, Int, Int>? {
-        if (intervalMs <= 0 || thumbnailCount <= 0) return null
-        val index = (positionMs / intervalMs).toInt().coerceIn(0, thumbnailCount - 1)
-        val perTile = (tileWidth * tileHeight).coerceAtLeast(1)
-        val tile = index / perTile
-        val col = (index % tileWidth)
-        val row = (index / tileWidth) % tileHeight
-        return Triple(tile, col, row)
+    fun frameAt(positionMs: Long): ThumbnailFrame? {
+        // long：服务器会按时间返回关键帧索引。定位先前一帧，拖动时保留正确的时间戳来取单图。
+        val ticks = positionMs.coerceIn(0, Long.MAX_VALUE / 10_000) * 10_000
+        val index = thumbnails.binarySearchBy(ticks, selector = ThumbnailFrame::positionTicks)
+        return thumbnails.getOrNull(if (index >= 0) index else (-index - 2).coerceAtLeast(0))
     }
 }
+
+@Serializable
+data class ThumbnailFrame(
+    @SerialName("PositionTicks") val positionTicks: Long = 0,
+    @SerialName("ImageTag") val imageTag: String? = null,
+)
 
 @Serializable
 data class DisplayPreferences(
@@ -105,6 +103,7 @@ data class EmbyItem(
     @SerialName("UserData") val userData: UserItemData? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("SeriesId") val seriesId: String? = null,
+    @SerialName("SeasonId") val seasonId: String? = null,
     @SerialName("SeriesName") val seriesName: String? = null,
     @SerialName("IndexNumber") val indexNumber: Int? = null,
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
@@ -121,10 +120,14 @@ data class EmbyItem(
     @SerialName("CommunityRating") val communityRating: Double? = null,
     @SerialName("Taglines") val taglines: List<String> = emptyList(),
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
+    @SerialName("ParentBackdropItemId") val parentBackdropItemId: String? = null,
+    @SerialName("ParentBackdropImageTags") val parentBackdropImageTags: List<String> = emptyList(),
     @SerialName("Genres") val genres: List<String> = emptyList(),
     @SerialName("Status") val status: String? = null,
     @SerialName("SeriesPrimaryImageTag") val seriesPrimaryImageTag: String? = null,
     @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
+    @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
+    @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES
@@ -175,6 +178,7 @@ data class PlaybackInfoResponse(
 @Serializable
 data class MediaSource(
     @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
     @SerialName("Container") val container: String? = null,
     @SerialName("Size") val size: Long? = null,
     @SerialName("Bitrate") val bitrate: Long? = null,
@@ -184,6 +188,7 @@ data class MediaSource(
     @SerialName("DirectStreamUrl") val directStreamUrl: String? = null,
     @SerialName("TranscodingUrl") val transcodingUrl: String? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+    @SerialName("DefaultAudioStreamIndex") val defaultAudioStreamIndex: Int? = null,
     @SerialName("DefaultSubtitleStreamIndex") val defaultSubtitleStreamIndex: Int? = null,
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
@@ -196,6 +201,10 @@ data class MediaSource(
 data class MediaStream(
     @SerialName("Type") val type: String? = null,
     @SerialName("Codec") val codec: String? = null,
+    @SerialName("CodecTag") val codecTag: String? = null,
+    @SerialName("VideoRange") val videoRange: String? = null,
+    @SerialName("VideoRangeType") val videoRangeType: String? = null,
+    @SerialName("ExtendedVideoType") val extendedVideoType: String? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
     @SerialName("Channels") val channels: Int? = null,
@@ -226,6 +235,9 @@ data class MediaStream(
 data class ChapterInfo(
     @SerialName("StartPositionTicks") val startPositionTicks: Long = 0,
     @SerialName("Name") val name: String? = null,
+    @SerialName("ImageTag") val imageTag: String? = null,
+    @SerialName("ChapterIndex") val chapterIndex: Int? = null,
+    @SerialName("MarkerType") val markerType: String? = null,
 )
 
 /** A selectable audio or subtitle track, mapped from an Emby media stream. */
@@ -236,6 +248,7 @@ data class TrackOption(
     val codec: String? = null,
     val isDefault: Boolean = false,
     val isText: Boolean = true,
+    val isExternal: Boolean = false,
 )
 
 /** A resolved playback target: either a static direct stream or a server transcode. */
@@ -253,6 +266,7 @@ data class PlaybackPlan(
     val videoLabel: String?,
     val audioTracks: List<TrackOption> = emptyList(),
     val subtitleTracks: List<TrackOption> = emptyList(),
+    val initialAudioIndex: Int? = null,
     val defaultSubtitleIndex: Int? = null,
     val subtitleUrls: Map<Int, String> = emptyMap(),
     val chapters: List<ChapterMarker> = emptyList(),
@@ -264,13 +278,6 @@ data class PlaybackPlan(
     val introEndMs: Long? = null,
     /** Server-provided credits marker in ms. */
     val creditsStartMs: Long? = null,
-)
-
-@Serializable
-data class MediaSegment(
-    @SerialName("Type") val type: String? = null,
-    @SerialName("StartTicks") val startTicks: Long? = null,
-    @SerialName("EndTicks") val endTicks: Long? = null,
 )
 
 @Serializable
@@ -287,13 +294,8 @@ data class AttachmentContainer(
     @SerialName("Items") val items: List<MediaAttachment> = emptyList(),
 )
 
-@Serializable
-data class SegmentList(
-    @SerialName("Items") val items: List<MediaSegment> = emptyList(),
-)
-
 /** A chapter marker in playback-friendly units. */
-data class ChapterMarker(val startMs: Long, val name: String)
+data class ChapterMarker(val startMs: Long, val name: String, val imageUrl: String? = null)
 
 class EmbyException(
     val code: Int,
