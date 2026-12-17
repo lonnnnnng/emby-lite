@@ -132,6 +132,7 @@ data class PlayerControlPreferences(
     val showSideButtons: Boolean = false,
     val adjustHoldSpeed: Boolean = false,
     val autoPictureInPicture: Boolean = true,
+    val backgroundPlayback: Boolean = false,
 )
 
 @Serializable
@@ -139,6 +140,7 @@ data class PlayerOptions(
     val versionPreference: VersionPreference = VersionPreference.SERVER,
     val chapterVisibility: ChapterVisibility = ChapterVisibility.ALWAYS,
     val autoSkipIntro: Boolean = false,
+    val preloadNextEpisode: Boolean = false,
     val subtitles: SubtitleAppearance = SubtitleAppearance(),
 )
 

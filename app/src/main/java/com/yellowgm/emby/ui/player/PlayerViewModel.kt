@@ -1,0 +1,496 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
+package com.yellowgm.emby.ui.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.os.IBinder
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.PlaybackPlan
+import com.yellowgm.emby.data.PlaybackPrefs
+import com.yellowgm.emby.data.Session
+import com.yellowgm.emby.data.ThumbnailFrame
+import com.yellowgm.emby.data.ThumbnailSet
+import com.yellowgm.emby.ui.common.userMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+
+internal class PlayerViewModel(
+    private val context: Context,
+    private val repository: EmbyRepository,
+    private var itemId: String,
+    private var sourceId: String? = null,
+) : ViewModel() {
+
+    data class UiState(
+        val loading: Boolean = true,
+        val error: String? = null,
+        val plan: PlaybackPlan? = null,
+        val handle: PlaybackHandle? = null,
+        val player: ExoPlayer? = null,
+        val notice: String? = null,
+        val selectedAudioIndex: Int? = null,
+        val selectedSubtitleIndex: Int? = null,
+        val resumePositionMs: Long? = null,
+        val episodeQueue: List<EmbyItem> = emptyList(),
+        val episodeQueueLoading: Boolean = false,
+    )
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var item: EmbyItem? = null
+    private var startedHandleId: Long? = null
+    private var service: PlaybackService? = null
+    private var bound = false
+    private var foreground = true
+    private var stopped = false
+    private var pending: PreparedPlayback? = null
+    private var activeCache: PrefetchedEpisode? = null
+    private var playbackLoop: Job? = null
+    private var switchingEpisode = false
+    private var preloadAttempted = false
+    private var preloadJob: Job? = null
+    private var nextPreparedId = Long.MIN_VALUE
+    private var preloaded: PreparedPlayback? = null
+
+    private data class PreparedPlayback(
+        val handle: PlaybackHandle,
+        val cache: PrefetchedEpisode? = null,
+        val episode: EmbyItem? = null,
+        val prefs: PlaybackPrefs? = null,
+    ) {
+        fun discard() {
+            handle.discard()
+            cache?.discard()
+        }
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (stopped) return
+            service = (binder as PlaybackService.PlayerBinding).service
+            openPending()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            service = null
+            closeActivePlayback()
+            _state.value = _state.value.copy(error = "播放服务已断开")
+        }
+    }
+    private var forceTranscodeNext = repository.autoTranscode.value
+    private var resolveJob: Job? = null
+    private var resolveRequestId = 0L
+    private var episodeQueueJob: Job? = null
+    private var loadingEpisodeQueueSeriesId: String? = null
+    private var loadedEpisodeQueueSeriesId: String? = null
+    private var episodeQueueRequestId = 0L
+    internal val diagnostics = PlaybackDiagnostics.start()
+
+    init {
+        bound = context.bindService(PlaybackService.bindingIntent(context), serviceConnection, Context.BIND_AUTO_CREATE)
+        if (bound) {
+            reload(forceTranscode = repository.shouldForceTranscode())
+            viewModelScope.launch {
+                repository.session.collect { session ->
+                    val handle = _state.value.handle ?: pending?.handle
+                    if (handle != null && !samePlaybackIdentity(handle.session, session)) {
+                        stopPlayback()
+                        _state.value = _state.value.copy(error = "账号或线路已变化，请重新打开播放器")
+                    }
+                }
+            }
+        } else {
+            _state.value = UiState(loading = false, error = "无法连接播放器服务")
+        }
+    }
+
+    fun reload(forceTranscode: Boolean) {
+        if (stopped || !bound) return
+        cancelPreload()
+        forceTranscodeNext = forceTranscode
+        _state.value = _state.value.copy(loading = true, error = null, notice = null)
+        resolvePlayback(
+            forceTranscode = forceTranscode,
+            audioIndex = _state.value.selectedAudioIndex,
+            subtitleIndex = _state.value.selectedSubtitleIndex,
+        )
+    }
+
+    private fun resolvePlayback(
+        forceTranscode: Boolean,
+        audioIndex: Int?,
+        subtitleIndex: Int?,
+        resumePositionMs: Long? = null,
+    ) {
+        val requestId = ++resolveRequestId
+        resolveJob?.cancel()
+        resolveJob = viewModelScope.launch {
+            try {
+                val session = repository.requireSession()
+                val detail = item ?: repository.item(itemId, session).also { item = it }
+                diagnostics.record("协商播放 转码=$forceTranscode")
+                loadEpisodeQueue(detail.seriesId.takeIf { detail.type == "Episode" })
+                val plan = repository.resolvePlayback(
+                    item = detail,
+                    forceTranscode = forceTranscode,
+                    audioStreamIndex = audioIndex,
+                    subtitleStreamIndex = subtitleIndex,
+                    session = session,
+                    mediaSourceId = _state.value.plan?.takeIf { it.itemId == detail.id }?.mediaSourceId ?: sourceId,
+                )
+                val readyPlan = if (resumePositionMs != null) {
+                    plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
+                } else {
+                    plan
+                }
+                val handle = makeHandle(requestId, session, readyPlan)
+                if (requestId != resolveRequestId || stopped || !samePlaybackIdentity(session, repository.session.value)) {
+                    handle.discard()
+                    return@launch
+                }
+                pending?.discard()
+                pending = PreparedPlayback(handle)
+                openPending()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestId == resolveRequestId) {
+                    diagnostics.record("协商失败 ${error.javaClass.simpleName}")
+                    closeActivePlayback()
+                    _state.value = _state.value.copy(loading = false, error = error.userMessage())
+                }
+            }
+        }
+    }
+
+    private fun loadEpisodeQueue(seriesId: String?) {
+        if (seriesId.isNullOrBlank()) {
+            episodeQueueRequestId += 1
+            episodeQueueJob?.cancel()
+            loadingEpisodeQueueSeriesId = null
+            loadedEpisodeQueueSeriesId = null
+            _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = false)
+            return
+        }
+        if (loadedEpisodeQueueSeriesId == seriesId ||
+            (loadingEpisodeQueueSeriesId == seriesId && episodeQueueJob?.isActive == true)
+        ) return
+
+        episodeQueueJob?.cancel()
+        loadingEpisodeQueueSeriesId = seriesId
+        val requestId = ++episodeQueueRequestId
+        _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = true)
+        episodeQueueJob = viewModelScope.launch {
+            try {
+                val episodes = repository.episodes(seriesId)
+                    .filter { it.type == "Episode" && it.isPlayable }
+                    .sortedWith(
+                        compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }
+                            .thenBy { it.indexNumber ?: Int.MAX_VALUE },
+                    )
+                if (requestId == episodeQueueRequestId) {
+                    loadingEpisodeQueueSeriesId = null
+                    loadedEpisodeQueueSeriesId = seriesId
+                    _state.value = _state.value.copy(episodeQueue = episodes, episodeQueueLoading = false)
+                    advanceIfEnded()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (requestId == episodeQueueRequestId) {
+                    loadingEpisodeQueueSeriesId = null
+                    _state.value = _state.value.copy(episodeQueueLoading = false)
+                }
+            }
+        }
+    }
+
+    /** Re-resolve the stream with a different audio or subtitle track, preserving the playhead. */
+    fun selectTrack(audioIndex: Int?, subtitleIndex: Int?, currentPositionMs: Long) {
+        val plan = _state.value.plan ?: return
+        // Server-side track change only matters when transcoding; direct play carries the container's own streams.
+        _state.value = _state.value.copy(
+            selectedAudioIndex = audioIndex,
+            selectedSubtitleIndex = subtitleIndex,
+            loading = true,
+            notice = null,
+            resumePositionMs = currentPositionMs,
+        )
+        resolvePlayback(
+            forceTranscode = forceTranscodeNext || plan.transcode,
+            audioIndex = audioIndex,
+            subtitleIndex = subtitleIndex,
+            resumePositionMs = currentPositionMs,
+        )
+    }
+
+    fun clearResume() {
+        if (_state.value.resumePositionMs != null) {
+            _state.value = _state.value.copy(resumePositionMs = null)
+        }
+    }
+
+    fun updatePrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+        viewModelScope.launch { repository.updatePlaybackPrefs(transform) }
+    }
+
+    private fun onPlayerError(handle: PlaybackHandle, error: Throwable? = null) {
+        if (_state.value.handle !== handle || handle.isFinished || handle.plan.itemId != itemId) return
+        // long：异常信息可能包含媒体 URL 或 api_key，只记固定错误码和异常类型。
+        android.util.Log.e("EmbyDebug", "player error type=${error?.javaClass?.simpleName ?: "unknown"}")
+        val plan = handle.plan
+        if (plan.transcode || forceTranscodeNext) {
+            closeActivePlayback()
+            _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
+            return
+        }
+        _state.value = _state.value.copy(
+            notice = "直连播放失败，已切换服务器转码",
+            loading = true,
+        )
+        reload(forceTranscode = true)
+    }
+
+    suspend fun thumbnailSet(handle: PlaybackHandle): ThumbnailSet = repository.thumbnailSet(handle.session, handle.plan)
+
+    fun thumbnailUrl(handle: PlaybackHandle, frame: ThumbnailFrame): String =
+        repository.thumbnailUrl(handle.session, handle.plan, frame)
+
+    fun setForeground(visible: Boolean, inPictureInPicture: Boolean) {
+        foreground = visible || inPictureInPicture
+        if (!foreground && !repository.playbackPrefs.value.controls.backgroundPlayback) {
+            _state.value.player?.pause()
+        }
+    }
+
+    fun playEpisode(episode: EmbyItem) {
+        if (stopped || switchingEpisode || episode.id == itemId) return
+        switchingEpisode = true
+        val prepared = preloaded?.takeIf {
+            it.handle.plan.itemId == episode.id && it.prefs == repository.playbackPrefs.value &&
+                samePlaybackIdentity(it.handle.session, repository.session.value)
+        }
+        if (prepared != null) preloaded = null
+        cancelPreload()
+        itemId = episode.id
+        item = prepared?.episode
+        sourceId = null
+        forceTranscodeNext = repository.shouldForceTranscode()
+        _state.value = _state.value.copy(
+            loading = true, error = null, notice = null,
+            selectedAudioIndex = null, selectedSubtitleIndex = null, resumePositionMs = null,
+        )
+        if (prepared != null) {
+            pending?.discard()
+            pending = prepared
+            openPending()
+        } else {
+            resolvePlayback(forceTranscodeNext, null, null)
+        }
+    }
+
+    private fun makeHandle(id: Long, session: Session, plan: PlaybackPlan) =
+        PlaybackHandle(id, session, plan) { owner, ownedPlan, position, reportStop ->
+            repository.finishPlayback(owner, ownedPlan, position, reportStop)
+        }
+
+    private fun samePlaybackIdentity(a: Session, b: Session?): Boolean =
+        b != null && a.serverUrl == b.serverUrl && a.userId == b.userId && a.token == b.token && a.deviceId == b.deviceId
+
+    private fun openPending() {
+        val host = service ?: return
+        val prepared = pending ?: return
+        pending = null
+        val (handle, cache) = prepared
+        val player = try {
+            host.open(handle, repository.streamClient(), diagnostics, cache)
+        } catch (error: RuntimeException) {
+            prepared.discard()
+            closeActivePlayback()
+            _state.value = _state.value.copy(loading = false, error = error.userMessage())
+            return
+        }
+        activeCache?.discard()
+        activeCache = cache
+        cancelPreload()
+        preloadAttempted = false
+        switchingEpisode = false
+        startedHandleId = null
+        _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle, player = player)
+        val prefs = repository.playbackPrefs.value
+        val savedSpeed = prefs.lastSpeed.takeIf { prefs.rememberSpeed && it.isFinite() } ?: 1f
+        player.setPlaybackSpeed(savedSpeed.coerceIn(0.1f, 8f))
+        player.addListener(object : Player.Listener {
+            private var initialTracksApplied = false
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (!initialTracksApplied && tracks.groups.isNotEmpty()) {
+                    initialTracksApplied = true
+                    // long：后台切集时没有视频页面参与，首选音轨仍要随新片源生效。
+                    applyPlayerTrackSelection(player, handle.plan, initialAudioIndex(handle.plan), handle.plan.defaultSubtitleIndex)
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (_state.value.handle !== handle || handle.isFinished) return
+                if (state == Player.STATE_READY && startedHandleId != handle.id) {
+                    startedHandleId = handle.id
+                    viewModelScope.launch { repository.reportStart(handle.session, handle.plan, player.currentPosition) }
+                }
+                if (state == Player.STATE_ENDED) advanceIfEnded()
+                if (state == Player.STATE_IDLE && player.playerError == null && startedHandleId == handle.id) {
+                    viewModelScope.launch {
+                        yield()
+                        if (_state.value.handle === handle && player.playbackState == Player.STATE_IDLE && player.playerError == null) {
+                            closeActivePlayback()
+                            _state.value = _state.value.copy(error = "播放已停止")
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (_state.value.handle === handle && startedHandleId == handle.id && !handle.isFinished) {
+                    reportProgress(handle, player)
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                viewModelScope.launch {
+                    yield()
+                    onPlayerError(handle, error)
+                }
+            }
+        })
+        player.playWhenReady = foreground || prefs.controls.backgroundPlayback
+        player.prepare()
+        playbackLoop?.cancel()
+        playbackLoop = viewModelScope.launch {
+            var ticks = 0
+            while (!handle.isFinished) {
+                delay(1_000)
+                if (_state.value.handle !== handle || handle.isFinished) break
+                if (++ticks % 15 == 0 && startedHandleId == handle.id) reportProgress(handle, player)
+                maybePreloadNext(handle, player)
+            }
+        }
+    }
+
+    private fun reportProgress(handle: PlaybackHandle, player: ExoPlayer) {
+        val position = player.currentPosition
+        val paused = !player.playWhenReady
+        viewModelScope.launch { repository.reportProgress(handle.session, handle.plan, position, paused) }
+    }
+
+    private fun nextEpisode(handle: PlaybackHandle): EmbyItem? {
+        val queue = _state.value.episodeQueue
+        val index = queue.indexOfFirst { it.id == handle.plan.itemId }
+        return if (index >= 0) queue.getOrNull(index + 1) else null
+    }
+
+    private fun advanceIfEnded() {
+        val player = _state.value.player ?: return
+        val handle = _state.value.handle ?: return
+        if (player.playbackState != Player.STATE_ENDED || !player.playWhenReady || handle.isFinished) return
+        // long：锁屏时 Compose 可能停止收集状态，仍由同一播放会话推进到下一集。
+        viewModelScope.launch {
+            yield()
+            if (_state.value.handle === handle && player.playbackState == Player.STATE_ENDED && player.playWhenReady) {
+                nextEpisode(handle)?.let(::playEpisode)
+            }
+        }
+    }
+
+    private fun maybePreloadNext(handle: PlaybackHandle, player: ExoPlayer) {
+        val prefs = repository.playbackPrefs.value
+        if (!prefs.options.preloadNextEpisode) {
+            if (preloadJob != null || preloaded != null) cancelPreload()
+            return
+        }
+        if (preloadAttempted || switchingEpisode || repository.shouldForceTranscode() || handle.plan.transcode ||
+            !player.isPlaying || player.duration <= 0 || !NextEpisodeCache.supports(handle)
+        ) return
+        val remaining = player.duration - player.currentPosition
+        if (remaining !in 3_000L..45_000L || player.totalBufferedDuration < minOf(remaining, 6_000L)) return
+        val next = nextEpisode(handle) ?: return
+        preloadAttempted = true
+        preloadJob = viewModelScope.launch {
+            var candidate: PlaybackHandle? = null
+            var cached: PrefetchedEpisode? = null
+            try {
+                val detail = repository.item(next.id, handle.session)
+                val plan = repository.resolvePlayback(detail, forceTranscode = false, session = handle.session, prefs = prefs)
+                val target = makeHandle(++nextPreparedId, handle.session, plan).also { candidate = it }
+                if (!NextEpisodeCache.supports(target)) return@launch
+                cached = NextEpisodeCache.write(context, target, repository.streamClient(), diagnostics)
+                if (cached != null && _state.value.handle === handle && repository.playbackPrefs.value == prefs &&
+                    samePlaybackIdentity(handle.session, repository.session.value)
+                ) {
+                    preloaded = PreparedPlayback(target, cached, detail, prefs)
+                    candidate = null
+                    cached = null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                diagnostics.record("下一集预加载失败 item=${next.id} ${error.javaClass.simpleName}")
+            } finally {
+                candidate?.discard()
+                cached?.discard()
+            }
+        }
+    }
+
+    private fun cancelPreload() {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloaded?.discard()
+        preloaded = null
+    }
+
+    private fun closeActivePlayback() {
+        playbackLoop?.cancel()
+        playbackLoop = null
+        cancelPreload()
+        val handle = _state.value.handle
+        if (handle != null) service?.close(handle)
+        activeCache?.discard()
+        activeCache = null
+        switchingEpisode = false
+        _state.value = _state.value.copy(handle = null, player = null)
+    }
+
+    fun stopPlayback() {
+        if (stopped) return
+        stopped = true
+        resolveRequestId += 1
+        resolveJob?.cancel()
+        pending?.discard()
+        pending = null
+        closeActivePlayback()
+        if (bound) context.unbindService(serviceConnection)
+        bound = false
+        service = null
+    }
+
+    override fun onCleared() = stopPlayback()
+
+    fun retry() {
+        val force = _state.value.plan?.takeIf { it.itemId == itemId }?.transcode ?: repository.shouldForceTranscode()
+        reload(forceTranscode = force)
+    }
+}

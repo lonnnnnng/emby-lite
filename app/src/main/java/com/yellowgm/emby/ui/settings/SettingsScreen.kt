@@ -283,10 +283,18 @@ private fun InteractionOptions(repository: EmbyRepository) {
         HillsToggleRow("显示中央播放／暂停按钮", controls.showCenterButton) { enabled -> update { it.copy(showCenterButton = enabled) } }
         HillsDivider()
         HillsToggleRow("显示两侧快退／快进按钮", controls.showSideButtons) { enabled -> update { it.copy(showSideButtons = enabled) } }
-        if (supportsPip) {
-            HillsDivider()
-            HillsChoiceRow("返回桌面时", if (controls.autoPictureInPicture) "进入画中画" else "暂停播放",
-                listOf("暂停播放", "进入画中画")) { index -> update { it.copy(autoPictureInPicture = index == 1) } }
+        HillsDivider()
+        val leaveActions = listOf("暂停播放", "后台继续播放") + if (supportsPip) listOf("进入画中画") else emptyList()
+        val currentAction = when {
+            controls.backgroundPlayback -> "后台继续播放"
+            supportsPip && controls.autoPictureInPicture -> "进入画中画"
+            else -> "暂停播放"
+        }
+        HillsChoiceRow("返回桌面时", currentAction, leaveActions) { index ->
+            val action = leaveActions[index]
+            update {
+                it.copy(backgroundPlayback = action == "后台继续播放", autoPictureInPicture = action == "进入画中画")
+            }
         }
     }
     HillsSectionTitle("长按倍速")
@@ -356,6 +364,10 @@ private fun PlaybackOptions(repository: EmbyRepository) {
         HillsDivider()
         HillsToggleRow("自动跳过片头", prefs.options.autoSkipIntro, "需要服务器提供有效的片头时间段") { enabled ->
             update { it.copy(options = it.options.copy(autoSkipIntro = enabled)) }
+        }
+        HillsDivider()
+        HillsToggleRow("预加载下一集", prefs.options.preloadNextEpisode, "临近片尾时为下一集直连视频缓存最多 2 MiB") { enabled ->
+            update { it.copy(options = it.options.copy(preloadNextEpisode = enabled)) }
         }
         HillsDivider()
         HillsToggleRow("进度缩略图", prefs.controls.showProgressThumbnails, "需要服务器提供视频预览图") { enabled ->

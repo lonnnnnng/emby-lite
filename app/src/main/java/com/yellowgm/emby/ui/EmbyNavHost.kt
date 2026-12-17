@@ -279,14 +279,6 @@ private fun AppDestinations(
                     title = title,
                     sourceId = entry.arguments?.getString("sourceId"),
                     onBack = { navController.popBackStack() },
-                    onPlayEpisode = { episode ->
-                        // long：片尾自动切集可能与用户选集同时到达，只有当前播放器可以切换一次。
-                        if (navController.currentBackStackEntry == entry) {
-                            navController.navigate(Routes.player(episode.id, episode.name)) {
-                                popUpTo(Routes.PLAYER) { inclusive = true }
-                            }
-                        }
-                    },
                 )
             }
         }

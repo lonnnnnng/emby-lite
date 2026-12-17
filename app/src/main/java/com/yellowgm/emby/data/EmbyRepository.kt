@@ -665,7 +665,7 @@ class EmbyRepository(
     suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
         api.similar(requireSession(), itemId, limit)
 
-    suspend fun item(itemId: String): EmbyItem = api.item(requireSession(), itemId)
+    suspend fun item(itemId: String, session: Session = requireSession()): EmbyItem = api.item(session, itemId)
 
     suspend fun search(query: String): List<EmbyItem> =
         api.search(requireSession(), query.trim(), includeQuality = _mediaPreferences.value.showSearchQuality).items

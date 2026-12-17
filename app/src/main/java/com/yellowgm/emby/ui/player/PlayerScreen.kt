@@ -3,7 +3,6 @@
 package com.yellowgm.emby.ui.player
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContentValues
@@ -78,7 +77,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -122,24 +123,21 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyRepository
@@ -156,7 +154,6 @@ import com.yellowgm.emby.data.PlaybackOrientation
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.formatClock
-import com.yellowgm.emby.ui.common.userMessage
 import com.yellowgm.emby.ui.player.ChapterList
 import com.yellowgm.emby.ui.player.PlayerMorePanel
 import com.yellowgm.emby.ui.player.SkipChip
@@ -166,233 +163,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-class PlayerViewModel(
-    private val repository: EmbyRepository,
-    private val itemId: String,
-    private val sourceId: String? = null,
-) : ViewModel() {
-
-    data class UiState(
-        val loading: Boolean = true,
-        val error: String? = null,
-        val plan: PlaybackPlan? = null,
-        val handle: PlaybackHandle? = null,
-        val notice: String? = null,
-        val selectedAudioIndex: Int? = null,
-        val selectedSubtitleIndex: Int? = null,
-        val speed: Float = 1f,
-        val resumePositionMs: Long? = null,
-        val episodeQueue: List<EmbyItem> = emptyList(),
-        val episodeQueueLoading: Boolean = false,
-    )
-
-    private val _state = MutableStateFlow(UiState())
-    val state: StateFlow<UiState> = _state.asStateFlow()
-
-    private var item: com.yellowgm.emby.data.EmbyItem? = null
-    private var startedHandleId: Long? = null
-    private var forceTranscodeNext = repository.autoTranscode.value
-    private var resolveJob: Job? = null
-    private var resolveRequestId = 0L
-    private var episodeQueueJob: Job? = null
-    private var loadingEpisodeQueueSeriesId: String? = null
-    private var loadedEpisodeQueueSeriesId: String? = null
-    private var episodeQueueRequestId = 0L
-    internal val diagnostics = PlaybackDiagnostics.start()
-
-    init {
-        reload(forceTranscode = repository.shouldForceTranscode())
-    }
-
-    fun reload(forceTranscode: Boolean) {
-        forceTranscodeNext = forceTranscode
-        _state.value = _state.value.copy(loading = true, error = null, notice = null)
-        resolvePlayback(
-            forceTranscode = forceTranscode,
-            audioIndex = _state.value.selectedAudioIndex,
-            subtitleIndex = _state.value.selectedSubtitleIndex,
-        )
-    }
-
-    private fun resolvePlayback(
-        forceTranscode: Boolean,
-        audioIndex: Int?,
-        subtitleIndex: Int?,
-        resumePositionMs: Long? = null,
-    ) {
-        val requestId = ++resolveRequestId
-        resolveJob?.cancel()
-        resolveJob = viewModelScope.launch {
-            try {
-                val session = repository.requireSession()
-                val detail = item ?: repository.item(itemId).also { item = it }
-                diagnostics.record("协商播放 转码=$forceTranscode")
-                loadEpisodeQueue(detail.seriesId.takeIf { detail.type == "Episode" })
-                val plan = repository.resolvePlayback(
-                    item = detail,
-                    forceTranscode = forceTranscode,
-                    audioStreamIndex = audioIndex,
-                    subtitleStreamIndex = subtitleIndex,
-                    session = session,
-                    mediaSourceId = _state.value.plan?.mediaSourceId ?: sourceId,
-                )
-                val readyPlan = if (resumePositionMs != null) {
-                    plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
-                } else {
-                    plan
-                }
-                val handle = PlaybackHandle(requestId, session, readyPlan) { owner, ownedPlan, position, reportStop ->
-                    repository.finishPlayback(owner, ownedPlan, position, reportStop)
-                }
-                if (requestId != resolveRequestId || !kotlinx.coroutines.currentCoroutineContext().isActive) {
-                    // long：过期解析结果没有播放器接管，必须清理它自己的服务端会话。
-                    handle.discard()
-                    return@launch
-                }
-                // long：新计划交给播放器后才清除起播标记，避免旧播放器 READY 被记到新会话。
-                startedHandleId = null
-                _state.value = _state.value.copy(
-                    loading = false,
-                    error = null,
-                    plan = readyPlan,
-                    handle = handle,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (requestId == resolveRequestId) {
-                    diagnostics.record("协商失败 ${error.javaClass.simpleName}")
-                    _state.value = _state.value.copy(loading = false, error = error.userMessage())
-                }
-            }
-        }
-    }
-
-    private fun loadEpisodeQueue(seriesId: String?) {
-        if (seriesId.isNullOrBlank()) {
-            episodeQueueRequestId += 1
-            episodeQueueJob?.cancel()
-            loadingEpisodeQueueSeriesId = null
-            loadedEpisodeQueueSeriesId = null
-            _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = false)
-            return
-        }
-        if (loadedEpisodeQueueSeriesId == seriesId ||
-            (loadingEpisodeQueueSeriesId == seriesId && episodeQueueJob?.isActive == true)
-        ) return
-
-        episodeQueueJob?.cancel()
-        loadingEpisodeQueueSeriesId = seriesId
-        val requestId = ++episodeQueueRequestId
-        _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = true)
-        episodeQueueJob = viewModelScope.launch {
-            try {
-                val episodes = repository.episodes(seriesId)
-                    .filter { it.type == "Episode" && it.isPlayable }
-                    .sortedWith(
-                        compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }
-                            .thenBy { it.indexNumber ?: Int.MAX_VALUE },
-                    )
-                if (requestId == episodeQueueRequestId) {
-                    loadingEpisodeQueueSeriesId = null
-                    loadedEpisodeQueueSeriesId = seriesId
-                    _state.value = _state.value.copy(episodeQueue = episodes, episodeQueueLoading = false)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                if (requestId == episodeQueueRequestId) {
-                    loadingEpisodeQueueSeriesId = null
-                    _state.value = _state.value.copy(episodeQueueLoading = false)
-                }
-            }
-        }
-    }
-
-    /** Re-resolve the stream with a different audio or subtitle track, preserving the playhead. */
-    fun selectTrack(audioIndex: Int?, subtitleIndex: Int?, currentPositionMs: Long) {
-        val plan = _state.value.plan ?: return
-        // Server-side track change only matters when transcoding; direct play carries the container's own streams.
-        _state.value = _state.value.copy(
-            selectedAudioIndex = audioIndex,
-            selectedSubtitleIndex = subtitleIndex,
-            loading = true,
-            notice = null,
-            resumePositionMs = currentPositionMs,
-        )
-        resolvePlayback(
-            forceTranscode = forceTranscodeNext || plan.transcode,
-            audioIndex = audioIndex,
-            subtitleIndex = subtitleIndex,
-            resumePositionMs = currentPositionMs,
-        )
-    }
-
-    fun clearResume() {
-        if (_state.value.resumePositionMs != null) {
-            _state.value = _state.value.copy(resumePositionMs = null)
-        }
-    }
-
-    fun setSpeed(speed: Float) {
-        _state.value = _state.value.copy(speed = speed)
-    }
-
-    fun streamClient(): okhttp3.OkHttpClient = repository.streamClient()
-
-    fun updatePrefs(transform: (com.yellowgm.emby.data.PlaybackPrefs) -> com.yellowgm.emby.data.PlaybackPrefs) {
-        viewModelScope.launch { repository.updatePlaybackPrefs(transform) }
-    }
-
-    fun onPlayerError(handle: PlaybackHandle, error: Throwable? = null) {
-        if (_state.value.handle?.id != handle.id || handle.isFinished) return
-        // long：异常信息可能包含媒体 URL 或 api_key，只记固定错误码和异常类型。
-        android.util.Log.e("EmbyDebug", "player error type=${error?.javaClass?.simpleName ?: "unknown"}")
-        val plan = handle.plan
-        if (plan.transcode || forceTranscodeNext) {
-            _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
-            return
-        }
-        _state.value = _state.value.copy(
-            notice = "直连播放失败，已切换服务器转码",
-            loading = true,
-        )
-        reload(forceTranscode = true)
-    }
-
-    suspend fun thumbnailSet(handle: PlaybackHandle): ThumbnailSet = repository.thumbnailSet(handle.session, handle.plan)
-
-    fun thumbnailUrl(handle: PlaybackHandle, frame: ThumbnailFrame): String =
-        repository.thumbnailUrl(handle.session, handle.plan, frame)
-
-    fun onReady(handle: PlaybackHandle, positionMs: Long) {
-        if (_state.value.handle?.id != handle.id || handle.isFinished || startedHandleId == handle.id) return
-        startedHandleId = handle.id
-        viewModelScope.launch { repository.reportStart(handle.session, handle.plan, positionMs) }
-    }
-
-    fun onProgress(handle: PlaybackHandle, positionMs: Long, paused: Boolean) {
-        if (_state.value.handle?.id != handle.id || handle.isFinished) return
-        viewModelScope.launch {
-            repository.reportProgress(handle.session, handle.plan, positionMs, paused)
-        }
-    }
-
-    fun retry() {
-        val force = _state.value.plan?.transcode ?: repository.shouldForceTranscode()
-        reload(forceTranscode = force)
-    }
-}
 
 @Composable
 fun PlayerScreen(
@@ -401,15 +176,80 @@ fun PlayerScreen(
     title: String,
     sourceId: String?,
     onBack: () -> Unit,
-    onPlayEpisode: (EmbyItem) -> Unit,
 ) {
+    val appContext = LocalContext.current.applicationContext
     val vm: PlayerViewModel = viewModel(
         key = "player-$itemId",
-        factory = viewModelFactory { initializer { PlayerViewModel(repository, itemId, sourceId) } },
+        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
-    BackHandler { onBack() }
+    val host = LocalContext.current as? ComponentActivity
+    // long：在整个播放页内保留进入时的方向。切集或换源会重建画面，此时的横屏属于播放器。
+    val originalOrientation = remember(host) { host?.requestedOrientation }
+    DisposableEffect(host) {
+        onDispose {
+            if (host != null && originalOrientation != null && host.requestedOrientation != originalOrientation) {
+                host.requestedOrientation = originalOrientation
+            }
+        }
+    }
+    val activePlan = state.plan?.takeIf { state.player != null && state.error == null }
+    val requestedOrientation = if (activePlan == null) originalOrientation else {
+        when (PlaybackOrientation.fromId(prefs.orientationMode)) {
+            PlaybackOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlaybackOrientation.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            PlaybackOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            PlaybackOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            PlaybackOrientation.FULL_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            PlaybackOrientation.VIDEO -> if ((activePlan.videoHeight ?: 0) > (activePlan.videoWidth ?: 0)) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+    SideEffect {
+        if (host != null && requestedOrientation != null && host.requestedOrientation != requestedOrientation) {
+            host.requestedOrientation = requestedOrientation
+        }
+    }
+    val exitPlayback = {
+        vm.stopPlayback()
+        onBack()
+    }
+    BackHandler(onBack = exitPlayback)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val currentExitPlayback by rememberUpdatedState(exitPlayback)
+    DisposableEffect(lifecycle, vm, host) {
+        var pipExit: Job? = null
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) {
+                if (event == Lifecycle.Event.ON_START) pipExit?.cancel()
+                vm.setForeground(event == Lifecycle.Event.ON_START, host?.isInPictureInPictureMode == true)
+            }
+        }
+        val pipObserver = Consumer<PictureInPictureModeChangedInfo> { info ->
+            pipExit?.cancel()
+            if (!info.isInPictureInPictureMode && host != null) {
+                // long：展开和关闭小窗都会回调退出，等待前台生命周期恢复后再判断用户是否关闭了播放。
+                pipExit = scope.launch {
+                    delay(800)
+                    if (!host.isInPictureInPictureMode && !host.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        currentExitPlayback()
+                    }
+                }
+            }
+        }
+        lifecycle.addObserver(lifecycleObserver)
+        host?.addOnPictureInPictureModeChangedListener(pipObserver)
+        onDispose {
+            pipExit?.cancel()
+            host?.removeOnPictureInPictureModeChangedListener(pipObserver)
+            lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -423,7 +263,7 @@ fun PlayerScreen(
                     ExportPlaybackDiagnostics(vm.diagnostics)
                 }
                 IconButton(
-                    onClick = onBack,
+                    onClick = exitPlayback,
                     modifier = Modifier
                         .padding(start = 8.dp, top = 10.dp)
                         .align(Alignment.TopStart)
@@ -434,22 +274,26 @@ fun PlayerScreen(
                 }
             }
 
-            state.loading && state.plan == null -> LoadingState(label = "正在准备播放…")
+            state.loading && state.player == null -> LoadingState(label = "正在准备播放…")
             else -> {
                 val plan = state.plan ?: return@Box
                 val handle = state.handle ?: return@Box
-                PlayerStage(
-                    plan = plan,
-                    handle = handle,
-                    itemTitle = title.ifBlank { plan.title },
-                    notice = state.notice,
-                    episodeQueue = state.episodeQueue,
-                    episodeQueueLoading = state.episodeQueueLoading,
-                    prefs = prefs,
-                    onBack = onBack,
-                    onPlayEpisode = onPlayEpisode,
-                    vm = vm,
-                )
+                val player = state.player ?: return@Box
+                key(handle.id) {
+                    PlayerStage(
+                        player = player,
+                        plan = plan,
+                        handle = handle,
+                        itemTitle = if (plan.itemId == itemId) title.ifBlank { plan.title } else plan.title,
+                        notice = state.notice,
+                        episodeQueue = state.episodeQueue,
+                        episodeQueueLoading = state.episodeQueueLoading,
+                        prefs = prefs,
+                        onBack = exitPlayback,
+                        onPlayEpisode = vm::playEpisode,
+                        vm = vm,
+                    )
+                }
             }
         }
     }
@@ -465,6 +309,7 @@ private const val HOLD_SPEED_DELAY_MS = 420L
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerStage(
+    player: ExoPlayer,
     plan: PlaybackPlan,
     handle: PlaybackHandle,
     itemTitle: String,
@@ -491,58 +336,10 @@ private fun PlayerStage(
         episodeNumber + episode.name
     } ?: itemTitle
 
-    val player = remember(handle.id) {
-        val headers = mapOf(
-            "X-Emby-Token" to handle.session.token,
-            "X-Emby-Authorization" to
-                "MediaBrowser Client=\"Emby\", Device=\"Android\", DeviceId=\"${handle.session.deviceId}\", Version=\"${EmbyApi.CLIENT_VERSION}\"",
-        )
-        // Reuse the API's OkHttp client: connection pooling, HTTP/2 and longer read timeouts
-        // keep large HLS segments from timing out on remote servers.
-        val httpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(vm.streamClient())
-            .setDefaultRequestProperties(headers)
-            .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
-        val loadControl = DefaultLoadControl.Builder()
-            // long：定位后尽快续播，流量跟不上时仍按原门槛积累缓冲，避免反复卡顿。
-            .setBufferDurationsMs(
-                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-                1_000,
-                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-            )
-            .apply {
-                // long：直连保留最近的关键帧和样本，短距离回退可复用已有数据。
-                if (!plan.transcode && context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == false) {
-                    setBackBuffer(15_000, true)
-                }
-            }
-            .build()
-        ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
-            // long：复用 OkHttp 处理 Emby 网络流，同时让本地字幕通过 Android content/file provider 读取。
-            .setMediaSourceFactory(
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                    androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory),
-                ),
-            )
-            .build()
-            .apply {
-                vm.diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
-                addAnalyticsListener(vm.diagnostics.analyticsListener(plan.itemId, plan.transcode))
-                val subtitle = plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }
-                setMediaItem(buildMediaItem(plan, subtitle))
-                if (plan.startPositionMs > 0) seekTo(plan.startPositionMs)
-                prepare()
-                playWhenReady = true
-            }
-    }
-
     var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
     var selectedAudio by remember(handle.id) {
         mutableStateOf(
-            plan.initialAudioIndex
-                ?: plan.audioTracks.firstOrNull { it.isDefault }?.index
-                ?: plan.audioTracks.firstOrNull()?.index,
+            initialAudioIndex(plan),
         )
     }
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
@@ -553,7 +350,7 @@ private fun PlayerStage(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         subtitlePickerOpen = false
-        // long：文件选择器会触发 ON_STOP 暂停，返回或取消时都恢复打开面板前的播放状态。
+        // long：打开选择器时暂停，返回或取消时恢复打开前的播放状态。
         player.playWhenReady = resumeAfterSubtitlePicker
         resumeAfterSubtitlePicker = false
         if (uri != null) {
@@ -584,45 +381,10 @@ private fun PlayerStage(
         if (tenths == speedTenths) return
         speedTenths = tenths
         val newSpeed = tenths / 10f
-        vm.setSpeed(newSpeed)
         vm.updatePrefs { it.copy(lastSpeed = newSpeed) }
     }
 
-    // long：轨道列表会在重载字幕后重建，按当前选择重新匹配，避免旧轨道覆盖新文件。
-    fun applyTrackSelection() {
-        val groups = player.currentTracks.groups
-        // Emby media often arrives as one TrackGroup per stream, so flatten before indexing.
-        val audioFlattened = groups
-            .filter { it.type == C.TRACK_TYPE_AUDIO }
-            .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
-        val textFlattened = groups
-            .filter { it.type == C.TRACK_TYPE_TEXT }
-            .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
-        val audioPos = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
-        val subtitlePos = plan.subtitleTracks.filterNot(TrackOption::isExternal).indexOfFirst { it.index == selectedSubtitle }
-        val params = player.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-        if (!plan.transcode || audioFlattened.size > 1) {
-            val audioLanguage = plan.audioTracks.getOrNull(audioPos)?.language.orEmpty()
-            val trackAtPosition = audioFlattened.getOrNull(audioPos)
-            val matchingTracks = audioFlattened.filter { (group, index) ->
-                languageMatch(audioLanguage, group.getFormat(index).language) > 0
-            }
-            val chosen = if (trackAtPosition in matchingTracks) trackAtPosition else
-                preferredLanguageTrack(matchingTracks, audioLanguage) { (group, index) -> group.getFormat(index).language }
-                    ?: trackAtPosition
-            chosen?.let { (group, index) -> params.setOverrideForType(TrackSelectionOverride(group, index)) }
-        }
-        val subtitleId = if (localSubtitle != null) LOCAL_SUBTITLE_TRACK_ID else "emby-subtitle-$selectedSubtitle"
-        val textTrack = textFlattened.firstOrNull { (group, index) ->
-            group.getFormat(index).id?.endsWith(subtitleId) == true
-        } ?: textFlattened.getOrNull(subtitlePos)
-        params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null && localSubtitle == null)
-        textTrack?.let { (group, trackIndex) ->
-            params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
-        }
-        player.trackSelectionParameters = params.build()
-    }
+    fun applyTrackSelection() = applyPlayerTrackSelection(player, plan, selectedAudio, selectedSubtitle, localSubtitle != null)
 
     val applyCurrentTrackSelection by rememberUpdatedState(::applyTrackSelection)
 
@@ -780,31 +542,6 @@ private fun PlayerStage(
         }
     }
 
-    // The window follows the video's own aspect ratio unless the user pinned an orientation.
-    val isPortraitVideo = (plan.videoHeight ?: 0) > (plan.videoWidth ?: 0)
-    val originalOrientation = remember(activity) {
-        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
-    DisposableEffect(activity, prefs.orientationMode, isPortraitVideo, originalOrientation) {
-        if (activity != null) {
-            activity.requestedOrientation = when (PlaybackOrientation.fromId(prefs.orientationMode)) {
-                PlaybackOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                PlaybackOrientation.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                PlaybackOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                PlaybackOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                PlaybackOrientation.FULL_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                PlaybackOrientation.VIDEO -> if (isPortraitVideo) {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }
-            }
-        }
-        onDispose {
-            activity?.requestedOrientation = originalOrientation
-        }
-    }
-
     val window = activity?.window
     val insetsController = remember(window) {
         window?.let { WindowInsetsControllerCompat(it, it.decorView) }
@@ -818,17 +555,6 @@ private fun PlayerStage(
     }
     DisposableEffect(insetsController) {
         onDispose { insetsController?.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, player) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && activity?.isInPictureInPictureMode != true) {
-                player.pause()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(activity) {
@@ -857,9 +583,6 @@ private fun PlayerStage(
                     "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
                         "dur=${player.duration}",
                 )
-                if (playbackState == Player.STATE_READY) {
-                    vm.onReady(handle, player.currentPosition)
-                }
                 playbackEnded = playbackState == Player.STATE_ENDED
                 if (playbackEnded) controlsVisible = true
             }
@@ -879,24 +602,11 @@ private fun PlayerStage(
                 }
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                android.util.Log.e("EmbyDebug", "exo error code=${error.errorCodeName}")
-                vm.onPlayerError(handle, error)
-            }
         }
         player.addListener(listener)
-        onDispose {
-            handle.finish(player.currentPosition)
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-
-    LaunchedEffect(player, playbackEnded, nextEpisode?.id) {
-        // long：等待可播放的下一集，与手动切集共用导航，旧播放器会按原流程上报并释放。
-        if (playbackEnded && player.playWhenReady && nextEpisode != null) {
-            onPlayEpisode(nextEpisode)
-        }
+        // long：从通知回到播放器时轨道可能已准备好，要应用页面当前的字幕和选轨状态。
+        if (player.currentTracks.groups.isNotEmpty()) applyCurrentTrackSelection()
+        onDispose { player.removeListener(listener) }
     }
 
     // Position / state polling loop.
@@ -915,14 +625,6 @@ private fun PlayerStage(
         // long：短暂定位不闪现转圈，超过半秒的实际缓冲再提示等待。
         if (buffering) delay(500)
         showBufferingIndicator = buffering
-    }
-
-    // Report progress in regular intervals.
-    LaunchedEffect(handle.id) {
-        while (true) {
-            delay(15_000)
-            vm.onProgress(handle, player.currentPosition, !player.isPlaying)
-        }
     }
 
     // long：按住画面时暂停自动隐藏，松手或调整倍速后重新留出五秒操作时间。
@@ -1212,6 +914,7 @@ private fun PlayerStage(
                     playerView = this
                 }
             },
+            onRelease = { it.player = null },
             update = { view ->
                 playerView = view
                 view.player = player
@@ -1777,6 +1480,7 @@ private fun PlayerStage(
                     onAddSubtitleFile = {
                         resumeAfterSubtitlePicker = player.playWhenReady
                         subtitlePickerOpen = true
+                        player.pause()
                         subtitleFilePicker.launch(
                             arrayOf("text/*", "application/x-subrip", "application/octet-stream", "application/x-ass", "application/x-ssa"),
                         )
@@ -2090,13 +1794,60 @@ private fun ControlChip(
 
 private fun formatSpeed(tenths: Int): String = "${tenths / 10}.${tenths % 10}x"
 
-private fun buildMediaItem(
+internal fun buildMediaItem(
     plan: PlaybackPlan,
     subtitleConfiguration: MediaItem.SubtitleConfiguration? = null,
 ): MediaItem {
-    val builder = MediaItem.Builder().setUri(plan.url)
+    val builder = MediaItem.Builder()
+        .setMediaId(plan.itemId)
+        .setUri(plan.url)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(plan.title).build())
     subtitleConfiguration?.let { builder.setSubtitleConfigurations(listOf(it)) }
     return builder.build()
+}
+
+internal fun initialAudioIndex(plan: PlaybackPlan): Int? =
+    plan.initialAudioIndex ?: plan.audioTracks.firstOrNull { it.isDefault }?.index ?: plan.audioTracks.firstOrNull()?.index
+
+internal fun applyPlayerTrackSelection(
+    player: ExoPlayer,
+    plan: PlaybackPlan,
+    selectedAudio: Int?,
+    selectedSubtitle: Int?,
+    hasLocalSubtitle: Boolean = false,
+) {
+    val groups = player.currentTracks.groups
+    // long：Emby 的每条轨道可能各占一个组，先展开才能按片源轨道顺序匹配。
+    val audioFlattened = groups
+        .filter { it.type == C.TRACK_TYPE_AUDIO }
+        .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
+    val textFlattened = groups
+        .filter { it.type == C.TRACK_TYPE_TEXT }
+        .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
+    val audioPos = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
+    val subtitlePos = plan.subtitleTracks.filterNot(TrackOption::isExternal).indexOfFirst { it.index == selectedSubtitle }
+    val params = player.trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+    if (!plan.transcode || audioFlattened.size > 1) {
+        val audioLanguage = plan.audioTracks.getOrNull(audioPos)?.language.orEmpty()
+        val trackAtPosition = audioFlattened.getOrNull(audioPos)
+        val matchingTracks = audioFlattened.filter { (group, index) ->
+            languageMatch(audioLanguage, group.getFormat(index).language) > 0
+        }
+        val chosen = if (trackAtPosition in matchingTracks) trackAtPosition else
+            preferredLanguageTrack(matchingTracks, audioLanguage) { (group, index) -> group.getFormat(index).language }
+                ?: trackAtPosition
+        chosen?.let { (group, index) -> params.setOverrideForType(TrackSelectionOverride(group, index)) }
+    }
+    val subtitleId = if (hasLocalSubtitle) LOCAL_SUBTITLE_TRACK_ID else "emby-subtitle-$selectedSubtitle"
+    val textTrack = textFlattened.firstOrNull { (group, index) ->
+        group.getFormat(index).id?.endsWith(subtitleId) == true
+    } ?: textFlattened.getOrNull(subtitlePos)
+    params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null && !hasLocalSubtitle)
+    textTrack?.let { (group, trackIndex) ->
+        params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
+    }
+    player.trackSelectionParameters = params.build()
 }
 
 private const val LOCAL_SUBTITLE_TRACK_ID = "emby-local-subtitle"
@@ -2129,7 +1880,7 @@ private fun serverSubtitleConfiguration(
         .build()
 }
 
-private fun initialSubtitleConfiguration(plan: PlaybackPlan, subtitleIndex: Int): MediaItem.SubtitleConfiguration? {
+internal fun initialSubtitleConfiguration(plan: PlaybackPlan, subtitleIndex: Int): MediaItem.SubtitleConfiguration? {
     val track = plan.subtitleTracks.firstOrNull { it.index == subtitleIndex } ?: return null
     // long：直连保留内嵌字幕；外挂和转码的文本轨在开播前附加，否则首选语言选中后仍无字幕可显示。
     if (!plan.transcode && !plan.isHls && !track.isExternal) return null

@@ -1,0 +1,97 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
+package com.yellowgm.emby.ui.player
+
+import android.content.Context
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+private const val PRELOAD_BYTES = 2L * 1024 * 1024
+
+internal class PrefetchedEpisode internal constructor(
+    private val cache: Cache,
+    private val url: String,
+    private val cacheKey: String,
+) {
+    fun playbackFactory(upstream: DataSource.Factory, diagnostics: PlaybackDiagnostics): DataSource.Factory =
+        CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheWriteDataSinkFactory(null)
+            .setCacheKeyFactory { spec -> if (spec.uri.toString() == url) cacheKey else "uncached" }
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .setEventListener(object : CacheDataSource.EventListener {
+                override fun onCacheIgnored(reason: Int) = Unit
+
+                override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
+                    diagnostics.record("下一集缓存命中 ${cachedBytesRead}B")
+                }
+            })
+
+    fun discard() {
+        NextEpisodeCache.ioScope.launch { cache.removeResource(cacheKey) }
+    }
+}
+
+
+internal object NextEpisodeCache {
+    val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var cache: SimpleCache? = null
+
+    @Synchronized
+    private fun cache(context: Context): Cache = cache ?: SimpleCache(
+        File(context.cacheDir, "next-episode"),
+        LeastRecentlyUsedCacheEvictor(PRELOAD_BYTES * 2),
+        StandaloneDatabaseProvider(context),
+    ).also { cache = it }
+
+    fun supports(handle: PlaybackHandle): Boolean {
+        val plan = handle.plan
+        val stream = plan.url.toHttpUrlOrNull() ?: return false
+        val server = handle.session.serverUrl.toHttpUrlOrNull() ?: return false
+        // long：分段或临时转码流没有稳定的文件字节范围，外站直链也不参与带 Emby 凭据的预加载。
+        return !plan.transcode && !plan.isHls && plan.container?.lowercase() in setOf("mp4", "mkv", "matroska", "mov", "webm", "avi") &&
+            stream.scheme == server.scheme && stream.host == server.host && stream.port == server.port
+    }
+
+    suspend fun write(context: Context, handle: PlaybackHandle, client: OkHttpClient, diagnostics: PlaybackDiagnostics): PrefetchedEpisode? {
+        val cacheKey = UUID.randomUUID().toString()
+        var entry: PrefetchedEpisode? = null
+        try {
+            return runInterruptible(Dispatchers.IO) {
+                val cache = cache(context)
+                val url = handle.plan.url
+                val artifact = PrefetchedEpisode(cache, url, cacheKey).also { entry = it }
+                val range = DataSpec.Builder().setUri(url).setKey(cacheKey).setLength(PRELOAD_BYTES).build()
+                // long：只把有限的直连字节写到实际播放器会读取的缓存，慢请求也不能拖住切集。
+                val limitedClient = client.newBuilder().callTimeout(5, TimeUnit.SECONDS)
+                    .followRedirects(false).followSslRedirects(false).build()
+                val dataSource = CacheDataSource.Factory().setCache(cache)
+                    .setUpstreamDataSourceFactory(streamDataSource(limitedClient, handle)).createDataSource()
+                CacheWriter(dataSource, range, null, null).cache()
+                val bytes = cache.getCachedBytes(cacheKey, 0, PRELOAD_BYTES)
+                diagnostics.record("下一集预加载完成 item=${handle.plan.itemId} bytes=$bytes")
+                artifact.takeIf { bytes > 0 }
+            }.also { if (it == null) entry?.discard() }
+        } catch (failure: Exception) {
+            entry?.discard()
+            throw failure
+        }
+    }
+}
