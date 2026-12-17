@@ -24,21 +24,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-internal class PlaybackDiagnostics private constructor() {
+internal class PlaybackDiagnostics private constructor(private val sessionId: Long) {
     private val startedAt = SystemClock.elapsedRealtime()
-    private val events = ArrayDeque<String>()
 
     @Synchronized
     fun record(event: String) {
-        // long：仅保留最近一段播放诊断供手动导出，避免长时间播放积累日志。
-        if (events.size == 300) events.removeFirst()
-        events.addLast("+${SystemClock.elapsedRealtime() - startedAt} ms  $event")
+        val now = SystemClock.elapsedRealtime()
+        synchronized(recentEvents) {
+            // long：自动连播会为每集创建新的页面诊断对象，因此用进程级时间线保留跨页的结束与首帧间隔。
+            if (recentEvents.size == MAX_EVENTS) recentEvents.removeFirst()
+            recentEvents.addLast("t=${now}ms session=$sessionId +${now - startedAt}ms  $event")
+        }
     }
 
-    @Synchronized
-    fun snapshot(): String = events.joinToString("\n", prefix = "Emby Lite · Exo 播放诊断\n", postfix = "\n")
+    fun snapshot(): String = synchronized(recentEvents) {
+        recentEvents.joinToString("\n", prefix = "Emby Lite · Exo 播放诊断\n", postfix = "\n")
+    }
 
-    fun analyticsListener(): AnalyticsListener = object : AnalyticsListener {
+    fun analyticsListener(itemId: String, transcode: Boolean): AnalyticsListener = object : AnalyticsListener {
         private var bufferingSince: Long? = null
 
         override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
@@ -56,7 +59,16 @@ internal class PlaybackDiagnostics private constructor() {
                 Player.STATE_ENDED -> "结束"
                 else -> state.toString()
             }
-            record("状态=$label 进度=${eventTime.currentPlaybackPositionMs}ms")
+            record("状态=$label item=$itemId mode=${if (transcode) "转码" else "直连"} 进度=${eventTime.currentPlaybackPositionMs}ms")
+        }
+
+        override fun onRenderedFirstFrame(
+            eventTime: AnalyticsListener.EventTime,
+            output: Any,
+            renderTimeMs: Long,
+        ) {
+            // long：跨集体验以视频帧真正呈现为准，READY 只代表播放器可播，不能替代首帧时间。
+            record("首帧已呈现 item=$itemId mode=${if (transcode) "转码" else "直连"}")
         }
 
         override fun onVideoDecoderInitialized(
@@ -92,10 +104,15 @@ internal class PlaybackDiagnostics private constructor() {
     }
 
     companion object {
+        private const val MAX_EVENTS = 500
+        private val recentEvents = ArrayDeque<String>()
+        private var nextSessionId = 0L
         private val _latest = MutableStateFlow<PlaybackDiagnostics?>(null)
         val latest = _latest.asStateFlow()
 
-        fun start(): PlaybackDiagnostics = PlaybackDiagnostics().also { _latest.value = it }
+        fun start(): PlaybackDiagnostics = synchronized(recentEvents) {
+            PlaybackDiagnostics(++nextSessionId).also { _latest.value = it }
+        }
     }
 }
 

@@ -636,36 +636,6 @@ class EmbyRepository(
     fun thumbnailUrl(session: Session, plan: PlaybackPlan, frame: ThumbnailFrame): String =
         api.thumbnailUrl(session, plan.itemId, plan.mediaSourceId, frame)
 
-    /** Warms the next episode's stream so the following play starts faster. */
-    fun prefetchNextEpisode(currentItemId: String, seriesId: String?) {
-        if (seriesId.isNullOrBlank()) return
-        val session = _session.value ?: return
-        scope.launch {
-            runCatching {
-                val episodes = api.episodes(session, seriesId, limit = 300).items
-                val next = selectNextEpisode(currentItemId, episodes)
-                next ?: return@runCatching
-                val info = api.playbackInfo(
-                    session = session,
-                    itemId = next.id,
-                    forceTranscode = false,
-                )
-                val source = info.mediaSources.firstOrNull() ?: return@runCatching
-                val url = api.absoluteUrl(
-                    session,
-                    source.directStreamUrl ?: api.directStreamUrl(session, next.id, source.id, info.playSessionId, source.etag),
-                )
-                // Pull only the first chunk: enough to warm DNS/TLS/connection and the
-                // server's file handle without downloading the whole episode.
-                val request = okhttp3.Request.Builder()
-                    .url(url)
-                    .header("Range", "bytes=0-262143")
-                    .build()
-                httpClient.newCall(request).execute().use { it.body?.bytes() }
-            }
-        }
-    }
-
     suspend fun homeLayout(): HomeLayout {
         val session = _session.value ?: return HomeLayout()
         val prefs = runCatching { api.displayPreferences(session) }.getOrNull() ?: return HomeLayout()

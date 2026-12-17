@@ -375,11 +375,6 @@ class PlayerViewModel(
     fun thumbnailUrl(handle: PlaybackHandle, frame: ThumbnailFrame): String =
         repository.thumbnailUrl(handle.session, handle.plan, frame)
 
-    fun prefetchNextEpisode() {
-        val plan = _state.value.plan ?: return
-        repository.prefetchNextEpisode(plan.itemId, plan.seriesId)
-    }
-
     fun onReady(handle: PlaybackHandle, positionMs: Long) {
         if (_state.value.handle?.id != handle.id || handle.isFinished || startedHandleId == handle.id) return
         startedHandleId = handle.id
@@ -532,7 +527,8 @@ private fun PlayerStage(
             )
             .build()
             .apply {
-                addAnalyticsListener(vm.diagnostics.analyticsListener())
+                vm.diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
+                addAnalyticsListener(vm.diagnostics.analyticsListener(plan.itemId, plan.transcode))
                 val subtitle = plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }
                 setMediaItem(buildMediaItem(plan, subtitle))
                 if (plan.startPositionMs > 0) seekTo(plan.startPositionMs)
@@ -863,7 +859,6 @@ private fun PlayerStage(
                 )
                 if (playbackState == Player.STATE_READY) {
                     vm.onReady(handle, player.currentPosition)
-                    vm.prefetchNextEpisode()
                 }
                 playbackEnded = playbackState == Player.STATE_ENDED
                 if (playbackEnded) controlsVisible = true
