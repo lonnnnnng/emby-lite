@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.CircleShape
-import com.yellowgm.emby.ui.common.PosterCard
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,7 +34,6 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -66,7 +63,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,7 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,8 +87,10 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.ui.common.ArtPlaceholder
+import com.yellowgm.emby.ui.common.ArtworkHero
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.common.artworkBackdrop
 import com.yellowgm.emby.ui.common.formatRuntime
 import com.yellowgm.emby.ui.common.progressFraction
 import com.yellowgm.emby.ui.common.userMessage
@@ -151,6 +149,13 @@ class DetailViewModel(
 
     private var state = mutableStateOf(UiState())
     val uiState: androidx.compose.runtime.State<UiState> get() = state
+    var artworkTone by mutableStateOf<Pair<String, Color?>?>(null)
+        private set
+
+    fun updateArtworkTone(url: String, tone: Color?) {
+        // long：详情返回时保留滚动位置，已滑出屏幕的头图也应继续为当前页面提供底色。
+        artworkTone = url to tone
+    }
 
     init {
         load()
@@ -347,6 +352,8 @@ fun DetailScreen(
                     onTogglePlayed = { vm.togglePlayed() },
                     onHideFromResume = vm::hideFromResume,
                     onOpenPerson = onOpenPerson,
+                    savedArtworkTone = vm.artworkTone,
+                    onArtworkTone = vm::updateArtworkTone,
                 )
             }
         }
@@ -374,8 +381,13 @@ private fun DetailContent(
     onTogglePlayed: () -> Unit,
     onHideFromResume: (String) -> Unit,
     onOpenPerson: (String, String) -> Unit,
+    savedArtworkTone: Pair<String, Color?>?,
+    onArtworkTone: (String, Color?) -> Unit,
 ) {
     val context = LocalContext.current
+    // long：详情使用同一张头图决定整页底色，滑过选集、相册和媒体信息时仍保持一致。
+    val artwork = repository.previewImageUrl(item, maxHeight = 1200)
+    val backdrop = artworkBackdrop(savedArtworkTone?.takeIf { it.first == artwork }?.second)
     val episodic = item.type == "Series" || item.type == "Season"
     val seasons = remember(children, episodic) { if (episodic) groupSeasons(children) else emptyMap() }
     val initialTarget = remember(seasons, preferredEpisodeId) {
@@ -408,6 +420,9 @@ private fun DetailContent(
     val detailGallery = remember(item.id, item.imageTags, item.backdropImageTags) {
         repository.detailGalleryUrls(item)
     }
+    val studios = remember(item.studios) {
+        item.studios.mapNotNull { it.name?.takeIf(String::isNotBlank) }.distinct()
+    }
     val externalLinks = remember(item.externalUrls, item.providerIds, item.type) {
         buildExternalLinks(item.externalUrls, item.providerIds, item.type)
     }
@@ -418,9 +433,13 @@ private fun DetailContent(
         if (child.isPlayable) onPlay(child.id, child.name) else onOpenDetail(child.id)
     }
 
-    LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
+    val detailListState = rememberLazyListState()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(backdrop.brush).navigationBarsPadding(),
+        state = detailListState,
+    ) {
         item {
-            DetailHeader(item, repository, onBack)
+            DetailHeader(item, artwork, onTone = { tone -> if (artwork != null) onArtworkTone(artwork, tone) })
             DetailActions(
                 item, actionTarget, seasons.size, onPlay, onTogglePlayed, onToggleFavorite, onHideFromResume,
                 pendingActions = pendingActions,
@@ -535,90 +554,23 @@ private fun DetailContent(
         }
 
         if (detailGallery.isNotEmpty()) {
-            item { DetailHeading("相册") }
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(detailGallery, key = { it }) { imageUrl ->
-                        AsyncImage(
-                            model = imageUrl,
-                            contentDescription = "查看相册图片",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(200.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { selectedGalleryImage = imageUrl },
-                        )
-                    }
-                }
+            item(key = "gallery") {
+                DetailGallerySection(detailGallery) { selectedGalleryImage = it }
             }
         }
 
         if (similar.isNotEmpty()) {
-            item { DetailHeading("更多类似") }
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(similar, key = { it.id }) { entry ->
-                        PosterCard(
-                            item = entry,
-                            posterUrl = repository.posterUrl(entry, maxHeight = 360),
-                            onClick = { onOpenDetail(entry.id) },
-                            modifier = Modifier.width(120.dp),
-                        )
-                    }
-                }
-            }
+            item(key = "similar") { DetailSimilarSection(similar, repository, onOpenDetail) }
         }
 
-        if (item.studios.any { !it.name.isNullOrBlank() }) {
-            item {
-                DetailHeading("工作室")
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(item.studios.filter { !it.name.isNullOrBlank() }.distinctBy { it.id ?: it.name }) { studio ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                            shape = CircleShape,
-                        ) {
-                            Text(
-                                studio.name.orEmpty(),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+        if (studios.isNotEmpty()) {
+            item(key = "studios") { DetailStudiosSection(studios) }
         }
 
         if (externalLinks.isNotEmpty()) {
-            item {
-                DetailHeading("外部链接")
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(externalLinks, key = { it.name to it.url }) { link ->
-                        AssistChip(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
-                                }
-                            },
-                            label = { Text(link.name, maxLines = 1) },
-                        )
-                    }
+            item(key = "external-links") {
+                DetailLinksSection(externalLinks) { link ->
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url))) }
                 }
             }
         }
@@ -638,47 +590,34 @@ private fun DetailContent(
         }
 
         if (mediaSource != null) {
-            item {
-                DetailHeading("媒体信息")
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    Text(
-                        listOfNotNull(actionTarget.name, actionTarget.episodeLabel).joinToString(" "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        listOfNotNull(
-                            mediaSource.container?.uppercase(Locale.ROOT),
-                            mediaSource.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
-                            mediaSource.runTimeTicks?.takeIf { it > 0 }?.let { formatRuntime(it / 10_000) },
-                            item.dateCreated?.replace('T', ' ')?.take(16)?.replace('-', '/'),
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    MediaStreamCard(
-                        title = "视频",
-                        stream = mediaSource.mediaStreams.firstOrNull { it.type.equals("Video", true) },
-                        mediaSource = mediaSource,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MediaStreamCard(
-                        title = "音频",
-                        stream = mediaSource.mediaStreams.firstOrNull { it.type.equals("Audio", true) },
-                        mediaSource = mediaSource,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+            item(key = "media-info") { DetailMediaSection(item, actionTarget, mediaSource) }
         }
 
         item { Spacer(Modifier.height(28.dp)) }
+    }
+    val navColors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                // long：头图滑出后用当前海报底色托住系统状态栏与返回入口，避免文字滚到图标下方。
+                val alpha = if (detailListState.firstVisibleItemIndex > 0) 1f
+                else (detailListState.firstVisibleItemScrollOffset / 160.dp.toPx()).coerceIn(0f, 1f)
+                drawRect(backdrop.top.copy(alpha = alpha))
+            }
+            .statusBarsPadding(),
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 4.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp).background(navColors.surface.copy(alpha = 0.90f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = navColors.onSurface)
+            }
+        }
     }
     if (showAll && visibleEpisodes.isNotEmpty()) {
         EpisodeSheet(
@@ -724,81 +663,15 @@ private fun DetailHeading(title: String) {
 }
 
 @Composable
-private fun MediaStreamCard(
-    title: String,
-    stream: com.yellowgm.emby.data.MediaStream?,
-    mediaSource: com.yellowgm.emby.data.MediaSource,
-    modifier: Modifier = Modifier,
+private fun DetailHeader(
+    item: EmbyItem,
+    artwork: String?,
+    onTone: (Color?) -> Unit,
 ) {
-    val fields = remember(stream, mediaSource) { mediaStreamFields(stream, mediaSource) }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Text(
-            title,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.titleSmall,
-        )
-        fields.forEach { field ->
-            Column {
-                Text(
-                    field.label,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    field.value.orEmpty(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailHeader(item: EmbyItem, repository: EmbyRepository, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val height = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(200.dp, 480.dp)
     Box(Modifier.fillMaxWidth().height(height)) {
-        ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 48.sp)
-        // long：详情页优先使用横向背景图铺满头图，与 Hills 的沉浸式详情构图一致；无背景图时仓库会回退主海报。
-        val artwork = repository.previewImageUrl(item, maxHeight = 1200)
-        if (artwork != null) {
-            AsyncImage(
-                model = artwork,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    0f to colors.background.copy(alpha = 0.64f),
-                    0.2f to Color.Transparent,
-                    0.54f to Color.Transparent,
-                    0.88f to colors.background.copy(alpha = 0.96f),
-                    1f to colors.background,
-                ),
-            ),
-        )
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier.statusBarsPadding().padding(start = 12.dp, top = 6.dp)
-                .background(colors.surface.copy(alpha = 0.9f), CircleShape),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = colors.onSurface)
-        }
+        ArtworkHero(item, artwork, Modifier.matchParentSize(), onTone)
         Text(
             item.name, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 6.dp),
             style = MaterialTheme.typography.headlineSmall, color = colors.onBackground,

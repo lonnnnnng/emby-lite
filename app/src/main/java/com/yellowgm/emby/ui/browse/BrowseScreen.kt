@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +74,8 @@ private class BrowseViewModel : ViewModel() {
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
+    // long：从详情返回时列表可能已经滚过头图，保留本账号已取过的颜色供原位置使用。
+    val artworkTones = mutableStateMapOf<String, Color?>()
 
     private data class Preview(val items: List<EmbyItem>, val revision: Int)
 
@@ -179,6 +181,17 @@ fun BrowseScreen(
             hasNext -> state.nextUp
             else -> emptyList()
         }
+        val configuration = LocalConfiguration.current
+        val wide = configuration.screenWidthDp > configuration.screenHeightDp
+        val featuredArt = featured.map { item ->
+            if (wide) repository.previewImageUrl(item, maxHeight = 800) else repository.featuredImageUrl(item)
+        }
+        val pager = rememberPagerState(pageCount = { featured.size })
+        LaunchedEffect(featuredArt) {
+            vm.artworkTones.keys.retainAll(featuredArt.filterNotNull().toSet())
+        }
+        val selectedArtwork = featuredArt.getOrNull(pager.currentPage)
+        val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
 
         LaunchedEffect(refresh) {
             if (server == null) return@LaunchedEffect
@@ -220,7 +233,7 @@ fun BrowseScreen(
         val immersive = featured.isNotEmpty()
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize().background(backdrop.brush)) {
             PullToRefreshBox(
                 isRefreshing = state.loading && state.libraries.isNotEmpty(),
                 onRefresh = { vm.refresh++ },
@@ -244,7 +257,14 @@ fun BrowseScreen(
                     } else {
                         if (featured.isNotEmpty()) {
                             item(key = "featured") {
-                                FeaturedCarousel(featured, repository, onOpenDetail)
+                                FeaturedCarousel(
+                                    items = featured,
+                                    artwork = featuredArt,
+                                    pager = pager,
+                                    repository = repository,
+                                    onTone = { url, tone -> vm.artworkTones[url] = tone },
+                                    onOpenDetail = onOpenDetail,
+                                )
                             }
                         }
                         if (error != null) item { ErrorState(error, onRetry = { vm.refresh++ }) }
@@ -322,6 +342,7 @@ fun BrowseScreen(
                 title = server?.serverName?.takeIf(String::isNotBlank) ?: "首页",
                 listState = listState,
                 immersive = immersive,
+                backdropColor = backdrop.top,
                 onOpenServers = onOpenServers,
                 onOpenSearch = onOpenSearch,
                 onOpenFavorites = onOpenFavorites,
@@ -335,6 +356,7 @@ private fun HomeToolbar(
     title: String,
     listState: LazyListState,
     immersive: Boolean,
+    backdropColor: Color,
     onOpenServers: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenFavorites: () -> Unit,
@@ -349,7 +371,7 @@ private fun HomeToolbar(
                     !immersive || listState.firstVisibleItemIndex > 0 -> 1f
                     else -> (listState.firstVisibleItemScrollOffset / 160.dp.toPx()).coerceIn(0f, 1f)
                 }
-                drawRect(colors.background.copy(alpha = alpha))
+                drawRect(backdropColor.copy(alpha = alpha))
             }
             .statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -454,10 +476,12 @@ private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
 @Composable
 private fun FeaturedCarousel(
     items: List<EmbyItem>,
+    artwork: List<String?>,
+    pager: PagerState,
     repository: EmbyRepository,
+    onTone: (String, Color?) -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
 ) {
-    val pager = rememberPagerState(pageCount = { items.size })
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val presses = remember { MutableInteractionSource() }
     val pressed by presses.collectIsPressedAsState()
@@ -486,7 +510,6 @@ private fun FeaturedCarousel(
 
     val config = LocalConfiguration.current
     val height = (config.screenHeightDp.dp * 0.63f).coerceIn(300.dp, 680.dp)
-    val pageColor = MaterialTheme.colorScheme.background
     Column {
         HorizontalPager(
             state = pager,
@@ -521,22 +544,12 @@ private fun FeaturedCarousel(
                     onClickLabel = "查看详情",
                 ) { onOpenDetail(item) },
             ) {
-                val artwork = if (config.screenWidthDp > config.screenHeightDp) {
-                    repository.previewImageUrl(item, maxHeight = 800)
-                } else {
-                    repository.featuredImageUrl(item)
-                }
-                MediaCover(item, artwork, Modifier.fillMaxSize(), alignment = Alignment.TopCenter)
-                Box(
-                    Modifier.matchParentSize().background(
-                        Brush.verticalGradient(
-                            0f to pageColor.copy(alpha = 0.52f),
-                            0.12f to Color.Transparent,
-                            0.57f to Color.Transparent,
-                            0.82f to pageColor.copy(alpha = 0.97f),
-                            0.96f to pageColor,
-                        ),
-                    ),
+                val url = artwork[page]
+                ArtworkHero(
+                    item = item,
+                    url = url,
+                    modifier = Modifier.matchParentSize(),
+                    onTone = { tone -> if (url != null) onTone(url, tone) },
                 )
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp),

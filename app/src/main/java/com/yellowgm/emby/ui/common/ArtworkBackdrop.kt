@@ -1,0 +1,164 @@
+package com.yellowgm.emby.ui.common
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.Rect
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import coil3.BitmapImage
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import com.yellowgm.emby.data.EmbyItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal data class ArtworkBackdrop(val top: Color, val brush: Brush)
+
+@Composable
+internal fun artworkBackdrop(tone: Color?): ArtworkBackdrop {
+    val colors = MaterialTheme.colorScheme
+    val base = colors.background
+    val dark = base.luminance() < 0.5f
+    val target = tone?.let { if (dark) it else lerp(it, Color.White, 0.74f) } ?: base
+    val top = readableTint(base, target, colors.onSurfaceVariant, if (dark) 0.92f else 0.54f)
+    val animatedTop by animateColorAsState(top, tween(320), label = "artwork-background")
+    val brush = remember(animatedTop, base, dark) {
+        // long：渐变固定在视口，列表滚过海报之后也能延续这张图的色调。
+        Brush.verticalGradient(
+            0f to animatedTop,
+            0.58f to lerp(base, animatedTop, if (dark) 0.80f else 0.68f),
+            1f to lerp(base, animatedTop, if (dark) 0.42f else 0.27f),
+        )
+    }
+    return ArtworkBackdrop(animatedTop, brush)
+}
+
+private fun readableTint(base: Color, target: Color, text: Color, strength: Float): Color {
+    val foreground = text.luminance()
+    var low = 0f
+    var high = strength
+    // long：深浅主题的现有正文用色保持可读，只降低实际底色会超出对比度的染色幅度。
+    repeat(8) {
+        val amount = (low + high) / 2f
+        val background = lerp(base, target, amount).luminance()
+        val ratio = (maxOf(foreground, background) + 0.05f) / (minOf(foreground, background) + 0.05f)
+        if (ratio >= 4.5f) low = amount else high = amount
+    }
+    return lerp(base, target, low)
+}
+
+@Composable
+internal fun ArtworkHero(
+    item: EmbyItem,
+    url: String?,
+    modifier: Modifier,
+    onTone: (Color?) -> Unit,
+) {
+    val context = LocalContext.current
+    val base = MaterialTheme.colorScheme.background
+    var image by remember(url) { mutableStateOf<Bitmap?>(null) }
+    val deliverTone by rememberUpdatedState(onTone)
+    LaunchedEffect(image, url) {
+        val artwork = image ?: return@LaunchedEffect
+        // long：从已经解码的头图取色，避免为背景额外发图片请求或在主线程遍历像素。
+        deliverTone(withContext(Dispatchers.Default) { sampleArtworkTone(artwork) })
+    }
+
+    Box(
+        modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val mask = Brush.verticalGradient(
+                    0f to Color.Black,
+                    0.49f to Color.Black,
+                    0.82f to Color.Black.copy(alpha = 0.22f),
+                    1f to Color.Transparent,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    // long：淡出的是图层本身，透出的始终是同一块页面底色，滚动时也不会在边缘出现色带。
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+            },
+    ) {
+        ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 40.sp)
+        if (url != null) {
+            val request = remember(context, url) {
+                ImageRequest.Builder(context).data(url).allowHardware(false).build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                alignment = Alignment.TopCenter,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { image = (it.result.image as? BitmapImage)?.bitmap },
+            )
+        }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(0f to base.copy(alpha = 0.58f), 0.21f to Color.Transparent),
+            ),
+        )
+    }
+}
+
+private fun sampleArtworkTone(source: Bitmap): Color? {
+    val side = 32
+    val sample = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(side * side)
+    try {
+        Canvas(sample).drawBitmap(source, null, Rect(0, 0, side, side), Paint(Paint.FILTER_BITMAP_FLAG))
+        sample.getPixels(pixels, 0, side, 0, 0, side, side)
+    } finally {
+        sample.recycle()
+    }
+
+    val weights = FloatArray(12)
+    val saturations = FloatArray(12)
+    val hsv = FloatArray(3)
+    pixels.forEachIndexed { index, pixel ->
+        AndroidColor.colorToHSV(pixel, hsv)
+        if (AndroidColor.alpha(pixel) >= 128 && hsv[1] > 0.14f && hsv[2] > 0.14f) {
+            // long：分组统计主色，避免互补色直接平均成灰；靠近海报底部的颜色略优先。
+            val band = ((hsv[0] + 15f) / 30f).toInt() % weights.size
+            val weight = hsv[1] * hsv[2] * (1f + (index / side) / (2f * side))
+            weights[band] += weight
+            saturations[band] += hsv[1] * weight
+        }
+    }
+    val strongest = weights.indices.maxBy { weights[it] }
+    if (weights[strongest] < 4f) return null
+    return Color.hsv(
+        hue = strongest * 30f,
+        saturation = (saturations[strongest] / weights[strongest]).coerceIn(0.32f, 0.70f),
+        value = 0.52f,
+    )
+}

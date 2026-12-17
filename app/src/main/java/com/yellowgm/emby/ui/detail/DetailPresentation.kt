@@ -52,7 +52,7 @@ internal fun mediaStreamFields(stream: MediaStream?, source: MediaSource): List<
         add(DetailMediaField("轨道", "服务器未返回"))
     } else {
         add(DetailMediaField("类型", stream.type))
-        add(DetailMediaField("索引", stream.index.takeIf { it > 0 }?.toString()))
+        add(DetailMediaField("索引", stream.index.takeIf { it >= 0 }?.toString()))
         add(DetailMediaField("显示标题", stream.displayTitle ?: stream.title))
         add(DetailMediaField("语言", stream.language))
         add(DetailMediaField("编码器", stream.codec))
