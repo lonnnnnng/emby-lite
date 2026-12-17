@@ -3,6 +3,7 @@
 package com.yellowgm.emby.ui.player
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.ContentValues
@@ -131,6 +132,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -490,7 +492,23 @@ private fun PlayerStage(
         val httpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(vm.streamClient())
             .setDefaultRequestProperties(headers)
             .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
+        val loadControl = DefaultLoadControl.Builder()
+            // long：定位后尽快续播，流量跟不上时仍按原门槛积累缓冲，避免反复卡顿。
+            .setBufferDurationsMs(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                1_000,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+            .apply {
+                // long：直连保留最近的关键帧和样本，短距离回退可复用已有数据。
+                if (!plan.transcode && context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == false) {
+                    setBackBuffer(15_000, true)
+                }
+            }
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             // long：复用 OkHttp 处理 Emby 网络流，同时让本地字幕通过 Android content/file provider 读取。
             .setMediaSourceFactory(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
@@ -602,10 +620,11 @@ private fun PlayerStage(
     var positionMs by remember { mutableLongStateOf(plan.startPositionMs) }
     var bufferedPositionMs by remember { mutableLongStateOf(plan.startPositionMs) }
     var durationMs by remember { mutableLongStateOf(plan.durationMs) }
-    var playing by remember { mutableStateOf(true) }
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var playbackEnded by remember(player) { mutableStateOf(player.playbackState == Player.STATE_ENDED) }
-    var buffering by remember { mutableStateOf(true) }
-    var seekPreview by remember { mutableStateOf<Long?>(null) }
+    var buffering by remember(player) { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
+    var showBufferingIndicator by remember(player) { mutableStateOf(false) }
+    var seekPreview by remember(player) { mutableStateOf<Long?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
     var inPip by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     var volume by remember { mutableFloatStateOf(0f) }
@@ -793,6 +812,7 @@ private fun PlayerStage(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                buffering = playbackState == Player.STATE_BUFFERING
                 android.util.Log.d(
                     "EmbyDebug",
                     "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
@@ -804,6 +824,10 @@ private fun PlayerStage(
                 }
                 playbackEnded = playbackState == Player.STATE_ENDED
                 if (playbackEnded) controlsVisible = true
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -845,10 +869,14 @@ private fun PlayerStage(
             bufferedPositionMs = player.bufferedPosition.takeIf { it >= 0L } ?: 0L
             val duration = player.duration
             if (duration > 0) durationMs = duration
-            playing = player.isPlaying
-            buffering = player.playbackState == Player.STATE_BUFFERING
             delay(400)
         }
+    }
+
+    LaunchedEffect(player, buffering) {
+        // long：短暂定位不闪现转圈，超过半秒的实际缓冲再提示等待。
+        if (buffering) delay(500)
+        showBufferingIndicator = buffering
     }
 
     // Report progress in regular intervals.
@@ -974,7 +1002,18 @@ private fun PlayerStage(
         }
     }
 
-    var seekAccumulator by remember { mutableLongStateOf(0L) }
+    var dragSeekOriginMs by remember(player) { mutableLongStateOf(0L) }
+
+    fun seekToPosition(requestedMs: Long): Boolean {
+        if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return false
+        val targetMs = requestedMs.coerceIn(0L, durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+        player.seekTo(targetMs)
+        // long：松手立即以播放器的新位置接续进度条，避免等轮询时先跳回旧位置。
+        positionMs = player.currentPosition
+        bufferedPositionMs = player.bufferedPosition.takeIf { it >= 0L } ?: positionMs
+        controlsVisible = true
+        return true
+    }
 
     val togglePlay: () -> Unit = {
         when {
@@ -1035,11 +1074,11 @@ private fun PlayerStage(
                     onDoubleTap = { ratio ->
                         when {
                             ratio < 0.33f -> {
-                                player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
+                                seekToPosition(player.currentPosition - 10_000L)
                                 hint = "« 10 秒"
                             }
                             ratio > 0.67f -> {
-                                player.seekTo(player.currentPosition + 10_000)
+                                seekToPosition(player.currentPosition + 10_000L)
                                 hint = "10 秒 »"
                             }
                             else -> togglePlay()
@@ -1048,14 +1087,13 @@ private fun PlayerStage(
                     },
                     onDragStart = { mode ->
                         controlsVisible = true
-                        if (mode == DragMode.SEEK) seekAccumulator = player.currentPosition
+                        if (mode == DragMode.SEEK) dragSeekOriginMs = player.currentPosition
                     },
                     onDragSeek = { fraction ->
-                        seekAccumulator = (seekAccumulator + fraction * durationMs * 0.5f)
-                            .coerceIn(0f, durationMs.toFloat())
-                            .toLong()
-                        seekPreview = seekAccumulator
-                        player.seekTo(seekAccumulator)
+                        if (durationMs > 0L) {
+                            val offsetMs = (fraction * durationMs.toDouble() * 0.5).toLong()
+                            seekPreview = (dragSeekOriginMs + offsetMs).coerceIn(0L, durationMs)
+                        }
                     },
                     onDragVertical = { mode, fraction ->
                         when (mode) {
@@ -1070,9 +1108,15 @@ private fun PlayerStage(
                             else -> Unit
                         }
                     },
-                    onDragEnd = {
-                        seekPreview = null
-                        vm.updatePrefs { it.copy(brightness = brightness) }
+                    onDragEnd = { mode, completed ->
+                        when (mode) {
+                            DragMode.SEEK -> {
+                                if (completed) seekPreview?.let(::seekToPosition)
+                                seekPreview = null
+                            }
+                            DragMode.BRIGHTNESS -> vm.updatePrefs { it.copy(brightness = brightness) }
+                            DragMode.VOLUME -> Unit
+                        }
                     },
                     onPressStart = {
                         pressToken += 1
@@ -1099,13 +1143,12 @@ private fun PlayerStage(
                     .windowInsetsPadding(WindowInsets.systemGestures)
                     .padding(start = 18.dp, bottom = 190.dp),
                 onClick = {
-                    player.seekTo(introEnd)
-                    introSkipped = true
+                    if (seekToPosition(introEnd)) introSkipped = true
                 },
             )
         }
 
-        if (buffering && !inPip) {
+        if (buffering && showBufferingIndicator && seekPreview == null && !inPip) {
             CircularProgressIndicator(
                 color = Color.White,
                 modifier = Modifier
@@ -1376,19 +1419,13 @@ private fun PlayerStage(
                     SeekTrack(
                         progress = seekProgress,
                         buffered = bufferedProgress,
+                        enabled = durationMs > 0L,
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
                             .padding(horizontal = 4.dp),
-                        onSeek = { fraction ->
-                            val target = (fraction * durationMs).toLong()
-                            seekPreview = target
-                            player.seekTo(target)
-                        },
-                        onSeekFinished = {
-                            seekPreview = null
-                            controlsVisible = true
-                        },
+                        onPreview = { fraction -> seekPreview = fraction?.let { (it * durationMs.toDouble()).toLong() } },
+                        onSeek = { fraction -> seekToPosition((fraction * durationMs.toDouble()).toLong()) },
                     )
                     Text(
                         text = formatClock(durationMs),
@@ -1412,7 +1449,7 @@ private fun PlayerStage(
                         Row(Modifier.background(PlayerHudColors.buttonSurface, CircleShape)) {
                             if (plan.seriesId.isNullOrBlank()) {
                                 PlayerHudButton("后退10秒", enabled = canSeek, width = buttonWidth, onClick = {
-                                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0))
+                                    seekToPosition(player.currentPosition - 10_000L)
                                     hint = "« 10 秒"
                                 }) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = true) }
                             } else {
@@ -1431,7 +1468,7 @@ private fun PlayerStage(
                             }
                             if (plan.seriesId.isNullOrBlank()) {
                                 PlayerHudButton("快进10秒", enabled = canSeek, width = buttonWidth, onClick = {
-                                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs))
+                                    seekToPosition(player.currentPosition + 10_000L)
                                     hint = "10 秒 »"
                                 }) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = false) }
                             } else {
@@ -1546,8 +1583,7 @@ private fun PlayerStage(
                         .padding(bottom = panelSpacing)
                         .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp),
                     onSeek = { target ->
-                        player.seekTo(target)
-                        chaptersVisible = false
+                        if (seekToPosition(target)) chaptersVisible = false
                     },
                 )
             }
@@ -1833,40 +1869,46 @@ private fun OptionRow(
 private fun SeekTrack(
     progress: Float,
     buffered: Float,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
-    onSeek: (Float) -> Unit,
-    onSeekFinished: () -> Unit,
+    onPreview: (Float?) -> Unit,
+    onSeek: (Float) -> Boolean,
 ) {
+    val currentOnPreview by rememberUpdatedState(onPreview)
     val currentOnSeek by rememberUpdatedState(onSeek)
-    val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
     Box(
         modifier = modifier
-            .pointerInput(Unit) {
-                // long：按下轨道任意位置即可定位，拖动中连续更新，键盘辅助操作也复用同一进度入口。
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                // long：拖动时只更新目标预览，释放时才请求定位，避免反复清空解码缓冲。
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    currentOnSeek((down.position.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
+                    val down = awaitFirstDown()
+                    val trackWidth = size.width.coerceAtLeast(1).toFloat()
+                    currentOnPreview((down.position.x / trackWidth).coerceIn(0f, 1f))
                     down.consume()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            currentOnSeekFinished()
-                            break
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val fraction = (change.position.x / trackWidth).coerceIn(0f, 1f)
+                            if (!change.pressed) {
+                                // long：抬手事件先结算定位，避免其他手势消费抬手后丢失最后一次 seek。
+                                change.consume()
+                                currentOnSeek(fraction)
+                                break
+                            }
+                            if (change.isConsumed) break
+                            change.consume()
+                            currentOnPreview(fraction)
                         }
-                        currentOnSeek((change.position.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
-                        change.consume()
+                    } finally {
+                        currentOnPreview(null)
                     }
                 }
             }
             .semantics(mergeDescendants = true) {
                 contentDescription = "播放进度"
                 progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
-                setProgress { value ->
-                    onSeek(value.coerceIn(0f, 1f))
-                    onSeekFinished()
-                    true
-                }
+                if (enabled) setProgress { onSeek(it.coerceIn(0f, 1f)) }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -2038,7 +2080,7 @@ private fun Modifier.playerGestures(
     onDragStart: (DragMode) -> Unit,
     onDragSeek: (Float) -> Unit,
     onDragVertical: (DragMode, Float) -> Unit,
-    onDragEnd: () -> Unit,
+    onDragEnd: (DragMode, Boolean) -> Unit,
     onPressStart: () -> Unit,
     onPressMove: () -> Unit,
     onPressEnd: () -> Unit,
@@ -2058,30 +2100,21 @@ private fun Modifier.playerGestures(
         var lastTapPos = Offset.Zero
         var lastTapRatio = 0f
 
-        while (true) {
-            var activeMode: DragMode = DragMode.SEEK
-            var accumulated = Offset.Zero
-            var last = Offset.Zero
-            var dragging = false
-            var downPos = Offset.Zero
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val downPos = down.position
+            var last = downPos
+            var activeMode: DragMode? = null
+            var completed = false
+            currentOnPressStart()
 
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                downPos = down.position
-                last = down.position
-                accumulated = Offset.Zero
-                dragging = false
-                currentOnPressStart()
-
+            try {
                 while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
 
                     if (!change.pressed) {
-                        currentOnPressEnd()
-                        if (dragging) {
-                            currentOnDragEnd()
-                        } else {
+                        completed = true
+                        if (activeMode == null) {
                             val now = SystemClock.uptimeMillis()
                             if (now - lastTapTime < 300 &&
                                 (downPos - lastTapPos).getDistance() < 120f
@@ -2097,31 +2130,36 @@ private fun Modifier.playerGestures(
                         }
                         break
                     }
+                    if (change.isConsumed) break
 
                     val delta = change.position - last
                     last = change.position
-                    accumulated += delta
+                    val accumulated = change.position - downPos
                     if (accumulated.getDistance() > 8f) currentOnPressMove()
 
-                    if (!dragging && accumulated.getDistance() > viewConfiguration.touchSlop) {
-                        dragging = true
-                        activeMode = when {
+                    if (activeMode == null && accumulated.getDistance() > viewConfiguration.touchSlop) {
+                        val mode = when {
                             abs(accumulated.x) > abs(accumulated.y) -> DragMode.SEEK
                             down.position.x > size.width / 2f -> DragMode.VOLUME
                             else -> DragMode.BRIGHTNESS
                         }
-                        currentOnDragStart(activeMode)
+                        activeMode = mode
+                        currentOnDragStart(mode)
                     }
 
-                    if (dragging) {
-                        when (activeMode) {
-                            DragMode.SEEK -> currentOnDragSeek(delta.x / size.width.toFloat())
+                    activeMode?.let { mode ->
+                        when (mode) {
+                            DragMode.SEEK -> currentOnDragSeek(accumulated.x / size.width.toFloat())
                             DragMode.VOLUME, DragMode.BRIGHTNESS ->
-                                currentOnDragVertical(activeMode, delta.y / size.height.toFloat())
+                                currentOnDragVertical(mode, delta.y / size.height.toFloat())
                         }
                         change.consume()
                     }
                 }
+            } finally {
+                // long：系统手势取消后清除预览和长按状态，只有正常松手才提交定位。
+                currentOnPressEnd()
+                activeMode?.let { currentOnDragEnd(it, completed) }
             }
         }
     }
