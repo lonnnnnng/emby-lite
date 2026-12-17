@@ -1,138 +1,116 @@
-# Emby · 安卓原生客户端
+# Emby Lite · Android 客户端
 
-自建 Emby 服务器的最小可用安卓客户端：登录 → 浏览媒体库 → 详情 → 播放（直连 / 转码）。
-已在本机真机（POCO F2 Pro / Android 16）对接 `192.168.1.2:8096` 跑通全流程。
+Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自己的服务器即可浏览媒体库、跨账号查看收藏和续播、选集，以及通过 Media3 播放。首页和详情页会从海报或头图取色，支持跟随系统、浅色和深色主题。
 
-## 技术方案
-
-| 层 | 选型 | 说明 |
-|---|---|---|
-| 语言 / UI | Kotlin + Jetpack Compose + Material3 | 声明式 UI，Hills 中性单色风格、深浅主题 |
-| 构建 | AGP 8.13.2 / Gradle 8.14.3 / JDK 17 / compileSdk 36 / minSdk 26 | 与本地已缓存依赖兼容 |
-| 网络 | OkHttp 4.12 + kotlinx.serialization | 手写 Emby REST 客户端，无第三方 SDK |
-| 播放 | Media3 (ExoPlayer) 1.4.1 + HLS | 直连 `mp4/mkv` 静态流；不兼容时回退服务器 HLS 转码 |
-| 图片 | Coil 3.4 | 用共享 OkHttpClient 拉海报，无海报时渐变占位 |
-| 存储 | DataStore Preferences | 记住服务器/账号/Token/设备ID |
-| 导航 | navigation-compose | login / browse / library / detail / player / settings |
-| 架构 | 单 Activity + 每个屏幕 VM；`EmbyRepository` 持有会话状态 | 手写轻量 DI（`AppContainer`） |
-
-## Emby API 调用链
-
-1. `POST /Users/AuthenticateByName`
-   Header `X-Emby-Authorization: MediaBrowser Client="EmbyLite", Device="Android", DeviceId="...", Version="1.0.0"`，body `{"Username","Pw"}` → 取 `AccessToken`、`User.Id`。
-2. `GET /Users/{userId}/Views?api_key=...` → 媒体库列表。
-3. `GET /Users/{userId}/Items?...&ParentId=...&Recursive=&StartIndex=&Limit=` → 列表分页。
-4. `GET /Shows/{seriesId}/Episodes` → 剧集分集。
-5. `POST /Items/{itemId}/PlaybackInfo` → 拿到 `MediaSource`：
-   - `SupportsDirectPlay=true` 且未强制转码 → 直连
-     `GET /videos/{id}/stream?static=true&mediaSourceId=...&PlaySessionId=...&api_key=...`（支持 Range，可拖动）。
-   - 否则用返回的 `TranscodingUrl`（HLS `master.m3u8`）。
-6. 播放进度上报：`POST /Sessions/Playing`、`/Sessions/Playing/Progress`、`/Sessions/Playing/Stopped`。
-
-判定原则：优先直连原片（画质无损、零服务器负载）；直连失败或用户开启「始终转码」时走服务器 HLS 转码兜底。
-
-## 目录
-
-```
-app/src/main/java/com/yellowgm/emby/
-├── EmbyApp.kt              Application，构建 AppContainer
-├── MainActivity.kt          单 Activity + Compose 根
-├── di/AppContainer.kt       OkHttp / Json / Api / Store / Repository
-├── data/
-│   ├── Models.kt            @Serializable DTO + PlaybackPlan
-│   ├── EmbyApi.kt           REST 客户端（含 DeviceProfile 构造）
-│   ├── EmbyRepository.kt    会话状态、播放源解析（直连/转码）、进度上报
-│   └── SessionStore.kt      DataStore 持久化
-└── ui/
-    ├── EmbyNavHost.kt       路由
-    ├── theme/Theme.kt       Hills 中性主题与本机外观偏好
-    ├── common/              卡片、占位图、加载/错误/空态、格式化
-    ├── login/               登录（预填服务器/账号）
-    ├── browse/              首页（继续观看 + 媒体库）+ 库浏览（网格 / 逐级钻取）
-    ├── detail/              详情（播放按钮 + 剧集列表）
-    ├── player/              ExoPlayer 全屏播放
-    └── settings/            服务器账号卡片、线路管理、分组设置
-```
-
-## 发布版本
-
-- 最新：`v1.10.0`（正式签名，包名 `com.lonnnnnng.emby`）
-- 下载：<https://github.com/lonnnnnng/emby-lite/releases/latest>
-- 发行产物不入库：`releases/` 已在 `.gitignore` 中忽略，APK 仅发布到 GitHub Releases
-- 更新日志：[CHANGELOG.md](CHANGELOG.md)
-- 竞品实现分析：[docs/emby-clients-analysis.md](docs/emby-clients-analysis.md)
-- 播放内核选型：保留 Media3，暂不引入 mpv（决策与理由见分析文档第 7 节）
-
-```bash
-adb install -r emby-v1.10.0.apk   # 从 Releases 页面下载后执行
-```
-
-
-## 测试素材（回归用）
-
-`tools/make-test-media.sh` 可一键生成四段覆盖播放路径的样本（需要 ffmpeg，含 libx264/libx265/dca）：
-
-```bash
-./tools/make-test-media.sh test-media
-# 然后把 test-media 放进某个媒体库目录，触发扫描：
-curl -X POST "http://SERVER:8096/Library/Refresh?api_key=TOKEN"
-```
-
-| 样本 | 格式 | 覆盖场景 | 期望行为 |
-|---|---|---|---|
-| 多音轨字幕测试 | H264 720p + 双 AAC + 内嵌 mov_text + 外挂 SRT | 音轨切换、内嵌字幕、外挂字幕 | 直连；音轨面板 2 条，字幕面板 2 条 |
-| 多音轨无字幕测试 | H264 720p + 双 AAC，无字幕 | 字幕空态提示 | 直连；字幕面板显示「没有内嵌或外挂字幕」 |
-| HDR测试片 | HEVC Main10 4K，BT.2020 / PQ (HDR10) | HDR 直连、硬件解码 | 直连；走硬件 HEVC 解码并保留 HDR 元数据 |
-| 需要转码测试 | HEVC Main10 1080p + DTS 5.1 MKV | 服务器转码兜底 | 服务端转码（`AudioCodecNotSupported`），播放器显示「转码」标识 |
-
-音轨用不同频率（440Hz / 880Hz），字幕用「内嵌…」「外挂…」前缀区分来源，肉眼即可判断走的是哪条路径。
-
-## 构建 & 安装
-
-```bash
-cd /Users/long/Documents/DeepseekProjects/emby
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.emby.MainActivity
-```
-
-> 构建需 JDK 17+；本机 Gradle 需用仓库自带 `./gradlew`（8.14.3），系统 `gradle` 为 9.9.4 与 AGP 8.x 不兼容。
+[下载正式 APK](https://github.com/lonnnnnng/emby-lite/releases/latest) · [更新日志](CHANGELOG.md)
 
 ## 功能清单
 
-- 登录 / 媒体库浏览 / 剧集详情 / 播放（直连 + 转码兜底）
-- **搜索**：首页右上放大镜，名称模糊匹配电影/剧集/单集/音乐，320ms 防抖并隔离过期请求结果
-- **收藏**：详情页播放按钮下方可点心形收藏或取消，首页右上心形进入「我的收藏」
-- **播放器手势**：单击显隐控制层；双击左/右快退/快进 10s；左右半屏上下滑调音量/亮度；横向滑拖动进度
-- **画中画**：控制层「画中画」按钮手动进入；Android 12+ 按 Home 自动缩成小窗（`setAutoEnterEnabled`）
-- **音轨切换**：控制层「音轨」面板列出服务器返回的全部音轨（编码/声道/语言），点击后按 `AudioStreamIndex` 重新协商播放源
-- **字幕切换**：控制层「字幕」面板列出内嵌/外挂字幕；文本字幕走 ExoPlayer 外挂字幕轨（`SubtitleConfiguration` + Emby `Subtitles/Stream.{srt,vtt}`），图形字幕标注不支持
-- **倍速播放**：0.5x / 0.75x / 1x / 1.25x / 1.5x / 2x；长按画面临时倍速（1.5x/2x/3x）
-- **播放增强**：定时关闭、播放统计浮层、记忆亮度/缩放/倍速、章节列表、跳过片头片尾、屏幕锁定、应用内小窗、方向跟随视频、下拉刷新、MediaSession 媒体键控制
-- **首页**：沉浸式海报支持自动轮播和手动滑动。媒体库横排可左右滑动，每个库按入库时间倒序预览最多 10 部作品，剧集按整剧计数。点击库标题进入完整列表，返回时保留首页和横排位置。
-- **继续观看**：首页轮播、续播横排、库内「继续观看」和聚合页先打开详情。剧集定位到所点的季和集，手动点「继续播放」才开播。聚合页按来源账号加载封面。
-- **媒体库与选集**：支持按名称、最近添加和发行日期排序，可筛选续播、收藏、未看和已看，保留文件夹入口。剧集详情支持切季、横滑分集和查看当前季全部分集。
+| 功能 | 当前实现 |
+| --- | --- |
+| 首页 | 海报自动轮播与手动切换，优先展示继续观看，缺少续播时可展示接下来看。提供下拉刷新、续播和下一集区块独立重试、分库最近添加预览。 |
+| 媒体库 | 分页网格与文件夹浏览。支持名称、入库时间和发行日期排序，以及继续观看、收藏、未看和已看筛选。刷新时保留已加载列表，筛选无结果时可清除筛选。 |
+| 搜索与收藏 | 首页入口查询当前账号。搜索将关键词交给 Emby，使用 320 ms 防抖并丢弃过期结果。一次最多返回 60 条搜索结果，收藏入口一次最多列 200 项。详情支持收藏、取消收藏、标记已看或未看，以及从继续观看移除。 |
+| 详情与选集 | 续播入口先进入详情并定位季集，显示续播时间。可切季、横滑选集并打开选集面板。按服务器数据展示演职人员、人物作品、相册、类似作品、工作室、外部链接、附加内容和媒体规格。 |
+| 聚合视界 | 按已保存账号汇总继续观看、收藏和媒体库，支持按来源筛选、在当前列表内搜索和单区重试。打开条目时先激活对应账号。 |
+| 服务器与设置 | 支持局域网查找、手动登录、多账号切换、账号备注、备用线路和连接诊断。可配置首页区块、主题、播放方向、倍速和转码画质。 |
+| 播放 | 支持直连与服务端转码、续播、播放列表、上下集切换和自然播完后连播。播放列表打开时定位当前集，也可从「更多」将片源交给设备上兼容的外部播放器。 |
+| 轨道与字幕 | 可切换当前播放源可用的音轨。字幕支持内嵌文本轨、Emby 提供的文本字幕和通过系统文件选择器添加的本地字幕，支持关闭字幕和设置首选语言。 |
+| 播放控制 | 支持全屏填充、系统画中画、锁定控制、视频截图、播放统计、章节、定时暂停和手动跳过片头。片源有 Trickplay 时可显示进度缩略图。横屏控制层显示时间、电量与接收速率，竖屏使用系统状态栏。 |
 
-## 已实测
+播放器单击显隐控制层，双击两侧快退或快进 10 秒，双击中间播放或暂停。横滑调整进度，左侧竖滑调亮度，右侧竖滑调音量。普通倍速为 0.5–2 倍，长按可临时切到设置中的 1.5、2 或 3 倍。系统画中画需要设备支持，Android 12 及以上会在正在播放时启用自动进入。
 
-- 登录 `emby/password01` @ `192.168.1.2:8096` ✅
-- 首页「继续观看」「我的媒体库」（10 个媒体库）✅
-- 库 → 剧集 → 详情 → 分集 ✅
-- 直连播放（DirectPlay，可拖动进度）✅
-- 转码播放（Transcode / HLS，`TranscodingInfo` 存在）✅
-- 播放进度上报服务端可见 ✅
-- 搜索（输入 Peppa 命中大量单集）✅
-- 收藏/取消（服务端 IsFavorite 翻转，收藏页列表联动）✅
-- 多账号：手动录入（错误地址报「连接被拒绝」）、登录保存、退出后账号列表、一键切换、重复登录去重、移除账号、重启自动恢复 ✅
-- 设置页添加服务器 + 账号备注名（含空格，列表/选择器均显示备注名，副标题保留真实用户名）✅
-- 手势：双击快进 +10s、横向拖动 seek、音量 5→9/13、亮度 0.5→0.75 ✅
-- 画中画：按钮手动进入 + Home 键自动进入（`mLastReportedPictureInPictureMode=true`）✅
-- 字幕渲染管线：用本地 HTTP SRT/VTT 侧载验证，ExoPlayer `onCues` 收到 `SRT CUE VISIBLE` / `VTT PIPELINE OK` ✅（该服务器媒体本身无字幕轨，面板正确显示"没有内嵌或外挂字幕"）
-- 音轨面板：正确列出服务器真实音轨（单轨时提示"当前媒体只有一条音轨"并标记默认）✅
-- 倍速：切到 2x 后实测媒体推进 ≈2.5x/8s（远高于 1x）✅
+图形字幕轨当前禁用，弹幕入口只显示暂不支持提示。HDR、解码、转码和缩略图的实际表现取决于设备、片源和服务器能力。
 
-## 后续可加（本次未做）
+## 安装与连接
 
-- 图形字幕（PGS/VobSub）烧录转码
-- 字幕延迟/字号调节
-- 播放历史「已看」标记与续播进度条联动刷新
+当前正式版为 `v1.10.0`（`versionCode 28`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+
+1. 在 App 中填写自己的服务器地址和 Emby 用户名、密码。地址带上实际端口和反向代理路径，例如 `http://emby.local:8096` 或 `https://media.example.com/emby`。
+2. 登录后进入首页，选择媒体库、续播或搜索。已有账号可在「服务器」页切换。
+
+如果 Emby 跑在开发机上，且已将服务映射到宿主机的 8096 端口，USB 真机可以通过 ADB 转发访问。
+
+```sh
+adb devices -l
+device_serial='在这里填真机序列号'
+adb -s "$device_serial" reverse tcp:8096 tcp:8096
+```
+
+在手机 App 中填 `http://127.0.0.1:8096`。使用其他端口时相应修改转发命令和登录地址。
+
+## 技术方案
+
+| 层 | 当前方案 |
+| --- | --- |
+| Android 与 UI | Kotlin 2.3.20、Jetpack Compose（BOM 2024.10.01）、Material 3。单 Activity，通过 Navigation Compose 注册路由，页面使用 ViewModel 管理状态和请求生命周期。 |
+| 会话与数据 | `AppContainer` 装配依赖，`EmbyRepository` 管理活动会话、账号与线路、媒体列表缓存和播放计划。 |
+| HTTP | `EmbyApi` 通过 OkHttp 4.12.0 调用 Emby REST，使用 kotlinx.serialization 解析；主 HTTP 客户端包含并发限制、GET/HEAD 的有限重试和 DNS 回退。 |
+| 播放 | Media3 ExoPlayer 1.4.1，带 HLS 模块。网络媒体使用基于应用 OkHttp 客户端的媒体数据源，本地字幕通过 Android 文件 URI 读入。 |
+| 图片 | Coil 3.4.0 加载服务器海报、背景图和人物图。首页和详情复用已解码的头图取色，缺图时使用渐变占位。 |
+| 本地存储 | DataStore Preferences 保存账号与偏好。账号凭据含令牌和用于重登的密码，由 Android Keystore 的 AES-256-GCM 密钥加密。兼容旧账号数据迁移。 |
+| 构建 | AGP 8.13.2、Gradle Wrapper 8.14.3、Java/JVM 目标 17。compileSdk 和 targetSdk 均为 36，Release 启用 R8 和资源压缩。 |
+
+主要入口在 [AppContainer](app/src/main/java/com/yellowgm/emby/di/AppContainer.kt)、[EmbyApi](app/src/main/java/com/yellowgm/emby/data/EmbyApi.kt)、[EmbyRepository](app/src/main/java/com/yellowgm/emby/data/EmbyRepository.kt)、[SessionStore](app/src/main/java/com/yellowgm/emby/data/SessionStore.kt)、[导航](app/src/main/java/com/yellowgm/emby/ui/EmbyNavHost.kt)和[播放器](app/src/main/java/com/yellowgm/emby/ui/player/PlayerScreen.kt)。依赖版本见 [Gradle version catalog](gradle/libs.versions.toml)。
+
+## Emby 调用链
+
+下面的路径相对于登录后使用的服务器基址。基址可包含反向代理路径。
+
+### 连接、认证与浏览
+
+1. 登录先 `GET /System/Info/Public` 读取服务器名称、版本和 ID。部分 HTTP 或 TLS 错误会触发追加 `/emby` 路径的兼容探测，沿用原连接协议。
+2. `POST /Users/AuthenticateByName` 发送 `{"Username":"<username>","Pw":"<password>"}`，从响应取得 `AccessToken` 和 `User.Id`。客户端身份通过 `X-Emby-Authorization` 等字段发送。构建版本与请求身份版本分开维护，身份字段以 [EmbyApi](app/src/main/java/com/yellowgm/emby/data/EmbyApi.kt) 中的常量为准。
+3. 恢复或切换账号时以 `GET /Users/{userId}` 校验会话，各流程会按校验结果尝试用本地保存的凭据重新登录。同源 REST 请求会补充活动会话的客户端身份，图片与播放地址也会按各自请求使用 `api_key` 或鉴权头。
+
+| 场景 | 请求与主要数据 |
+| --- | --- |
+| 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 以 `ParentId`、`Filters`、`SortBy`、`StartIndex` 和 `Limit` 查询列表，依据 `Items` 和 `TotalRecordCount` 分页。 |
+| 搜索、收藏与继续观看 | 搜索走 Items 的 `searchTerm`，收藏列表走 `Filters=IsFavorite`。首页续播走 `GET /Users/{userId}/Items/Resume`，首页「接下来看」走 `GET /Shows/NextUp`。 |
+| 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Episodes` 分页获取整剧分集，`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
+| 图片与附加内容 | 海报、背景图等使用 `GET /Items/{id}/Images/…`。主题媒体、多段影片、花絮分别走 `GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures`。 |
+| 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 写入或取消收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 标记已看或未看。移除续播使用 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`。 |
+| 首页布局 | `GET/POST /DisplayPreferences/EmbyLite-home` 读写用户偏好，使用 `Client=EmbyLite` 和 `CustomPrefs.homeSections`。 |
+
+### 播放协商、流地址与进度上报
+
+1. **协商片源**。读取条目后尝试 `POST /Sessions/Capabilities/Full`，再请求 `POST /Items/{itemId}/PlaybackInfo`。首个请求体包含 `DeviceProfile`，用户、设备、码率和轨道索引放在查询参数。若返回 HTTP 400、422 或 500，改用只含 `UserId` 的请求体重试一次。
+2. **选择播放地址**。使用服务器返回的首个 `MediaSource`。未强制转码时优先使用媒体源的 HTTP(S) `Path`，例如 STRM 直链。其余情况下，源支持直连且未强制转码，或服务器未返回 `TranscodingUrl` 时，使用 `GET /videos/{itemId}/stream?Static=true`。其他情况使用服务器返回的 `TranscodingUrl`。如果计划标记为直连且 Media3 播放失败，会以强制转码重新协商。
+3. **切换轨道**。变更音轨在当前媒体源内通过 Media3 选择。文本字幕可使用播放器可用的内嵌轨，或从 `GET /Videos/{itemId}/{mediaSourceId}/Subtitles/{streamIndex}/Stream.{srt|vtt}` 附加。切换外部字幕时保留播放位置和播放状态。
+4. **同步播放状态**。播放器就绪后调用 `POST /Sessions/Playing`，播放期间每 15 秒调用 `POST /Sessions/Playing/Progress`，离开或切换播放会话时尝试调用 `POST /Sessions/Playing/Stopped`。上报携带 `ItemId`、`MediaSourceId`、`PlaySessionId` 和 `PositionTicks`。转码会话还会尝试 `DELETE /Videos/ActiveEncodings` 释放服务端资源。
+5. **连播下一集**。处于播放状态的当前集自然结束且有下一集时，播放器打开下一集并重新协商媒体源。准备播放时的下一集预取用于提前建立连接。
+
+服务器具备相关元数据时，片头区间通过 `GET /Items/{itemId}/Segments` 获取，进度缩略图依赖 `GET /Items/{itemId}/ThumbnailSet` 及对应的 Trickplay 图块。
+
+## 本地开发与验证
+
+安装 JDK 17 和 Android SDK 36，从仓库根目录用自带 Gradle Wrapper 运行。
+
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+adb devices -l
+device_serial='在这里填真机序列号'
+adb -s "$device_serial" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$device_serial" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.emby.MainActivity
+```
+
+项目另有 Android Keystore 设备测试，可在连接目标真机后运行 `./gradlew :app:connectedDebugAndroidTest`。如需本地构建正式包，在本机 Gradle 用户配置中提供 `embyLiteReleaseStoreFile`、`embyLiteReleaseStorePassword`、`embyLiteReleaseKeyAlias` 和 `embyLiteReleaseKeyPassword`，再运行 `./gradlew :app:lintRelease :app:assembleRelease`。
+
+v1.10.0 发布时通过了 44 项 JVM 单元测试、Release Lint 和签名构建，已核对公开 APK 的签名与校验和。开发期间在 POCO F2 Pro 上连接本机 Emby 核对了深浅主题、详情滚动、播放器控制和连播，使用的是 Debug 包。历次发行与验证记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### 播放回归素材
+
+[生成脚本](tools/make-test-media.sh) 需要带 `libx264`、`libx265` 和 `dca` 编码器的 FFmpeg。运行后将输出目录加入测试媒体库，通过 Emby 管理界面扫描。
+
+```sh
+./tools/make-test-media.sh test-media
+```
+
+| 素材 | 回归检查 |
+| --- | --- |
+| 多音轨字幕测试 | H.264 + 双 AAC、内嵌 MOV_TEXT 与外挂 SRT。用 440 Hz 和 880 Hz 区分音轨，用字幕文字区分来源。 |
+| 多音轨无字幕测试 | H.264 + 双 AAC。核对音轨切换和字幕空态。 |
+| HDR 测试片 | 4K HEVC Main10 / HDR10。观察实际解码方式和 HDR 输出。 |
+| 需要转码测试 | HEVC Main10 + DTS 5.1（MKV）。观察服务器实际返回的播放方式。 |
+
+播放器选型和竞品对照的历史背景见 [Emby 客户端分析](docs/emby-clients-analysis.md)。
