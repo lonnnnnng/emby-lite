@@ -88,9 +88,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +109,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import coil3.compose.AsyncImage
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -451,6 +452,7 @@ private enum class DragMode { SEEK, VOLUME, BRIGHTNESS }
 private const val MIN_SPEED_TENTHS = 1
 private const val NORMAL_SPEED_TENTHS = 10
 private const val MAX_SPEED_TENTHS = 80
+private const val HOLD_SPEED_DELAY_MS = 420L
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -647,7 +649,7 @@ private fun PlayerStage(
     LaunchedEffect(pressToken, pressMoved, pressStartAt) {
         val started = pressStartAt ?: return@LaunchedEffect
         if (pressMoved) return@LaunchedEffect
-        delay(420)
+        delay(HOLD_SPEED_DELAY_MS)
         if (pressStartAt == started && !pressMoved) {
             longPressSpeedOn = true
             player.setPlaybackSpeed(prefs.longPressSpeed)
@@ -887,12 +889,15 @@ private fun PlayerStage(
         }
     }
 
-    // long：播放时给控件留出五秒操作时间，每次调整倍速后重新计时。
-    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible, speedTenths) {
+    // long：按住画面时暂停自动隐藏，松手或调整倍速后重新留出五秒操作时间。
+    LaunchedEffect(
+        controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible, speedTenths, pressToken, pressStartAt,
+    ) {
         val anyPanelOpen = trackPanel != TrackPanel.NONE || morePanel || chaptersVisible
-        if (controlsVisible && playing && seekPreview == null && !anyPanelOpen) {
+        if (controlsVisible && playing && seekPreview == null && !anyPanelOpen && pressStartAt == null) {
+            val lastPress = pressToken
             delay(5_000)
-            controlsVisible = false
+            if (pressToken == lastPress && pressStartAt == null) controlsVisible = false
         }
     }
 
@@ -1004,14 +1009,14 @@ private fun PlayerStage(
 
     var dragSeekOriginMs by remember(player) { mutableLongStateOf(0L) }
 
-    fun seekToPosition(requestedMs: Long): Boolean {
+    fun seekToPosition(requestedMs: Long, revealControls: Boolean = true): Boolean {
         if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return false
         val targetMs = requestedMs.coerceIn(0L, durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
         player.seekTo(targetMs)
         // long：松手立即以播放器的新位置接续进度条，避免等轮询时先跳回旧位置。
         positionMs = player.currentPosition
         bufferedPositionMs = player.bufferedPosition.takeIf { it >= 0L } ?: positionMs
-        controlsVisible = true
+        if (revealControls) controlsVisible = true
         return true
     }
 
@@ -1024,9 +1029,92 @@ private fun PlayerStage(
             player.playWhenReady -> player.pause()
             else -> player.play()
         }
-        controlsVisible = true
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    val showHud = controlsVisible && !inPip && !locked
+    // long：服务端没有片头标记时使用本地设置，短片避免在几乎全程显示提示。
+    val introStart = plan.introStartMs ?: 0L
+    val introEnd = plan.introEndMs ?: (prefs.introSeconds * 1000L)
+    val introUsable = introEnd > introStart && durationMs > introEnd + 15_000L
+    val introWindow = prefs.skipIntro && !introSkipped && introUsable && positionMs in introStart..introEnd
+    val gestureSafety = remember { PlayerGestureSafety() }
+    // long：锁定和画中画期间停止接收背景手势，避免误触改变当前播放状态。
+    val videoGestures = if (!locked && !inPip) {
+        Modifier.playerGestures(
+            gestureSafety = gestureSafety,
+            onTap = {
+                if (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
+                    morePanel = false
+                    chaptersVisible = false
+                    trackPanel = TrackPanel.NONE
+                } else {
+                    controlsVisible = !controlsVisible
+                }
+            },
+            onDoubleTap = { ratio ->
+                // long：双击只操作视频，工具栏继续保持双击之前的显示状态。
+                when {
+                    ratio < 0.33f -> {
+                        seekToPosition(player.currentPosition - 10_000L, revealControls = false)
+                        hint = "« 10 秒"
+                    }
+                    ratio > 0.67f -> {
+                        seekToPosition(player.currentPosition + 10_000L, revealControls = false)
+                        hint = "10 秒 »"
+                    }
+                    else -> togglePlay()
+                }
+            },
+            onDragStart = { mode ->
+                controlsVisible = true
+                if (mode == DragMode.SEEK) dragSeekOriginMs = player.currentPosition
+            },
+            onDragSeek = { fraction ->
+                if (durationMs > 0L) {
+                    val offsetMs = (fraction * durationMs.toDouble() * 0.5).toLong()
+                    seekPreview = (dragSeekOriginMs + offsetMs).coerceIn(0L, durationMs)
+                }
+            },
+            onDragVertical = { mode, fraction ->
+                when (mode) {
+                    DragMode.VOLUME -> {
+                        setVolumeFraction(volume - fraction * 1.2f)
+                        hint = "音量 ${(volume * 100).roundToInt()}%"
+                    }
+                    DragMode.BRIGHTNESS -> {
+                        setBrightnessFraction(brightness - fraction * 1.2f)
+                        hint = "亮度 ${(brightness * 100).roundToInt()}%"
+                    }
+                    else -> Unit
+                }
+            },
+            onDragEnd = { mode, completed ->
+                when (mode) {
+                    DragMode.SEEK -> {
+                        if (completed) seekPreview?.let(::seekToPosition)
+                        seekPreview = null
+                    }
+                    DragMode.BRIGHTNESS -> vm.updatePrefs { it.copy(brightness = brightness) }
+                    DragMode.VOLUME -> Unit
+                }
+            },
+            onPressStart = {
+                pressToken += 1
+                pressStartAt = SystemClock.uptimeMillis()
+                pressMoved = false
+            },
+            onPressMove = { pressMoved = true },
+            onPressEnd = { pressStartAt = null },
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { gestureSafety.playerCoordinates = it }
+            .then(videoGestures),
+    ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -1057,91 +1145,14 @@ private fun PlayerStage(
             )
         }
 
-        // long：锁定期间移除视频手势，防止误触改变播放进度、音量或亮度。
-        if (!locked) Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .playerGestures(
-                    onTap = {
-                        if (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
-                            morePanel = false
-                            chaptersVisible = false
-                            trackPanel = TrackPanel.NONE
-                        } else {
-                            controlsVisible = !controlsVisible
-                        }
-                    },
-                    onDoubleTap = { ratio ->
-                        when {
-                            ratio < 0.33f -> {
-                                seekToPosition(player.currentPosition - 10_000L)
-                                hint = "« 10 秒"
-                            }
-                            ratio > 0.67f -> {
-                                seekToPosition(player.currentPosition + 10_000L)
-                                hint = "10 秒 »"
-                            }
-                            else -> togglePlay()
-                        }
-                        controlsVisible = true
-                    },
-                    onDragStart = { mode ->
-                        controlsVisible = true
-                        if (mode == DragMode.SEEK) dragSeekOriginMs = player.currentPosition
-                    },
-                    onDragSeek = { fraction ->
-                        if (durationMs > 0L) {
-                            val offsetMs = (fraction * durationMs.toDouble() * 0.5).toLong()
-                            seekPreview = (dragSeekOriginMs + offsetMs).coerceIn(0L, durationMs)
-                        }
-                    },
-                    onDragVertical = { mode, fraction ->
-                        when (mode) {
-                            DragMode.VOLUME -> {
-                                setVolumeFraction(volume - fraction * 1.2f)
-                                hint = "音量 ${(volume * 100).roundToInt()}%"
-                            }
-                            DragMode.BRIGHTNESS -> {
-                                setBrightnessFraction(brightness - fraction * 1.2f)
-                                hint = "亮度 ${(brightness * 100).roundToInt()}%"
-                            }
-                            else -> Unit
-                        }
-                    },
-                    onDragEnd = { mode, completed ->
-                        when (mode) {
-                            DragMode.SEEK -> {
-                                if (completed) seekPreview?.let(::seekToPosition)
-                                seekPreview = null
-                            }
-                            DragMode.BRIGHTNESS -> vm.updatePrefs { it.copy(brightness = brightness) }
-                            DragMode.VOLUME -> Unit
-                        }
-                    },
-                    onPressStart = {
-                        pressToken += 1
-                        pressStartAt = SystemClock.uptimeMillis()
-                        pressMoved = false
-                    },
-                    onPressMove = { pressMoved = true },
-                    onPressEnd = { pressStartAt = null },
-                ),
-        )
-
-        // long：服务端没有片头标记时使用本地设置，短片避免在几乎全程显示提示。
-        val introStart = plan.introStartMs ?: 0L
-        val introEnd = plan.introEndMs ?: (prefs.introSeconds * 1000L)
-        val introUsable = introEnd > introStart && durationMs > introEnd + 15_000L
-        val introWindow = prefs.skipIntro && !introSkipped && introUsable &&
-            positionMs in introStart..introEnd
-
         if (introWindow && !locked && !inPip) {
             SkipChip(
                 text = if (plan.introEndMs != null) "跳过片头" else "跳过片头（${prefs.introSeconds}s）",
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .windowInsetsPadding(WindowInsets.systemGestures)
-                    .padding(start = 18.dp, bottom = 190.dp),
+                    .padding(start = 18.dp, bottom = 190.dp)
+                    .then(gestureSafety.control()),
                 onClick = {
                     if (seekToPosition(introEnd)) introSkipped = true
                 },
@@ -1254,7 +1265,6 @@ private fun PlayerStage(
             }
         }
 
-        val showHud = controlsVisible && !inPip && !locked
         if (showHud && (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE)) {
             // long：收起面板的遮罩位于工具栏下面，空白处关闭面板，工具栏仍可直接切换面板。
             Box(
@@ -1273,7 +1283,8 @@ private fun PlayerStage(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset(y = -(PlayerHudButtonHeight / 2))
-                    .then(hudHorizontal),
+                    .then(hudHorizontal)
+                    .then(gestureSafety.control()),
                 onScreenshot = takePlayerScreenshot,
                 onToggleLock = {
                     locked = !locked
@@ -1303,11 +1314,18 @@ private fun PlayerStage(
                     .padding(top = hudVerticalMargin),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PlayerHudButton("返回", surface = PlayerHudColors.buttonSurface, onClick = onBack) { tint ->
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(18.dp), tint = tint)
-                }
+                PlayerHudButton(
+                    "返回",
+                    surface = PlayerHudColors.buttonSurface,
+                    modifier = gestureSafety.control(),
+                    onClick = onBack,
+                ) { tint -> Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(18.dp), tint = tint) }
                 Spacer(Modifier.weight(1f))
-                Row(Modifier.background(PlayerHudColors.buttonSurface, CircleShape)) {
+                Row(
+                    Modifier
+                        .background(PlayerHudColors.buttonSurface, CircleShape)
+                        .then(gestureSafety.control()),
+                ) {
                     PlayerHudButton(
                         description = if (fillScreen) "退出全屏填充" else "全屏填充",
                         active = fillScreen,
@@ -1338,7 +1356,8 @@ private fun PlayerStage(
                 canIncrease = speedTenths < MAX_SPEED_TENTHS,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .then(hudHorizontal),
+                    .then(hudHorizontal)
+                    .then(gestureSafety.control()),
                 onDecrease = { selectSpeed((speedTenths - 1).coerceAtLeast(MIN_SPEED_TENTHS)) },
                 onSelect = {
                     morePanel = false
@@ -1386,7 +1405,7 @@ private fun PlayerStage(
                 }
                 // long：片名放在进度条上方，进度与两侧操作组共享同一底栏对齐线。
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().then(gestureSafety.control()),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val seekPositionMs = seekPreview ?: positionMs
@@ -1446,7 +1465,11 @@ private fun PlayerStage(
                     val buttonWidth = minOf(PlayerHudButtonHeight, (maxWidth - 8.dp) / actionCount)
                     val canSeek = durationMs > 0
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.background(PlayerHudColors.buttonSurface, CircleShape)) {
+                        Row(
+                            Modifier
+                                .background(PlayerHudColors.buttonSurface, CircleShape)
+                                .then(gestureSafety.control()),
+                        ) {
                             if (plan.seriesId.isNullOrBlank()) {
                                 PlayerHudButton("后退10秒", enabled = canSeek, width = buttonWidth, onClick = {
                                     seekToPosition(player.currentPosition - 10_000L)
@@ -1478,7 +1501,11 @@ private fun PlayerStage(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        Row(Modifier.background(PlayerHudColors.buttonSurface, CircleShape)) {
+                        Row(
+                            Modifier
+                                .background(PlayerHudColors.buttonSurface, CircleShape)
+                                .then(gestureSafety.control()),
+                        ) {
                             val togglePanel: (TrackPanel) -> Unit = { panel ->
                                 morePanel = false
                                 chaptersVisible = false
@@ -2075,6 +2102,7 @@ private fun applyWindowBrightness(value: Float, activity: Activity?) {
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.playerGestures(
+    gestureSafety: PlayerGestureSafety,
     onTap: () -> Unit,
     onDoubleTap: (Float) -> Unit,
     onDragStart: (DragMode) -> Unit,
@@ -2095,14 +2123,33 @@ private fun Modifier.playerGestures(
     val currentOnPressStart by rememberUpdatedState(onPressStart)
     val currentOnPressMove by rememberUpdatedState(onPressMove)
     val currentOnPressEnd by rememberUpdatedState(onPressEnd)
-    return this.pointerInput(Unit) {
-        var lastTapTime = 0L
-        var lastTapPos = Offset.Zero
-        var lastTapRatio = 0f
+    return this.pointerInput(gestureSafety) {
+        var pendingTap: PlayerBackgroundTap? = null
 
         awaitEachGesture {
-            val down = awaitFirstDown()
+            val previousTap = pendingTap
+            pendingTap = null
+            // long：首击先等待第二次按下，只有等待超时才切换工具栏，双击过程中不会闪动。
+            val down = if (previousTap == null) {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            } else {
+                withTimeoutOrNull(PLAYER_DOUBLE_TAP_TIMEOUT_MS) {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                } ?: run {
+                    currentOnTap()
+                    return@awaitEachGesture
+                }
+            }
             val downPos = down.position
+            val doubleTapCandidate = previousTap?.takeIf { it.isCloseTo(downPos, down.uptimeMillis) }
+            // long：给控件外留一段点按余量，手指落在倍速按钮附近时不会触发视频手势。
+            val safeAreas = gestureSafety.safeAreas(marginPx = 24.dp.toPx())
+            if (safeAreas.any { downPos in it } || doubleTapCandidate?.protects(downPos) == true) {
+                return@awaitEachGesture
+            }
+            // long：面板和按钮优先处理按下，已消费的点按会结束当前背景双击配对。
+            awaitPointerEvent(PointerEventPass.Main)
+            if (down.isConsumed) return@awaitEachGesture
             var last = downPos
             var activeMode: DragMode? = null
             var completed = false
@@ -2112,25 +2159,23 @@ private fun Modifier.playerGestures(
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
 
+                    if (change.isConsumed) break
                     if (!change.pressed) {
                         completed = true
-                        if (activeMode == null) {
-                            val now = SystemClock.uptimeMillis()
-                            if (now - lastTapTime < 300 &&
-                                (downPos - lastTapPos).getDistance() < 120f
-                            ) {
-                                lastTapTime = 0
-                                currentOnDoubleTap(lastTapRatio)
+                        // long：长按松手只还原倍速，避免把一次长按顺带识别为单击或双击。
+                        val shortPress = change.uptimeMillis - down.uptimeMillis < HOLD_SPEED_DELAY_MS
+                        if (activeMode == null && shortPress && safeAreas.none { change.position in it }) {
+                            if (doubleTapCandidate != null) {
+                                if (!doubleTapCandidate.protects(change.position)) {
+                                    currentOnDoubleTap(doubleTapCandidate.position.x / size.width.toFloat())
+                                }
                             } else {
-                                lastTapTime = now
-                                lastTapPos = downPos
-                                lastTapRatio = downPos.x / size.width.toFloat()
-                                currentOnTap()
+                                if (previousTap != null) currentOnTap()
+                                pendingTap = PlayerBackgroundTap(downPos, change.uptimeMillis, safeAreas)
                             }
                         }
                         break
                     }
-                    if (change.isConsumed) break
 
                     val delta = change.position - last
                     last = change.position
