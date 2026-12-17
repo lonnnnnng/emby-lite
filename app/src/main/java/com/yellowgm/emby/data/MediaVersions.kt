@@ -46,12 +46,3 @@ internal fun EmbyItem.searchQualityLabel(): String? {
     }
     return listOfNotNull(hdr, resolution, bitrate).joinToString(" · ").ifBlank { null }
 }
-
-internal fun List<ChapterInfo>.introBoundsMs(): Pair<Long, Long>? {
-    // long：Emby 把片头时间放在章节标记中。起止缺任一项都不推断长度，避免自动跳过正文。
-    val startTicks = firstOrNull { it.markerType.equals("IntroStart", true) }?.startPositionTicks ?: return null
-    val endTicks = firstOrNull { it.markerType.equals("IntroEnd", true) }?.startPositionTicks ?: return null
-    val start = startTicks / 10_000L
-    val end = endTicks / 10_000L
-    return (start to end).takeIf { startTicks >= 0 && end > start }
-}

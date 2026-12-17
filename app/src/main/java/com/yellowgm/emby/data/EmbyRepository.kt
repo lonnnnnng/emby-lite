@@ -840,20 +840,8 @@ class EmbyRepository(
             val itemChapters = item.chapters.takeIf { item.mediaSources.isEmpty() || item.mediaSources.first().id == source.id }
                 .orEmpty()
             val sourceChapters = source.chapters.ifEmpty { itemChapters }
-            val chapters = sourceChapters.mapIndexed { ordinal, chapter ->
-                // long：章节图跟随 Emby 的章节索引，进度条预览图开关不影响章节面板。
-                val imageChapter = chapter.takeIf { !it.imageTag.isNullOrBlank() } ?: itemChapters.firstOrNull {
-                    it.startPositionTicks == chapter.startPositionTicks && !it.imageTag.isNullOrBlank()
-                }
-                val image = imageChapter?.imageTag?.let { tag ->
-                    val index = imageChapter.chapterIndex ?: itemChapters.indexOf(imageChapter).takeIf { it >= 0 } ?: ordinal
-                    taggedImageUrl(session, item.id, "Chapter/$index", 240, tag)
-                }
-                ChapterMarker(
-                    startMs = ticksToMs(chapter.startPositionTicks),
-                    name = chapter.name?.takeIf { it.isNotBlank() } ?: "",
-                    imageUrl = image,
-                )
+            val chapters = sourceChapters.playableChapters(itemChapters) { index, tag ->
+                taggedImageUrl(session, item.id, "Chapter/$index", 240, tag)
             }
 
             val markers = sourceChapters + itemChapters

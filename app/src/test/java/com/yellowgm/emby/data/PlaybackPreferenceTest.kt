@@ -38,6 +38,21 @@ class PlaybackPreferenceTest {
     }
 
     @Test
+    fun playableChaptersHideIntroMarkersAndKeepOriginalImageIndices() {
+        val start = ChapterInfo(startPositionTicks = 80_000_000L, markerType = "IntroStart")
+        val end = ChapterInfo(startPositionTicks = 250_000_000L, markerType = "IntroEnd")
+        val intro = ChapterInfo(startPositionTicks = 80_000_000L, markerType = "Chapter", name = "Intro", imageTag = "same")
+        val program = ChapterInfo(startPositionTicks = 250_000_000L, name = "Main Program", imageTag = "same")
+        val item = listOf(start, intro, end, program)
+        val source = item.map { it.copy(imageTag = null) }
+
+        assertEquals(
+            listOf(ChapterMarker(8_000L, "Intro", "1/same"), ChapterMarker(25_000L, "Main Program", "3/same")),
+            source.playableChapters(item) { index, tag -> "$index/$tag" },
+        )
+    }
+
+    @Test
     fun matchesEmbyLanguageAliasesAndPrefersMatchingChineseScript() {
         val tracks = listOf("eng", "chi", "cht", "zho-Hans", "jpn")
         assertEquals("eng", preferredLanguageTrack(tracks, "en") { it })

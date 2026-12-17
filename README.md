@@ -82,7 +82,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 4. **同步播放状态**。播放器就绪后调用 `POST /Sessions/Playing`，播放期间每 15 秒调用 `POST /Sessions/Playing/Progress`，离开或切换播放会话时尝试调用 `POST /Sessions/Playing/Stopped`。上报携带 `ItemId`、`MediaSourceId`、`PlaySessionId` 和 `PositionTicks`。转码会话还会尝试 `DELETE /Videos/ActiveEncodings` 释放服务端资源。
 5. **连播下一集**。处于播放状态的当前集自然结束且有下一集时，播放器打开下一集并重新协商媒体源。准备播放时的下一集预取用于提前建立连接。
 
-服务器具备相关元数据时，从详情或 PlaybackInfo 的 Chapters 读取 IntroStart 和 IntroEnd。自动跳过片头需要两个有效标记。搜索开启画质标签时在原 Items 请求中附加 MediaStreams。进度缩略图通过 `GET /Items/{itemId}/ThumbnailSet` 获取预览索引，再按媒体源和时间戳从 `GET /Items/{itemId}/Images/Thumbnail` 获取单帧。
+服务器具备相关元数据时，从详情或 PlaybackInfo 的 Chapters 读取 IntroStart 和 IntroEnd。自动跳过片头需要两个有效标记。章节列表展示可定位的普通章节，按原始章节索引请求 `GET /Items/{itemId}/Images/Chapter/{index}`。搜索开启画质标签时在原 Items 请求中附加 MediaStreams。进度缩略图通过 `GET /Items/{itemId}/ThumbnailSet` 获取预览索引，再按媒体源和时间戳从 `GET /Items/{itemId}/Images/Thumbnail` 获取单帧。
 
 ## 本地开发与验证
 
