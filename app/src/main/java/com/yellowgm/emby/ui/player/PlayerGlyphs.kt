@@ -125,7 +125,7 @@ fun PictureInPictureGlyph(modifier: Modifier = Modifier, tint: Color = Color.Whi
 }
 
 @Composable
-fun LockGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
+fun LockGlyph(modifier: Modifier = Modifier, tint: Color = Color.White, locked: Boolean) {
     Canvas(modifier = modifier) {
         val bodyTop = size.height * 0.42f
         drawRoundRect(
@@ -137,12 +137,14 @@ fun LockGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
         val arcPath = Path().apply {
             val left = size.width * 0.28f
             val right = size.width * 0.72f
-            val bottom = bodyTop + size.height * 0.02f
-            val top = size.height * 0.10f
-            moveTo(left, bottom)
-            cubicTo(left, top, right, top, right, bottom)
+            val shoulder = size.height * 0.28f
+            val top = size.height * 0.08f
+            moveTo(left, bodyTop)
+            lineTo(left, shoulder)
+            cubicTo(left, top, right, top, right, shoulder)
+            if (locked) lineTo(right, bodyTop)
         }
-        drawPath(arcPath, color = tint, style = Stroke(width = size.height * 0.09f))
+        drawPath(arcPath, color = tint, style = Stroke(width = size.height * 0.09f, cap = StrokeCap.Round))
     }
 }
 

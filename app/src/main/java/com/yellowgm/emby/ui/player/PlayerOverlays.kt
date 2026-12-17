@@ -1,55 +1,46 @@
 package com.yellowgm.emby.ui.player
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun LockOverlay(
+internal fun PlayerSideControls(
+    locked: Boolean,
+    screenshotEnabled: Boolean,
     modifier: Modifier = Modifier,
-    onUnlock: () -> Unit,
+    onScreenshot: () -> Unit,
+    onToggleLock: () -> Unit,
 ) {
     Box(
-        modifier = modifier
-            // long：锁定时拦住视频区域的手势，避免误触改变进度或音量。
-            .clickable(interactionSource = null, indication = null, onClick = {}),
-        contentAlignment = Alignment.CenterStart,
+        // long：为两种锁定状态保留相同的布局高度，胶囊收起后解锁按钮仍停在原处。
+        modifier = modifier.height(PlayerHudButtonHeight * 2),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .padding(start = 10.dp)
-                .size(48.dp)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.38f))
-                .clickable(role = Role.Button, onClick = onUnlock)
-                .semantics {
-                    contentDescription = "解锁播放控制"
-                    role = Role.Button
-                },
-            contentAlignment = Alignment.Center,
+                .background(PlayerHudColors.buttonSurface),
         ) {
-            Icon(
-                imageVector = Icons.Filled.Lock,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(18.dp),
-            )
+            if (!locked) {
+                PlayerHudButton(
+                    description = "截取播放器画面",
+                    enabled = screenshotEnabled,
+                    onClick = onScreenshot,
+                ) { tint -> ScreenshotGlyph(Modifier.size(18.dp), tint) }
+            }
+            PlayerHudButton(
+                description = if (locked) "解锁播放控制" else "锁定播放控制",
+                onClick = onToggleLock,
+            ) { tint -> LockGlyph(Modifier.size(18.dp), tint, locked) }
         }
     }
 }

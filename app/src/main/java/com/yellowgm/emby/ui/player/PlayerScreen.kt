@@ -50,9 +50,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.union
@@ -96,6 +94,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -447,6 +446,10 @@ fun PlayerScreen(
 
 private enum class DragMode { SEEK, VOLUME, BRIGHTNESS }
 
+private const val MIN_SPEED_TENTHS = 1
+private const val NORMAL_SPEED_TENTHS = 10
+private const val MAX_SPEED_TENTHS = 80
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerStage(
@@ -545,8 +548,20 @@ private fun PlayerStage(
                 }
         }
     }
-    var speed by remember {
-        mutableFloatStateOf(if (prefs.rememberSpeed) prefs.lastSpeed else 1f)
+    var speedTenths by remember {
+        // long：把旧版保存的倍速对齐到 0.1x 档位，避免显示值与实际速度不同。
+        val savedSpeed = prefs.lastSpeed.takeIf { prefs.rememberSpeed && it.isFinite() }
+        val savedTenths = savedSpeed?.let { (it * 10).roundToInt().coerceIn(MIN_SPEED_TENTHS, MAX_SPEED_TENTHS) }
+        mutableIntStateOf(savedTenths ?: NORMAL_SPEED_TENTHS)
+    }
+    val speed = speedTenths / 10f
+
+    fun selectSpeed(tenths: Int) {
+        if (tenths == speedTenths) return
+        speedTenths = tenths
+        val newSpeed = tenths / 10f
+        vm.setSpeed(newSpeed)
+        vm.updatePrefs { it.copy(lastSpeed = newSpeed) }
     }
 
     // long：轨道列表会在重载字幕后重建，按当前选择重新匹配，避免旧轨道覆盖新文件。
@@ -579,7 +594,7 @@ private fun PlayerStage(
 
     val applyCurrentTrackSelection by rememberUpdatedState(::applyTrackSelection)
 
-    LaunchedEffect(speed) {
+    LaunchedEffect(player, speed) {
         player.setPlaybackSpeed(speed)
     }
 
@@ -661,17 +676,21 @@ private fun PlayerStage(
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
     val density = LocalDensity.current
-    val cutoutTop = with(density) { WindowInsets.displayCutout.getTop(density).toDp() }
+    val layoutDirection = LocalLayoutDirection.current
+    val displayCutout = WindowInsets.displayCutout
+    val cutoutTop = with(density) { displayCutout.getTop(density).toDp() }
     val statusBarTop = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
     val safeBottom = with(density) {
-        WindowInsets.systemGestures.union(WindowInsets.displayCutout).getBottom(density).toDp()
+        WindowInsets.systemGestures.union(displayCutout).getBottom(density).toDp()
     }
     // long：竖屏为系统状态栏留位，横屏为自定义状态栏留位，上下按钮使用相同的边距。
     val hudTopMargin = if (isPortrait) maxOf(cutoutTop, statusBarTop) + 8.dp else cutoutTop + 24.dp
     val hudVerticalMargin = maxOf(hudTopMargin, safeBottom + 4.dp)
-    val hudHorizontal = Modifier
-        .windowInsetsPadding(WindowInsets.systemGestures.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
-        .padding(horizontal = PlayerHudHorizontalMargin)
+    // long：两侧点按控件共用同一屏边距，只在实体开孔占用屏边时同步让位。
+    val horizontalCutout = with(density) {
+        maxOf(displayCutout.getLeft(density, layoutDirection), displayCutout.getRight(density, layoutDirection)).toDp()
+    }
+    val hudHorizontal = Modifier.padding(horizontal = maxOf(PlayerHudHorizontalMargin, horizontalCutout))
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
     val setVolumeFraction: (Float) -> Unit = { value ->
@@ -840,11 +859,11 @@ private fun PlayerStage(
         }
     }
 
-    // Auto-hide controls while playing.
-    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible) {
+    // long：播放时给控件留出五秒操作时间，每次调整倍速后重新计时。
+    LaunchedEffect(controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible, speedTenths) {
         val anyPanelOpen = trackPanel != TrackPanel.NONE || morePanel || chaptersVisible
         if (controlsVisible && playing && seekPreview == null && !anyPanelOpen) {
-            delay(3500)
+            delay(5_000)
             controlsVisible = false
         }
     }
@@ -968,18 +987,6 @@ private fun PlayerStage(
         }
         controlsVisible = true
     }
-    val speedStops = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
-    fun adjustSpeed(direction: Int) {
-        val next = if (direction > 0) {
-            speedStops.firstOrNull { it > speed + 0.01f } ?: speedStops.last()
-        } else {
-            speedStops.lastOrNull { it < speed - 0.01f } ?: speedStops.first()
-        }
-        speed = next
-        vm.setSpeed(next)
-        vm.updatePrefs { it.copy(lastSpeed = next) }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -1011,8 +1018,8 @@ private fun PlayerStage(
             )
         }
 
-        // Gesture surface.
-        Box(
+        // long：锁定期间移除视频手势，防止误触改变播放进度、音量或亮度。
+        if (!locked) Box(
             modifier = Modifier
                 .fillMaxSize()
                 .playerGestures(
@@ -1076,16 +1083,6 @@ private fun PlayerStage(
                     onPressEnd = { pressStartAt = null },
                 ),
         )
-
-        if (locked && !inPip) {
-            LockOverlay(
-                modifier = Modifier.fillMaxSize(),
-                onUnlock = {
-                    locked = false
-                    controlsVisible = true
-                },
-            )
-        }
 
         // long：服务端没有片头标记时使用本地设置，短片避免在几乎全程显示提示。
         val introStart = plan.introStartMs ?: 0L
@@ -1214,18 +1211,37 @@ private fun PlayerStage(
             }
         }
 
-        if (controlsVisible && !inPip && !locked) {
-            if (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
-                // long：收起面板的遮罩位于工具栏下面，空白处关闭面板，工具栏仍可直接切换面板。
-                Box(
-                    Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) {
-                        morePanel = false
-                        chaptersVisible = false
-                        trackPanel = TrackPanel.NONE
-                    },
-                )
-            }
+        val showHud = controlsVisible && !inPip && !locked
+        if (showHud && (morePanel || chaptersVisible || trackPanel != TrackPanel.NONE)) {
+            // long：收起面板的遮罩位于工具栏下面，空白处关闭面板，工具栏仍可直接切换面板。
+            Box(
+                Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) {
+                    morePanel = false
+                    chaptersVisible = false
+                    trackPanel = TrackPanel.NONE
+                },
+            )
+        }
 
+        if (!inPip && (showHud || locked)) {
+            PlayerSideControls(
+                locked = locked,
+                screenshotEnabled = !screenshotInProgress,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(y = -(PlayerHudButtonHeight / 2))
+                    .then(hudHorizontal),
+                onScreenshot = takePlayerScreenshot,
+                onToggleLock = {
+                    locked = !locked
+                    controlsVisible = !locked
+                    pressStartAt = null
+                    seekPreview = null
+                },
+            )
+        }
+
+        if (showHud) {
             if (!isPortrait) {
                 PlayerStatusBar(
                     modifier = Modifier
@@ -1273,39 +1289,20 @@ private fun PlayerStage(
                 }
             }
 
-            PlayerHudButton(
-                description = "锁定播放控制",
-                modifier = Modifier.align(Alignment.CenterStart).then(hudHorizontal),
-                surface = PlayerHudColors.buttonSurface,
-                onClick = {
-                    locked = true
-                    controlsVisible = false
-                },
-            ) { tint -> LockGlyph(Modifier.size(18.dp), tint) }
-            PlayerHudButton(
-                description = "截取播放器画面",
-                enabled = !screenshotInProgress,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(y = (-46).dp)
-                    .then(hudHorizontal),
-                surface = PlayerHudColors.buttonSurface,
-                onClick = takePlayerScreenshot,
-            ) { tint -> ScreenshotGlyph(Modifier.size(18.dp), tint) }
-
             PlayerSpeedControl(
-                speedLabel = formatSpeed(speed),
+                speedLabel = formatSpeed(speedTenths),
+                canDecrease = speedTenths > MIN_SPEED_TENTHS,
+                canIncrease = speedTenths < MAX_SPEED_TENTHS,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .windowInsetsPadding(WindowInsets.systemGestures)
-                    .padding(end = 10.dp),
-                onDecrease = { adjustSpeed(-1) },
+                    .then(hudHorizontal),
+                onDecrease = { selectSpeed((speedTenths - 1).coerceAtLeast(MIN_SPEED_TENTHS)) },
                 onSelect = {
                     morePanel = false
                     chaptersVisible = false
                     trackPanel = if (trackPanel == TrackPanel.SPEED) TrackPanel.NONE else TrackPanel.SPEED
                 },
-                onIncrease = { adjustSpeed(1) },
+                onIncrease = { selectSpeed((speedTenths + 1).coerceAtMost(MAX_SPEED_TENTHS)) },
             )
 
             Column(
@@ -1582,7 +1579,7 @@ private fun PlayerStage(
                     selectedSubtitle = selectedSubtitle,
                     localSubtitleSelected = localSubtitle != null,
                     selectedSubtitleLanguage = prefs.subtitleLanguage,
-                    speed = speed,
+                    speedTenths = speedTenths,
                     onAudio = { idx ->
                         selectedAudio = idx
                         trackPanel = TrackPanel.NONE
@@ -1625,10 +1622,8 @@ private fun PlayerStage(
                         // long：首选字幕语言作用于本次会话后续播放，设置页保留当前位置供用户接着选当前轨道。
                         trackPanel = TrackPanel.SUBTITLE
                     },
-                    onSpeed = { value ->
-                        speed = value
-                        vm.setSpeed(value)
-                        vm.updatePrefs { it.copy(lastSpeed = value) }
+                    onSpeed = { tenths ->
+                        selectSpeed(tenths)
                         trackPanel = TrackPanel.NONE
                     },
                     onClose = { trackPanel = TrackPanel.NONE },
@@ -1649,13 +1644,13 @@ private fun TrackPanelContent(
     selectedSubtitle: Int?,
     localSubtitleSelected: Boolean,
     selectedSubtitleLanguage: String,
-    speed: Float,
+    speedTenths: Int,
     onAudio: (Int) -> Unit,
     onSubtitle: (Int?) -> Unit,
     onAddSubtitleFile: () -> Unit,
     onOpenSubtitleSettings: () -> Unit,
     onSubtitleLanguageSelected: (String) -> Unit,
-    onSpeed: (Float) -> Unit,
+    onSpeed: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -1755,11 +1750,11 @@ private fun TrackPanelContent(
             TrackPanel.PLAYLIST -> Unit
             TrackPanel.SPEED -> {
                 PanelTitle("播放速度")
-                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                listOf(5, 8, NORMAL_SPEED_TENTHS, 13, 15, 20).forEach { tenths ->
                     OptionRow(
-                        label = formatSpeed(value),
-                        selected = speed == value,
-                        onClick = { onSpeed(value) },
+                        label = formatSpeed(tenths),
+                        selected = speedTenths == tenths,
+                        onClick = { onSpeed(tenths) },
                     )
                 }
             }
@@ -1920,10 +1915,7 @@ private fun ControlChip(
     }
 }
 
-private fun formatSpeed(speed: Float): String {
-    val text = if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString()
-    return "${text}x"
-}
+private fun formatSpeed(tenths: Int): String = "${tenths / 10}.${tenths % 10}x"
 
 private fun buildMediaItem(
     plan: PlaybackPlan,

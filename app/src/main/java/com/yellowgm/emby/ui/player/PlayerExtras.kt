@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -53,7 +54,7 @@ import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.ui.common.formatClock
 
 internal val PlayerHudButtonHeight = 42.dp
-internal val PlayerHudHorizontalMargin = 16.dp
+internal val PlayerHudHorizontalMargin = 10.dp
 
 internal object PlayerHudColors {
     val buttonSurface = Color(0x9E171F28)
@@ -284,6 +285,8 @@ fun PlayerMorePanel(
 @Composable
 fun PlayerSpeedControl(
     speedLabel: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
     modifier: Modifier = Modifier,
     onDecrease: () -> Unit,
     onSelect: () -> Unit,
@@ -293,13 +296,11 @@ fun PlayerSpeedControl(
         modifier = modifier
             .width(42.dp)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.46f))
+            .background(PlayerHudColors.buttonSurface)
             .padding(vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SpeedControlAction("提高播放速度", onClick = onIncrease) {
-            Text("+", color = PlayerHudColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-        }
+        SpeedControlAction("提高播放速度", "+", enabled = canIncrease, onClick = onIncrease)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -313,9 +314,7 @@ fun PlayerSpeedControl(
         ) {
             Text(speedLabel, color = PlayerHudColors.primary, fontSize = 11.sp, maxLines = 1)
         }
-        SpeedControlAction("降低播放速度", onClick = onDecrease) {
-            Text("−", color = PlayerHudColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-        }
+        SpeedControlAction("降低播放速度", "−", enabled = canDecrease, onClick = onDecrease)
     }
 }
 
@@ -356,21 +355,28 @@ internal fun PlayerHudButton(
 @Composable
 private fun SpeedControlAction(
     description: String,
+    symbol: String,
+    enabled: Boolean,
     onClick: () -> Unit,
-    content: @Composable () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics {
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
                 contentDescription = description
                 role = Role.Button
+                if (!enabled) disabled()
             },
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        Text(
+            text = symbol,
+            color = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.4f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
