@@ -26,7 +26,7 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 
 ## 安装与连接
 
-当前正式版为 `v1.12.0`（`versionCode 30`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+当前正式版为 `v1.13.0`（`versionCode 31`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
 
 1. 在 App 中填写自己的服务器地址和 Emby 用户名、密码。地址带上实际端口和反向代理路径，例如 `http://emby.local:8096` 或 `https://media.example.com/emby`。
 2. 登录后默认进入首页，选择媒体库、续播或搜索。启动页可改为聚合视界或服务器列表。已有账号可在「服务器」页切换。
@@ -99,7 +99,7 @@ adb -s "$device_serial" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.
 
 项目另有 Android Keystore 设备测试，可在连接目标真机后运行 `./gradlew :app:connectedDebugAndroidTest`。如需本地构建正式包，在本机 Gradle 用户配置中提供 `embyLiteReleaseStoreFile`、`embyLiteReleaseStorePassword`、`embyLiteReleaseKeyAlias` 和 `embyLiteReleaseKeyPassword`，再运行 `./gradlew :app:lintRelease :app:assembleRelease`。
 
-v1.11.0 发布通过了 53 项 JVM 单元测试、Release Lint 和签名构建。POCO F2 Pro 通过旧版本覆盖安装回归、真机播放列表和自动连播检查，章节图及片头标记通过本机 Docker Emby 隔离样本验证。历次发行与验证记录见 [CHANGELOG.md](CHANGELOG.md)。
+v1.13.0 的构建、测试与发布验收记录见 [CHANGELOG.md](CHANGELOG.md)。历次发行功能和验证记录也汇总在更新日志中。
 
 ### 播放回归素材
 
