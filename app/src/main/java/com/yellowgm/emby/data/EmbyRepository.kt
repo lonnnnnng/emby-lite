@@ -504,33 +504,59 @@ class EmbyRepository(
         if (!source.isCrossServerSource(origin)) return emptyList()
         check(source.token.isNotBlank()) { "请重新登录此服务器" }
         val sourceSession = source.toSession()
-        val ids = movieProviderIds(item)
+        val isEpisode = item.type == "Episode"
+        val titleItem = if (isEpisode) {
+            val seriesId = item.seriesId?.takeIf(String::isNotBlank) ?: return emptyList()
+            api.item(origin.toSession(), seriesId, fields = "ProviderIds,ProductionYear", bounded = true)
+        } else item
+        val itemType = if (isEpisode) "Series" else "Movie"
+        val ids = movieProviderIds(titleItem)
         val exact = if (ids.isEmpty()) emptyList() else {
-            api.movieLookup(sourceSession, providerIds = ids).filter { crossServerMovieMatch(item, it) == true }
+            api.matchingTitles(sourceSession, providerIds = ids, itemType = itemType).filter { crossServerMovieMatch(titleItem, it) == true }
         }
         val matches = exact.ifEmpty {
-            item.name.trim().takeIf(String::isNotEmpty)?.let { api.movieLookup(sourceSession, title = it) }.orEmpty()
+            titleItem.name.trim().takeIf(String::isNotEmpty)
+                ?.let { api.matchingTitles(sourceSession, title = it, itemType = itemType) }.orEmpty()
         }
         return coroutineScope {
             matches.distinctBy(EmbyItem::id).mapNotNull { movie ->
-                crossServerMovieMatch(item, movie)?.let { verified -> movie to verified }
+                crossServerMovieMatch(titleItem, movie)?.let { verified -> movie to verified }
             }.sortedByDescending { it.second }.take(4).map { (movie, verified) ->
                 async {
+                    val playable = if (isEpisode) {
+                        findMatchingEpisode(sourceSession, movie.id, item) ?: return@async null
+                    } else movie
                     val detailed = try {
                         // long：条目列表可能只带一个版本，用详情里的媒体源补齐同一条目的可用分辨率。
-                        api.item(sourceSession, movie.id, "MediaSources,MediaStreams", bounded = true)
+                        api.item(sourceSession, playable.id, "MediaSources,MediaStreams", bounded = true)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        movie
+                        playable
                     }
                     val streams = detailed.mediaSources.mapNotNull { it.video }
                         .ifEmpty { detailed.mediaStreams.filter { it.type == "Video" } }
                     val qualities = streams.mapNotNull { stream -> stream.height?.takeIf { it > 0 } }
                         .distinct().sortedDescending().map { if (it >= 2160 && it < 4320) "4K" else "${it}p" }.distinct()
-                    CrossServerMovie(movie, verified, qualities)
+                    CrossServerMovie(playable, verified, qualities)
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    private suspend fun findMatchingEpisode(session: Session, seriesId: String, origin: EmbyItem): EmbyItem? {
+        val seasonNumber = origin.parentIndexNumber ?: return null
+        val episodeNumber = origin.indexNumber ?: return null
+        // long：跨服 ID 不共享。先确认剧，再按季集号定位，不能用单集标题匹配。
+        val season = api.seasons(session, seriesId, bounded = true).firstOrNull { it.indexNumber == seasonNumber } ?: return null
+        var offset = 0
+        while (true) {
+            val page = api.episodes(session, seriesId, offset, limit = 100, seasonId = season.id, bounded = true)
+            page.items.firstOrNull {
+                it.type == "Episode" && it.parentIndexNumber == seasonNumber && it.indexNumber == episodeNumber
+            }?.let { return it }
+            offset += page.items.size
+            if (page.items.isEmpty() || page.totalRecordCount <= offset) return null
         }
     }
 
@@ -842,6 +868,14 @@ class EmbyRepository(
 
     /** Drops cached lists, e.g. after marking something played or favourited. */
     fun invalidateItemsCache() = itemsCache.clear()
+
+    internal val itemManagement = ItemManagement(api, ::invalidateItemsCache)
+
+    internal fun handoffStream(owner: Session, item: EmbyItem, source: MediaSource): String {
+        require(!source.id.isNullOrBlank() && item.mediaSources.any { it.id == source.id }) { "这个播放版本已不可用" }
+        // long：外部接收端自行读取原始流，不建立由本机播放器负责释放的转码会话。
+        return api.directStreamUrl(owner, item.id, source.id, playSessionId = null, etag = source.etag)
+    }
 
     /**
      * Resume points left in the credits make the player start on a black screen; treat

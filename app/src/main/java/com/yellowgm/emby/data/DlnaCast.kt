@@ -1,0 +1,162 @@
+package com.yellowgm.emby.data
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import java.net.DatagramPacket
+import java.net.InetAddress
+import java.net.MulticastSocket
+import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+internal data class DlnaDevice(val name: String, val service: String, val controlUrl: HttpUrl)
+
+internal object DlnaCast {
+    private const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:"
+    private val http = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
+        .callTimeout(3, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun find(context: Context): List<DlnaDevice> = withContext(Dispatchers.IO) {
+        val descriptions = linkedSetOf<HttpUrl>()
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+        val lock = wifi?.createMulticastLock("emby-dlna")?.apply { setReferenceCounted(false) }
+        try {
+            lock?.acquire()
+            MulticastSocket().use { socket ->
+                socket.soTimeout = 300
+                socket.timeToLive = 2
+                val destination = InetAddress.getByName("239.255.255.250")
+                for (service in listOf("urn:schemas-upnp-org:device:MediaRenderer:1", AV_TRANSPORT + "1")) {
+                    val search = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $service\r\n\r\n").toByteArray()
+                    socket.send(DatagramPacket(search, search.size, destination, 1900))
+                }
+                val deadline = SystemClock.elapsedRealtime() + 2600
+                while (SystemClock.elapsedRealtime() < deadline && descriptions.size < 12) {
+                    ensureActive()
+                    val packet = DatagramPacket(ByteArray(4096), 4096)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    }
+                    val address = packet.address.hostAddress
+                    val location = String(packet.data, 0, packet.length).lineSequence()
+                        .firstOrNull { it.substringBefore(':').equals("location", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()?.toHttpUrlOrNull()
+                    // long：SSDP 响应可能来自任意设备，描述地址必须属于响应方，不能借发现请求访问其他主机。
+                    if (location != null && location.host == address && location.username.isEmpty() && location.password.isEmpty()) {
+                        descriptions.add(location)
+                    }
+                }
+            }
+        } finally {
+            if (lock?.isHeld == true) lock.release()
+        }
+        coroutineScope {
+            descriptions.map { description -> async { runCatching { readDevice(description) }.getOrNull() } }.awaitAll()
+                .filterNotNull().distinctBy { it.controlUrl }.sortedBy { it.name }
+        }
+    }
+
+    private fun readDevice(description: HttpUrl): DlnaDevice? {
+        http.newCall(Request.Builder().url(description).build()).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val parser = parser(response.peekBody(128 * 1024).string())
+            var name = ""
+            var service = ""
+            var control = ""
+            var inService = false
+            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.START_TAG) when (parser.name) {
+                    "friendlyName" -> if (name.isBlank()) name = parser.nextText()
+                    "service" -> { service = ""; control = ""; inService = true }
+                    "serviceType" -> if (inService) service = parser.nextText()
+                    "controlURL" -> if (inService) control = parser.nextText()
+                }
+                if (parser.eventType == XmlPullParser.END_TAG && parser.name == "service") {
+                    inService = false
+                    if (service.startsWith(AV_TRANSPORT) && service.substringAfterLast(':').toIntOrNull() != null && control.isNotBlank()) {
+                        val endpoint = description.resolve(control)?.takeIf {
+                            it.host == description.host && it.username.isEmpty() && it.password.isEmpty()
+                        } ?: return null
+                        return DlnaDevice(name.ifBlank { description.host }, service, endpoint)
+                    }
+                }
+                parser.next()
+            }
+        }
+        return null
+    }
+
+    suspend fun start(device: DlnaDevice, url: String, title: String, mime: String) {
+        val metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+            "<item id=\"0\" parentID=\"0\" restricted=\"1\"><dc:title>${escape(title)}</dc:title>" +
+            "<upnp:class>object.item.videoItem</upnp:class>" +
+            "<res protocolInfo=\"http-get:*:${escape(mime)}:*\">${escape(url)}</res></item></DIDL-Lite>"
+        send(device, "SetAVTransportURI", "CurrentURI" to url, "CurrentURIMetaData" to metadata)
+        play(device)
+    }
+
+    suspend fun play(device: DlnaDevice) = send(device, "Play", "Speed" to "1")
+    suspend fun pause(device: DlnaDevice) = send(device, "Pause")
+    suspend fun stop(device: DlnaDevice) = send(device, "Stop")
+    suspend fun seek(device: DlnaDevice, seconds: Long) = send(device, "Seek", "Unit" to "REL_TIME",
+        "Target" to String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+
+    suspend fun position(device: DlnaDevice): Long? {
+        val parser = parser(send(device, "GetPositionInfo"))
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "RelTime") {
+                val chunks = parser.nextText().substringBefore('.').split(':').mapNotNull { it.toLongOrNull() }
+                return chunks.takeIf { it.size == 3 }?.let { (h, m, s) -> h * 3600 + m * 60 + s }
+            }
+            parser.next()
+        }
+        return null
+    }
+
+    private suspend fun send(device: DlnaDevice, action: String, vararg params: Pair<String, String>): String =
+        withContext(Dispatchers.IO) {
+            val args = params.joinToString("") { (key, value) -> "<$key>${escape(value)}</$key>" }
+            val envelope = """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="${device.service}"><InstanceID>0</InstanceID>$args</u:$action></s:Body></s:Envelope>"""
+            val request = Request.Builder().url(device.controlUrl)
+                .header("SOAPACTION", "\"${device.service}#$action\"")
+                .post(envelope.toRequestBody("text/xml; charset=utf-8".toMediaType())).build()
+            http.newCall(request).execute().use {
+                check(it.isSuccessful) { "设备未接受指令（HTTP ${it.code}）" }
+                it.peekBody(32 * 1024).string()
+            }
+        }
+
+    private fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+
+    private fun parser(text: String): XmlPullParser {
+        require(!text.contains("<!DOCTYPE", ignoreCase = true)) { "设备描述格式无效" }
+        return XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
+            .apply { setInput(StringReader(text)) }
+    }
+}

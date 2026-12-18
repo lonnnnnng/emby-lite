@@ -43,6 +43,40 @@ class EmbyApi(
         }.build()
     }
 
+    private val managementClient by lazy {
+        client.newBuilder().apply {
+            // long：写操作响应丢失时由用户重新核对结果，客户端不重复提交，凭据也不随重定向发出。
+            retryOnConnectionFailure(false)
+            followRedirects(false)
+            followSslRedirects(false)
+            interceptors().removeAll { it is RetryInterceptor }
+        }.build()
+    }
+
+    internal suspend fun itemManagement(
+        session: Session,
+        path: List<String>,
+        method: String = "GET",
+        query: Map<String, String?> = emptyMap(),
+        body: String? = null,
+        contentType: String = "application/json; charset=utf-8",
+    ): String {
+        val target = normalizeBase(session.serverUrl).toHttpUrl().newBuilder()
+        path.forEach { target.addPathSegment(it) }
+        query.forEach { (key, value) -> if (value != null) target.addQueryParameter(key, value) }
+        val payload = when {
+            body != null -> body.toRequestBody(contentType.toMediaType())
+            method == "POST" -> EMPTY_BODY
+            else -> null
+        }
+        val request = Request.Builder().url(target.build())
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .method(method, payload)
+            .build()
+        return execute(request, requestClient = managementClient)
+    }
+
     suspend fun publicInfo(serverInput: String, forRoute: Boolean = false): PublicSystemInfo {
         val request = Request.Builder()
             .url(url(serverInput, "/System/Info/Public"))
@@ -322,14 +356,15 @@ class EmbyApi(
             .get()
             .build()
 
-    internal suspend fun movieLookup(
+    internal suspend fun matchingTitles(
         session: Session,
         providerIds: Map<String, String> = emptyMap(),
         title: String? = null,
+        itemType: String = "Movie",
     ): List<EmbyItem> {
         val request = itemsRequest(
             session,
-            "IncludeItemTypes" to "Movie",
+            "IncludeItemTypes" to itemType,
             "Recursive" to "true",
             "Limit" to "24",
             "AnyProviderIdEquals" to providerIds.entries.joinToString(",") { (key, id) -> "$key.$id" }
@@ -636,7 +671,7 @@ class EmbyApi(
         execute(request)
     }
 
-    suspend fun seasons(session: Session, seriesId: String): List<EmbyItem> {
+    suspend fun seasons(session: Session, seriesId: String, bounded: Boolean = false): List<EmbyItem> {
         val request = Request.Builder()
             .url(url(session.serverUrl, "/Shows/$seriesId/Seasons",
                 "UserId" to session.userId,
@@ -647,10 +682,10 @@ class EmbyApi(
             .header("X-Emby-Token", session.token)
             .get()
             .build()
-        return decode(request, QueryResult.serializer()).items
+        return decode(request, QueryResult.serializer(), bounded).items
     }
 
-    suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300, seasonId: String? = null): QueryResult {
+    suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300, seasonId: String? = null, bounded: Boolean = false): QueryResult {
         val request = Request.Builder()
             .url(
                 url(
@@ -669,14 +704,14 @@ class EmbyApi(
             .header("X-Emby-Token", session.token)
             .get()
             .build()
-        return decode(request, QueryResult.serializer())
+        return decode(request, QueryResult.serializer(), bounded)
     }
 
     suspend fun item(
         session: Session,
         itemId: String,
         // long：详情页一次读取所需字段，多版本统计可只请求媒体源。
-        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload",
+        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload,CanDelete",
         bounded: Boolean = false,
     ): EmbyItem {
         val request = Request.Builder()
@@ -1075,9 +1110,14 @@ class EmbyApi(
         return a.host == b.host && a.port == b.port && a.scheme == b.scheme
     }
 
-    private suspend fun execute(request: Request, mirrorActiveIdentity: Boolean = true, forRoute: Boolean = false): String = withContext(Dispatchers.IO) {
+    private suspend fun execute(
+        request: Request,
+        mirrorActiveIdentity: Boolean = true,
+        forRoute: Boolean = false,
+        requestClient: OkHttpClient = if (forRoute) routeClient else client,
+    ): String = withContext(Dispatchers.IO) {
         val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
-        (if (forRoute) routeClient else client).newCall(finalRequest).execute().use { response ->
+        requestClient.newCall(finalRequest).execute().use { response ->
             // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
             android.util.Log.d("EmbyDebug", safeHttpLog(finalRequest, response.code))
             val text = response.body?.string().orEmpty()

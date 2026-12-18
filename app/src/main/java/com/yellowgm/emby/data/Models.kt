@@ -14,7 +14,11 @@ data class PublicSystemInfo(
 data class UserInfo(
     @SerialName("Id") val id: String = "",
     @SerialName("Name") val name: String? = null,
+    @SerialName("Policy") val policy: UserPolicy? = null,
 )
+
+@Serializable
+data class UserPolicy(@SerialName("IsAdministrator") val isAdministrator: Boolean = false)
 
 @Serializable
 data class AuthResult(
@@ -130,6 +134,7 @@ data class EmbyItem(
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("CanDownload") val canDownload: Boolean? = null,
+    @SerialName("CanDelete") val canDelete: Boolean? = null,
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES

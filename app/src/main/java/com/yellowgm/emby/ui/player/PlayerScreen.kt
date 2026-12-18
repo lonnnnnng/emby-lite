@@ -179,11 +179,12 @@ internal fun PlayerScreen(
     sourceId: String?,
     onBack: () -> Unit,
     offlineDownloads: OfflineDownloads? = null,
+    restart: Boolean = false,
 ) {
     val appContext = LocalContext.current.applicationContext
     val vm: PlayerViewModel = viewModel(
         key = "player-$itemId",
-        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId, offlineDownloads) } },
+        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId, offlineDownloads, restart) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()

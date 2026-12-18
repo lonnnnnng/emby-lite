@@ -292,6 +292,26 @@ internal class DetailViewModel(
         state.value = state.value.copy(notice = null)
     }
 
+    fun notify(message: String) {
+        state.value = state.value.copy(notice = message)
+    }
+
+    fun reloadEditedItem(changedId: String, owner: Session) {
+        viewModelScope.launch {
+            val updated = optional { repository.item(changedId, owner) } ?: return@launch
+            if (repository.session.value != owner) return@launch
+            val current = state.value
+            if (changedId == itemId) {
+                // long：后台补读保留用户刚改动的收藏和观看状态，也保留当前选季及滚动位置。
+                state.value = current.copy(item = updated.copy(userData = current.item?.userData ?: updated.userData))
+            } else {
+                // long：单集资料变化同时更新当前卡片和季缓存，切换季再回来仍显示最新资料及媒体版本。
+                seasonCache.replaceAll { _, episodes -> episodes.map { if (it.id == changedId) updated else it } }
+                state.value = current.copy(children = current.children.map { if (it.id == changedId) updated else it })
+            }
+        }
+    }
+
     fun load() {
         detailJob?.cancel()
         seasonJob?.cancel()
@@ -432,7 +452,7 @@ fun DetailScreen(
     preferredEpisodeId: String?,
     onBack: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
-    onPlay: (id: String, title: String, sourceId: String?) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean) -> Unit,
     onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
     onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)? = null,
@@ -442,7 +462,6 @@ fun DetailScreen(
         factory = viewModelFactory { initializer { DetailViewModel(repository, itemId, preferredEpisodeId) } },
     )
     val state by vm.uiState
-    var showCrossServer by remember(itemId) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -484,17 +503,15 @@ fun DetailScreen(
                     onToggleFavorite = { vm.toggleFavorite() },
                     onTogglePlayed = { vm.togglePlayed() },
                     onHideFromResume = vm::hideFromResume,
-                    onFindCrossServer = if (item.type == "Movie" && onOpenCrossServer != null) {
-                        { showCrossServer = true }
-                    } else null,
+                    onOpenCrossServer = onOpenCrossServer,
+                    onNotice = vm::notify,
+                    onEditedItem = vm::reloadEditedItem,
+                    onDeletedEpisode = vm::load,
                     onOpenPerson = onOpenPerson,
                     onDownload = onDownload,
                     savedArtworkTone = vm.artworkTone,
                     onArtworkTone = vm::updateArtworkTone,
                 )
-                if (showCrossServer && onOpenCrossServer != null) {
-                    CrossServerMoviesDialog(repository, item, onOpenCrossServer) { showCrossServer = false }
-                }
             }
         }
         SnackbarHost(
@@ -521,12 +538,15 @@ private fun DetailContent(
     hiddenResumeItemIds: Set<String>,
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onPlay: (id: String, title: String, sourceId: String?) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean) -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
     onHideFromResume: (String) -> Unit,
-    onFindCrossServer: (() -> Unit)?,
+    onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)?,
+    onNotice: (String) -> Unit,
+    onEditedItem: (String, Session) -> Unit,
+    onDeletedEpisode: () -> Unit,
     onOpenPerson: (String, String) -> Unit,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)?,
     savedArtworkTone: Pair<String, Color?>?,
@@ -557,9 +577,8 @@ private fun DetailContent(
             ?: selectPlayTarget(visibleEpisodes, preferredEpisodeId)
         else -> selectPlayTarget(children)
     }
-    var enrichedTarget by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
-    LaunchedEffect(target?.id) {
-        enrichedTarget = null
+    var enrichedTarget by remember(item.id, target?.id) { mutableStateOf<EmbyItem?>(null) }
+    LaunchedEffect(target) {
         // long：剧集目录接口只取选集所需的轻量字段，详情页单独补取当前目标集的片源规格，避免整季传输媒体源清单。
         if (episodic && target?.type == "Episode" && target.mediaSources.isEmpty()) {
             enrichedTarget = try {
@@ -567,11 +586,12 @@ private fun DetailContent(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                target
+                enrichedTarget ?: target
             }
         }
     }
-    val actionTarget = enrichedTarget?.takeIf { it.id == target?.id } ?: target
+    val actionTarget = target?.takeIf { it.mediaSources.isNotEmpty() }
+        ?: enrichedTarget?.takeIf { it.id == target?.id } ?: target
     val detailGallery = if (media.hideDetailGallery) emptyList() else repository.detailGalleryImages(item)
     val studios = remember(item.studios) {
         item.studios.mapNotNull { it.name?.takeIf(String::isNotBlank) }.distinct()
@@ -584,7 +604,25 @@ private fun DetailContent(
     val mediaSource = sources.firstOrNull { selectedSourceId != null && it.id == selectedSourceId }
         ?: sources.preferredVersion(playback.options.versionPreference)
     val playTarget: (String, String) -> Unit = { id, title ->
-        onPlay(id, title, selectedSourceId?.takeIf { id == actionTarget?.id && mediaSource?.id == it })
+        onPlay(id, title, selectedSourceId?.takeIf { id == actionTarget?.id && mediaSource?.id == it }, false)
+    }
+    var menu by remember(item.id) { mutableStateOf<DetailMenuTarget?>(null) }
+    var cast by remember(item.id) { mutableStateOf<DetailCastSession?>(null) }
+    menu?.let { selection ->
+        DetailMenuFlow(
+            repository = repository,
+            selection = selection,
+            onDismiss = { menu = null },
+            onRestart = { media, source -> onPlay(media.id, media.name, source?.id, true) },
+            onDownload = onDownload,
+            onOpenCrossServer = onOpenCrossServer,
+            onHideFromResume = onHideFromResume,
+            onNotice = onNotice,
+            onEdited = { changed -> onEditedItem(changed.id, selection.owner) },
+            onDeleted = { deleted -> if (deleted.id == item.id) onBack() else onDeletedEpisode() },
+            cast = cast,
+            onCastChanged = { cast = it },
+        )
     }
     var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }
     val playChild: (EmbyItem) -> Unit = { child ->
@@ -617,15 +655,20 @@ private fun DetailContent(
                 Spacer(Modifier.height(8.dp))
             }
             DetailActions(
-                item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite, onHideFromResume,
+                item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
                 pendingActions = pendingActions,
-                resumeHidden = actionTarget?.id?.let { it in hiddenResumeItemIds } == true,
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
-                onFindCrossServer = onFindCrossServer,
-                onDownload = onDownload?.let { open ->
-                    actionTarget?.takeIf { it.type == "Movie" || it.type == "Episode" }
-                        ?.let { target -> { open(target, mediaSource) } }
+                onMore = {
+                    // long：菜单打开后固定当前账号、单集及版本，之后的网络回读不会更换操作目标。
+                    repository.session.value?.let { owner ->
+                        val managementTarget = if (episodic) actionTarget else item
+                        val canHideResume = actionTarget != null &&
+                            (actionTarget.userData?.playbackPositionTicks ?: 0L) > 0 &&
+                            actionTarget.id !in hiddenResumeItemIds &&
+                            DetailViewModel.DetailAction.HIDE_RESUME !in pendingActions
+                        menu = DetailMenuTarget(owner, item, actionTarget, managementTarget, mediaSource, canHideResume)
+                    }
                 },
             )
         }
@@ -747,7 +790,7 @@ private fun DetailContent(
                         name = attachment.name ?: "附加内容",
                         type = attachment.type ?: "Video",
                     ),
-                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null) } },
+                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null, false) } },
                 )
             }
         }
@@ -843,13 +886,10 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onHideFromResume: (String) -> Unit,
     pendingActions: Set<DetailViewModel.DetailAction>,
-    resumeHidden: Boolean,
     episodesLoading: Boolean,
     episodesFailed: Boolean,
-    onFindCrossServer: (() -> Unit)?,
-    onDownload: (() -> Unit)?,
+    onMore: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -929,38 +969,8 @@ private fun DetailActions(
                     )
                 }
             }
-            var moreExpanded by remember(item.id, target?.id) { mutableStateOf(false) }
-            Box {
-                IconButton(onClick = { moreExpanded = true }) {
-                    Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
-                }
-                DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                    if (onDownload != null) {
-                        DropdownMenuItem(text = { Text("离线下载") }, onClick = {
-                            moreExpanded = false
-                            onDownload()
-                        })
-                    }
-                    if (onFindCrossServer != null) {
-                        DropdownMenuItem(
-                            text = { Text("查找其他服务器片源") },
-                            onClick = {
-                                moreExpanded = false
-                                onFindCrossServer()
-                            },
-                        )
-                    }
-                    val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L && !resumeHidden
-                    DropdownMenuItem(
-                        text = { Text("从继续观看移除") },
-                        enabled = target != null && hasResume &&
-                            DetailViewModel.DetailAction.HIDE_RESUME !in pendingActions,
-                        onClick = {
-                            moreExpanded = false
-                            target?.let { onHideFromResume(it.id) }
-                        },
-                    )
-                }
+            IconButton(onClick = onMore) {
+                Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
             }
         }
         item.overview?.takeIf { it.isNotBlank() }?.let { overview ->

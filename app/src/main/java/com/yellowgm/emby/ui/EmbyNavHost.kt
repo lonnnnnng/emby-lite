@@ -94,7 +94,7 @@ object Routes {
     const val BROWSE = "browse"
     const val LIBRARY = "library/{libraryId}?title={title}&type={type}"
     const val DETAIL = "detail/{itemId}?episodeId={episodeId}&accountId={accountId}&returnAccountId={returnAccountId}"
-    const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
+    const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}&restart={restart}"
     const val DOWNLOADS = "offline?taskId={taskId}"
     const val OFFLINE_PLAYER = "offline/player/{taskId}"
     const val SETTINGS = "settings"
@@ -140,9 +140,10 @@ object Routes {
         return "person/$personId?name=$encodedName"
     }
 
-    fun player(itemId: String, title: String, sourceId: String? = null): String {
+    fun player(itemId: String, title: String, sourceId: String? = null, restart: Boolean = false): String {
         val encodedTitle = encodeArgument(title)
-        return "player/$itemId?title=$encodedTitle" + sourceId?.let { "&sourceId=${encodeArgument(it)}" }.orEmpty()
+        return "player/$itemId?title=$encodedTitle&restart=$restart" +
+            sourceId?.let { "&sourceId=${encodeArgument(it)}" }.orEmpty()
     }
 
     // long：Navigation 使用 URI 解码，空格必须编码为 %20，片名中的原始加号才会正确保留。
@@ -336,7 +337,7 @@ private fun AppDestinations(
                 preferredEpisodeId = entry.arguments?.getString("episodeId"),
                 onBack = goBack,
                 onOpenDetail = openDetail,
-                onPlay = { id, title, sourceId -> navController.navigate(Routes.player(id, title, sourceId)) },
+                onPlay = { id, title, sourceId, restart -> navController.navigate(Routes.player(id, title, sourceId, restart)) },
                 onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
                 onDownload = activeId?.let { { target, source -> download = target to source } },
                 onOpenCrossServer = open@{ targetId, item ->
@@ -383,6 +384,7 @@ private fun AppDestinations(
                 navArgument("itemId") { type = NavType.StringType },
                 navArgument("title") { type = NavType.StringType; defaultValue = "" },
                 navArgument("sourceId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("restart") { type = NavType.BoolType; defaultValue = false },
             ),
         ) { entry ->
             val itemId = entry.arguments?.getString("itemId").orEmpty()
@@ -393,6 +395,7 @@ private fun AppDestinations(
                     itemId = itemId,
                     title = title,
                     sourceId = entry.arguments?.getString("sourceId"),
+                    restart = entry.arguments?.getBoolean("restart") == true,
                     onBack = { navController.popBackStack() },
                 )
             }

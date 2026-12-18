@@ -19,7 +19,7 @@ internal fun movieProviderIds(item: EmbyItem): Map<String, String> = item.provid
 }.toMap()
 
 internal fun crossServerMovieMatch(origin: EmbyItem, candidate: EmbyItem): Boolean? {
-    if (candidate.type != "Movie" || candidate.id.isBlank()) return null
+    if (candidate.type != origin.type || candidate.type !in setOf("Movie", "Series") || candidate.id.isBlank()) return null
     val expected = movieProviderIds(origin)
     val actual = movieProviderIds(candidate)
     val comparable = expected.keys.intersect(actual.keys)

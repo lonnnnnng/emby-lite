@@ -3,7 +3,6 @@ package com.yellowgm.emby.ui.player
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 
 /**
  * Hands the current stream to another video app (VLC, mpv, MX Player…).
@@ -13,13 +12,13 @@ import android.os.Build
  */
 object ExternalPlayer {
 
-    data class Candidate(val label: String, val packageName: String)
+    data class Candidate(val label: String, val packageName: String, val activityName: String)
 
-    fun candidates(context: Context): List<Candidate> {
-        // Query by mime type only: apps that register an intent-filter for video/*
-        // without a concrete data URI are still valid targets.
+    fun candidates(context: Context, networkOnly: Boolean = false): List<Candidate> {
         val probe = Intent(Intent.ACTION_VIEW).apply {
-            type = "video/*"
+            // long：从详情交给外部 App 的一定是网络流，过滤只支持本地文件的入口。
+            if (networkOnly) setDataAndType(Uri.parse("https://example.invalid/media.mp4"), "video/*")
+            else type = "video/*"
         }
         val resolved: List<android.content.pm.ResolveInfo> = runCatching {
             @Suppress("DEPRECATION")
@@ -29,9 +28,10 @@ object ExternalPlayer {
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkg == context.packageName) return@mapNotNull null
-                Candidate(info.loadLabel(context.packageManager).toString(), pkg)
+                val activity = info.activityInfo.name ?: return@mapNotNull null
+                Candidate(info.loadLabel(context.packageManager).toString(), pkg, activity)
             }
-            .distinctBy { it.packageName }
+            .distinctBy { if (networkOnly) it.activityName else it.packageName }
             .sortedBy { it.label }
             .also { android.util.Log.d("EmbyDebug", "external players=${it.size} ${it.map { c -> c.label }}") }
     }
@@ -43,6 +43,8 @@ object ExternalPlayer {
         title: String,
         positionMs: Long,
         packageName: String? = null,
+        activityName: String? = null,
+        allowFallback: Boolean = true,
     ): Boolean {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(url), "video/*")
@@ -50,16 +52,18 @@ object ExternalPlayer {
             putExtra("title", title)
             putExtra("position", positionMs)
             putExtra("startPositionMs", positionMs)
-            if (packageName != null) setPackage(packageName)
+            if (packageName != null && activityName != null) setClassName(packageName, activityName)
+            else if (packageName != null) setPackage(packageName)
         }
         return runCatching {
             context.startActivity(intent)
             true
         }.getOrElse {
+            if (!allowFallback) return false
             // Package refused the intent: retry without pinning it.
             runCatching {
                 context.startActivity(
-                    Intent(intent).apply { setPackage(null) },
+                    Intent(intent).apply { setPackage(null); component = null },
                 )
                 true
             }.getOrDefault(false)

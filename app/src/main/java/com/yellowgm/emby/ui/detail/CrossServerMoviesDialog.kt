@@ -124,7 +124,7 @@ private fun CrossServerSourceResults(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
             ) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Text(listOfNotNull(movie.item.name, movie.item.productionYear).joinToString(" · "))
+                    Text(listOfNotNull(movie.item.episodeLabel, movie.item.name, movie.item.productionYear).joinToString(" · "))
                     val quality = movie.qualities.joinToString(" / ").ifBlank { "画质未知" }
                     Text(
                         "${if (movie.verified) "资料 ID 已匹配" else "同名候选 · 待确认"} · $quality",

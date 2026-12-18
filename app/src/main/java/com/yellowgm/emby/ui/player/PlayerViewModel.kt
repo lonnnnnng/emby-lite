@@ -38,7 +38,11 @@ internal class PlayerViewModel(
     private var itemId: String,
     private var sourceId: String? = null,
     private val offlineDownloads: OfflineDownloads? = null,
+    restart: Boolean = false,
 ) : ViewModel() {
+
+    // long：从头播放仅覆盖进入时的这一集，正常续播和后续切集仍使用各自进度。
+    private var restartPlayback = restart
 
     data class UiState(
         val loading: Boolean = true,
@@ -138,6 +142,9 @@ internal class PlayerViewModel(
             forceTranscode = forceTranscode,
             audioIndex = _state.value.selectedAudioIndex,
             subtitleIndex = _state.value.selectedSubtitleIndex,
+            resumePositionMs = if (restartPlayback) {
+                _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L
+            } else null,
         )
     }
 
@@ -359,6 +366,7 @@ internal class PlayerViewModel(
         if (prepared != null) preloaded = null
         cancelPreload()
         itemId = episode.id
+        restartPlayback = false
         item = prepared?.episode
         sourceId = null
         forceTranscodeNext = repository.shouldForceTranscode()
