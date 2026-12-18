@@ -58,7 +58,6 @@ import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StartupPage
-import com.yellowgm.emby.ui.accounts.AddAccountScreen
 import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
 import com.yellowgm.emby.ui.browse.LibraryScreen
@@ -84,8 +83,9 @@ object Routes {
     const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
     const val SETTINGS = "settings"
     const val SERVERS = "servers"
-    const val SEARCH = "search"
-    const val ADD_ACCOUNT = "add-account"
+    const val SEARCH = "search?aggregate={aggregate}"
+
+    fun search(aggregate: Boolean = false) = "search?aggregate=$aggregate"
     const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
     const val PERSON = "person/{personId}?name={name}"
@@ -201,7 +201,7 @@ private fun AppDestinations(
                 },
                 onOpenDetail = openDetail,
                 onOpenServers = { selectTab(Routes.SERVERS) },
-                onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                onOpenSearch = { navController.navigate(Routes.search()) },
                 onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
             )
         }
@@ -283,7 +283,7 @@ private fun AppDestinations(
             }
         }
         composable(Routes.SERVERS) {
-            ServersScreen(repository, onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) })
+            ServersScreen(repository, onOpenDetail = openDetail)
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {},
@@ -294,28 +294,25 @@ private fun AppDestinations(
                 SettingsScreen(repository, page, onBack = { navController.popBackStack() })
             }
         }
-        composable(Routes.ADD_ACCOUNT) {
-            AddAccountScreen(
-                repository = repository,
-                onBack = { navController.popBackStack() },
-                onAdded = { navController.popBackStack() },
-            )
-        }
         composable(Routes.AGGREGATE) {
             AggregateScreen(
                 repository = repository,
+                onOpenSearch = { navController.navigate(Routes.search(aggregate = true)) },
                 onOpenItem = openDetail,
                 onOpenLibrary = { library ->
                     navController.navigate(Routes.library(library.id, library.name, library.collectionType.orEmpty()))
                 },
             )
         }
-        composable(Routes.SEARCH) {
+        composable(
+            Routes.SEARCH,
+            arguments = listOf(navArgument("aggregate") { type = NavType.BoolType; defaultValue = false }),
+        ) { entry ->
             SearchScreen(
                 repository = repository,
+                startsInAggregate = entry.arguments?.getBoolean("aggregate") == true,
                 onBack = { navController.popBackStack() },
                 onOpenDetail = openDetail,
-                onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
             )
         }
         composable(Routes.FAVORITES) {

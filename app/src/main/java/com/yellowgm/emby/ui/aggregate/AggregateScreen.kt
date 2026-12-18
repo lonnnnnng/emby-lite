@@ -19,8 +19,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -43,22 +41,17 @@ private val tabs = linkedMapOf(Feed.RESUME to "继续观看", Feed.FAVORITES to 
 private data class SectionKey(val accountId: String, val feed: Feed)
 private data class Section(val items: List<EmbyItem> = emptyList(), val failed: Boolean = false)
 
-internal fun mediaMatches(item: EmbyItem, query: String): Boolean {
-    val term = query.trim()
-    return term.isEmpty() || listOfNotNull(item.name, item.seriesName, item.episodeLabel)
-        .any { it.contains(term, ignoreCase = true) }
-}
-
 @Composable
 fun AggregateScreen(
     repository: EmbyRepository,
+    onOpenSearch: () -> Unit,
     onOpenItem: (EmbyItem) -> Unit,
     onOpenLibrary: (EmbyItem) -> Unit,
 ) {
-    val accounts by repository.accounts.collectAsStateWithLifecycle()
+    val savedAccounts by repository.accounts.collectAsStateWithLifecycle()
+    // long：隐藏只影响聚合内容，账号仍可从服务器页单独打开。
+    val accounts = savedAccounts.filterNot(StoredAccount::hiddenFromAggregate)
     var selected by rememberSaveable { mutableStateOf(Feed.RESUME) }
-    var searching by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     val visible = accounts.filter { it.id == filter }.ifEmpty { accounts }
     val sections = remember(accounts) { mutableStateMapOf<SectionKey, Section>() }
@@ -72,15 +65,6 @@ fun AggregateScreen(
         Feed.RESUME -> resumeState
         Feed.FAVORITES -> favoriteState
         else -> libraryState
-    }
-
-    fun search(value: String) {
-        query = value
-        scope.launch { scroll.scrollToItem(0) }
-    }
-    fun closeSearch() {
-        searching = false
-        search("")
     }
 
     // long：只加载已经打开过的分段。最近添加跟在各自媒体库后面，单个服务不可用时仍能浏览其他来源。
@@ -103,38 +87,19 @@ fun AggregateScreen(
             }
         }
     }
-    BackHandler(enabled = searching || filter != null) {
-        if (searching) closeSearch() else filter = null
-    }
+    BackHandler(enabled = filter != null) { filter = null }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
         snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = 80.dp)) },
         topBar = {
             Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                if (searching) {
-                    val focus = remember { FocusRequester() }
-                    OutlinedTextField(
-                        value = query, onValueChange = ::search, singleLine = true, shape = CircleShape,
-                        modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp)
-                            .fillMaxWidth().focusRequester(focus),
-                        placeholder = { Text("搜索当前列表") },
-                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                        trailingIcon = {
-                            IconButton(onClick = { if (query.isEmpty()) closeSearch() else search("") }) {
-                                Icon(Icons.Filled.Close, if (query.isEmpty()) "关闭搜索" else "清除")
-                            }
-                        },
-                    )
-                    LaunchedEffect(Unit) { focus.requestFocus() }
-                } else {
-                    HillsTopBar("聚合视界") {
-                        IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, "搜索当前列表") }
-                        ServerFilter(accounts, filter, onFilter = {
-                            filter = it
-                            scope.launch { scroll.scrollToItem(0) }
-                        }, onRefresh = { sections.clear() })
-                    }
+                HillsTopBar("聚合视界") {
+                    IconButton(onClick = onOpenSearch) { Icon(Icons.Filled.Search, "搜索") }
+                    ServerFilter(accounts, filter, onFilter = {
+                        filter = it
+                        scope.launch { scroll.scrollToItem(0) }
+                    }, onRefresh = { sections.clear() })
                 }
                 FeedTabs(selected) { selected = it }
             }
@@ -156,7 +121,7 @@ fun AggregateScreen(
                 feeds.forEach { feed ->
                     val id = SectionKey(account.id, feed)
                     val section = sections[id]
-                    val entries = section?.items.orEmpty().filter { mediaMatches(it, query) }
+                    val entries = section?.items.orEmpty()
                     val recent = feed == Feed.RECENT
                     item(key = "heading:${feed.name}:${account.id}", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
@@ -184,7 +149,6 @@ fun AggregateScreen(
                                 }
                                 else -> Text(
                                     when {
-                                        query.isNotBlank() -> "没有匹配的内容"
                                         feed == Feed.RESUME -> "还没有看到一半的影片"
                                         feed == Feed.FAVORITES -> "还没有收藏的影片"
                                         recent -> "暂无最近添加的影片"

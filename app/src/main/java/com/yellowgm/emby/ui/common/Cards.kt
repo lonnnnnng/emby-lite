@@ -1,6 +1,7 @@
 package com.yellowgm.emby.ui.common
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,11 +13,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.yellowgm.emby.data.EmbyItem
 import kotlin.math.absoluteValue
 
@@ -80,6 +84,18 @@ fun ArtPlaceholder(item: EmbyItem, modifier: Modifier = Modifier, fontSize: andr
     }
 }
 
+@Composable
+private fun PosterFallback() {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(4.dp)
+    Box(Modifier.fillMaxSize().background(colors.surface), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(26.dp, 21.dp).border(1.5.dp, colors.onSurfaceVariant, shape),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+        }
+    }
+}
+
 /** Decode the bitmap at the size it is drawn, not at the source resolution. */
 @Composable
 private fun rememberSizedImage(url: String, width: Int, height: Int): coil3.request.ImageRequest {
@@ -117,15 +133,11 @@ fun PosterCard(
                 .aspectRatio(0.68f)
                 .clip(artShape),
         ) {
-            ArtPlaceholder(item, Modifier.fillMaxSize())
-            if (posterUrl != null) {
-                AsyncImage(
-                    model = rememberSizedImage(posterUrl, 360, 540),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            LoadingArtwork(
+                model = posterUrl?.let { rememberSizedImage(it, 360, 540) },
+                contentDescription = item.name,
+                modifier = Modifier.fillMaxSize(),
+            ) { PosterFallback() }
             if (!catalog) Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -227,15 +239,8 @@ fun PosterCard(
 
 @Composable
 internal fun MediaCover(item: EmbyItem, url: String?, modifier: Modifier, alignment: Alignment = Alignment.Center) {
-    Box(modifier) {
+    LoadingArtwork(url, null, modifier, alignment = alignment) {
         ArtPlaceholder(item, Modifier.fillMaxSize())
-        if (url != null) {
-            AsyncImage(
-                model = url, contentDescription = null, alignment = alignment,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
     }
 }
 
@@ -248,14 +253,14 @@ internal fun WatchCard(item: EmbyItem, imageUrl: String?, onOpenDetail: () -> Un
             onOpenDetail()
         },
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp))) {
             MediaCover(item, imageUrl, Modifier.fillMaxSize())
             if (progress != null) {
                 Text(
                     "${(progress * 100).toInt()}%",
-                    modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
                         .background(Color.Black.copy(alpha = 0.7f), CircleShape)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     color = Color.White, style = MaterialTheme.typography.labelSmall,
                 )
                 LinearProgressIndicator(

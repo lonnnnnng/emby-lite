@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,10 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,7 +85,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import coil3.compose.AsyncImage
+import com.yellowgm.emby.ui.common.LoadingArtwork
+import com.yellowgm.emby.ui.common.MediaCover
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
@@ -90,6 +94,7 @@ import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.data.preferredVersion
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.common.ArtPlaceholder
+import com.yellowgm.emby.ui.common.ArtworkTitle
 import com.yellowgm.emby.ui.common.ArtworkHero
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
@@ -433,7 +438,7 @@ private fun DetailContent(
         }
     }
     val actionTarget = enrichedTarget?.takeIf { it.id == target?.id } ?: target
-    val detailGallery = if (media.hideDetailGallery) emptyList() else repository.detailGalleryUrls(item)
+    val detailGallery = if (media.hideDetailGallery) emptyList() else repository.detailGalleryImages(item)
     val studios = remember(item.studios) {
         item.studios.mapNotNull { it.name?.takeIf(String::isNotBlank) }.distinct()
     }
@@ -531,45 +536,28 @@ private fun DetailContent(
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(item.people.distinctBy { it.id to it.name }.take(20)) { person ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(84.dp)
+                                .width(88.dp)
                                 .clickable(enabled = person.id != null) {
                                     person.id?.let { onOpenPerson(it, person.name ?: "") }
                                 },
                         ) {
                             val avatar = person.id?.let { repository.personImageUrl(it, person.primaryImageTag) }
-                            if (avatar != null) {
-                                AsyncImage(
-                                    model = avatar,
-                                    contentDescription = person.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = (person.name ?: "?").take(1),
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
+                            LoadingArtwork(avatar, person.name, Modifier.size(76.dp).clip(CircleShape)) {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center) {
+                                    Text((person.name ?: "?").take(1), style = MaterialTheme.typography.titleMedium)
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = person.name.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -593,7 +581,7 @@ private fun DetailContent(
 
         if (detailGallery.isNotEmpty()) {
             item(key = "gallery") {
-                DetailGallerySection(detailGallery) { selectedGalleryIndex = detailGallery.indexOf(it) }
+                DetailGallerySection(detailGallery) { selectedGalleryIndex = it }
             }
         }
 
@@ -647,13 +635,13 @@ private fun DetailContent(
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, top = 5.dp, bottom = 3.dp),
         ) {
             Box(
-                Modifier.size(40.dp).background(navColors.surface.copy(alpha = 0.90f), CircleShape),
+                Modifier.size(38.dp).background(navColors.surface.copy(alpha = 0.86f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = navColors.onSurface)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(20.dp), tint = navColors.onSurface)
             }
         }
     }
@@ -670,18 +658,19 @@ private fun DetailContent(
             playChild(child)
         }
     }
-    selectedGalleryIndex?.let(detailGallery::getOrNull)?.let { imageUrl ->
+    selectedGalleryIndex?.let(detailGallery::getOrNull)?.let { image ->
         androidx.compose.ui.window.Dialog(onDismissRequest = { selectedGalleryIndex = null }) {
             Box(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(14.dp)).background(Color.Black),
                 contentAlignment = Alignment.TopEnd,
             ) {
-                AsyncImage(
-                    model = imageUrl,
+                LoadingArtwork(
+                    model = image.url,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                    modifier = Modifier.fillMaxWidth().height(420.dp),
+                    fallback = { Text("图片加载失败", color = Color.White) },
                 )
                 TextButton(onClick = { selectedGalleryIndex = null }) {
                     Text("关闭", color = Color.White)
@@ -694,8 +683,9 @@ private fun DetailContent(
 @Composable
 private fun DetailHeading(title: String) {
     Text(
-        title, Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        style = MaterialTheme.typography.titleMedium,
+        title, Modifier.padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onBackground,
     )
 }
@@ -708,24 +698,14 @@ private fun DetailHeader(
     onTone: (Color?) -> Unit,
     onUnavailable: (String) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val height = (LocalConfiguration.current.screenHeightDp.dp * 0.42f).coerceIn(200.dp, 480.dp)
-    var logoLoaded by remember(titleLogo) { mutableStateOf(false) }
+    val config = LocalConfiguration.current
+    val wide = config.screenWidthDp > config.screenHeightDp
+    val height = (config.screenHeightDp.dp * .42f).coerceIn(200.dp, 480.dp)
     Box(Modifier.fillMaxWidth().height(height)) {
         ArtworkHero(item, artwork, Modifier.matchParentSize(), onTone, onUnavailable)
-        if (titleLogo != null) AsyncImage(
-            model = titleLogo,
-            contentDescription = item.name.takeIf { logoLoaded },
-            contentScale = ContentScale.Fit,
-            alignment = Alignment.BottomCenter,
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(.7f).height(90.dp).padding(bottom = 6.dp),
-            onSuccess = { logoLoaded = true },
-            onError = { logoLoaded = false },
-        )
-        if (!logoLoaded) Text(
-            item.name, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.headlineSmall, color = colors.onBackground,
-            textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        ArtworkTitle(
+            item.name, titleLogo, if (wide) 62.dp else 82.dp,
+            Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 7.dp),
         )
     }
 }
@@ -749,12 +729,13 @@ private fun DetailActions(
         item.officialRating?.takeIf { it.isNotBlank() }?.let { add(it) }
         item.productionYear?.let { add(if (item.status == "Continuing") "$it 至今" else "$it") }
         if (seasonCount > 0) add("共 $seasonCount 季")
-        item.runTimeTicks?.let { add(formatRuntime(it / 10_000)) }
+        (source?.runTimeTicks ?: target?.runTimeTicks ?: item.runTimeTicks)
+            ?.takeIf { it > 0 }?.let { add(formatRuntime(it / 10_000)) }
     }.filter { it.isNotBlank() }
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
     val specs = listOfNotNull(
-        video?.height?.let { "${it}p" },
-        video?.codec?.uppercase(),
+        listOfNotNull(video?.height?.let { "${it}p" }, video?.codec?.uppercase(Locale.ROOT))
+            .joinToString(" ").ifBlank { null },
         source?.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
         source?.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel),
         source?.container?.uppercase(),
@@ -762,18 +743,19 @@ private fun DetailActions(
     Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         listOf(metadata, item.genres, specs).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
-                parts.joinToString("  ·  "), Modifier.padding(vertical = 2.dp),
-                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = { target?.let { onPlay(it.id, it.name) } },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             enabled = target != null,
         ) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(22.dp))
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
             Spacer(Modifier.width(6.dp))
             val label = when {
                 target == null -> "暂无可播放内容"
@@ -785,9 +767,9 @@ private fun DetailActions(
                 append(label)
                 target?.episodeLabel?.let { append(' '); append(it) }
                 position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
-            })
+            }, style = MaterialTheme.typography.labelLarge)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             val played = item.userData?.played == true
             val favorite = item.userData?.isFavorite == true
             IconButton(
@@ -798,8 +780,9 @@ private fun DetailActions(
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(
-                        if (played) Icons.Filled.CheckCircle else Icons.Filled.Check,
-                        if (played) "标记未看" else "标记已看", tint = colors.onSurface,
+                        if (played) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                        if (played) "标记未看" else "标记已看",
+                        Modifier.size(21.dp), tint = colors.onSurface,
                     )
                 }
             }
@@ -812,14 +795,14 @@ private fun DetailActions(
                 } else {
                     Icon(
                         if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        if (favorite) "取消收藏" else "收藏", tint = colors.onSurface,
+                        if (favorite) "取消收藏" else "收藏", Modifier.size(21.dp), tint = colors.onSurface,
                     )
                 }
             }
             var moreExpanded by remember(item.id, target?.id) { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { moreExpanded = true }) {
-                    Icon(Icons.Filled.MoreVert, "更多操作", tint = colors.onSurface)
+                    Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
                 }
                 DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
                     val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L && !resumeHidden
@@ -845,7 +828,7 @@ private fun DetailActions(
                 ) { expanded = !expanded }.padding(vertical = 6.dp),
                 maxLines = if (expanded) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
                 onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
             )
         }
@@ -867,7 +850,7 @@ private fun SeasonSelector(
         if (seasons.size == 1) {
             Text(
                 seasonName(selected), Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground,
             )
         } else {
             LazyRow(
@@ -885,7 +868,11 @@ private fun SeasonSelector(
                 }
             }
         }
-        TextButton(onClick = onShowAll) { Text("全部 $count 集 ›") }
+        TextButton(onClick = onShowAll, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Icon(Icons.Filled.List, null, Modifier.size(17.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("全部 $count 集", style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -904,7 +891,7 @@ private fun EpisodeCard(
     onClick: () -> Unit,
 ) {
     Column(modifier.clickable(onClick = onClick)) {
-        val cardShape = RoundedCornerShape(10.dp)
+        val cardShape = RoundedCornerShape(8.dp)
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(cardShape)
@@ -913,13 +900,7 @@ private fun EpisodeCard(
                     else Modifier,
                 ),
         ) {
-            ArtPlaceholder(item, Modifier.fillMaxSize())
-            repository.previewImageUrl(item, 300)?.let { url ->
-                AsyncImage(
-                    model = url, contentDescription = null,
-                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                )
-            }
+            MediaCover(item, repository.previewImageUrl(item, 300), Modifier.fillMaxSize())
             val tag = when {
                 item.userData?.played == true -> "已看"
                 item.runTimeTicks != null -> formatRuntime(item.runTimeTicks / 10_000)
@@ -953,7 +934,7 @@ private fun EpisodeCard(
         }
         Text(
             listOfNotNull(item.indexNumber?.toString(), item.name).joinToString(" · "),
-            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }

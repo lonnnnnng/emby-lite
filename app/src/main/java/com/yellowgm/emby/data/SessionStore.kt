@@ -48,6 +48,10 @@ data class StoredAccount(
     val serverVersion: String? = null,
     /** Emby server id reported by /System/Info/Public. */
     val serverId: String? = null,
+    val iconUrl: String? = null,
+    val hiddenFromAggregate: Boolean = false,
+    val allowStrmDirectLink: Boolean = true,
+    val disableEpisodePreload: Boolean = false,
 ) {
     val displayName: String get() = alias.ifBlank { userName }
 

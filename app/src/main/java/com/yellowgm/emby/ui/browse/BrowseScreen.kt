@@ -28,12 +28,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.lifecycle.Lifecycle
@@ -50,9 +53,12 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private data class BrowseUiState(
     val loading: Boolean = true,
@@ -74,6 +80,7 @@ private class BrowseViewModel : ViewModel() {
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
+    private val previewLocks = mutableMapOf<String, Mutex>()
     // long：从详情返回时列表可能已经滚过头图，保留本账号已取过的颜色供原位置使用。
     val artworkTones = mutableStateMapOf<String, Color?>()
 
@@ -82,17 +89,21 @@ private class BrowseViewModel : ViewModel() {
     fun previewItems(id: String): List<EmbyItem>? = previews[id]?.items
 
     suspend fun loadPreview(repository: EmbyRepository, library: EmbyItem, revision: Int, retry: Boolean) {
-        // long：每次下拉只为每个库绕过一次缓存，滑出屏幕后再次出现仍遵守仓库的缓存有效期。
-        val forceRefresh = retry || (revision > 0 && previews[library.id]?.revision != revision)
-        val items = repository.libraryPreview(library, forceRefresh)
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        previews[library.id] = Preview(items, revision)
+        previewLocks.getOrPut(library.id) { Mutex() }.withLock {
+            // long：快捷卡与分库横排在同一轮刷新只绕过一次缓存，稍后回到首页仍按仓库缓存有效期取数据。
+            val forceRefresh = retry || (revision > 0 && previews[library.id]?.revision != revision)
+            val items = repository.libraryPreview(library, forceRefresh)
+            currentCoroutineContext().ensureActive()
+            previews[library.id] = Preview(items, revision)
+        }
     }
 
     fun updateHome(home: BrowseUiState) {
         state = home
         // long：服务端撤掉的媒体库不再保留预览，避免同一账号的旧海报继续占用内存。
-        previews.keys.retainAll(home.libraries.map { it.id }.toSet())
+        val libraryIds = home.libraries.map { it.id }.toSet()
+        previews.keys.retainAll(libraryIds)
+        previewLocks.keys.retainAll(libraryIds)
     }
 
     fun cancelFeedRetries() {
@@ -253,10 +264,10 @@ fun BrowseScreen(
                     modifier = Modifier.fillMaxSize(),
                     // long：轮播铺进状态栏，空态和纯列表则为悬浮工具栏留出完整触控区域。
                     contentPadding = PaddingValues(
-                        top = if (immersive) 0.dp else topInset + 64.dp,
+                        top = if (immersive) 0.dp else topInset + 58.dp,
                         bottom = bottomInset + 84.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val loadingFirstPage = state.loading && state.libraries.isEmpty()
                     val error = state.error
@@ -278,7 +289,7 @@ fun BrowseScreen(
                         if (error != null) item { ErrorState(error, onRetry = { vm.refresh++ }) }
                         if (showResumeSection) {
                             item(key = "resume") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     HomeHeading("继续观看")
                                     if (state.resumeError != null || state.resumeLoading) {
                                         FeedStatus(
@@ -293,7 +304,7 @@ fun BrowseScreen(
                         }
                         if (state.layout.showLibraries && (error == null || state.libraries.isNotEmpty())) {
                             item(key = "libraries") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     HomeHeading("媒体库")
                                     if (state.libraries.isEmpty() && error == null) {
                                         EmptyState("这个账号下还没有媒体库")
@@ -303,7 +314,20 @@ fun BrowseScreen(
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
                                             items(state.libraries, key = { it.id }) { library ->
-                                                LibraryShortcut(library, repository) {
+                                                val cover = repository.posterUrl(library, maxHeight = 300)
+                                                val preview = vm.previewItems(library.id)
+                                                if (cover == null) {
+                                                    LaunchedEffect(library.id, refresh) {
+                                                        try {
+                                                            vm.loadPreview(repository, library, refresh, retry = false)
+                                                        } catch (cancelled: CancellationException) {
+                                                            throw cancelled
+                                                        } catch (_: Exception) {
+                                                            // long：没有拼图时仍能打开媒体库，失败反馈留给下方的分库预览。
+                                                        }
+                                                    }
+                                                }
+                                                LibraryShortcut(library, repository, preview = preview.orEmpty()) {
                                                     onOpenLibrary(library.id, library.name, library.collectionType.orEmpty())
                                                 }
                                             }
@@ -330,7 +354,7 @@ fun BrowseScreen(
                         }
                         if (showNextSection) {
                             item(key = "next-up") {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     HomeHeading("接下来看")
                                     if (state.nextUpError != null || state.nextUpLoading) {
                                         FeedStatus(
@@ -370,7 +394,7 @@ private fun HomeToolbar(
     onOpenFavorites: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val surface = colors.surface.copy(alpha = 0.92f)
+    val surface = colors.surface.copy(alpha = .88f)
     Row(
         Modifier.fillMaxWidth()
             .drawBehind {
@@ -381,7 +405,7 @@ private fun HomeToolbar(
                 }
                 drawRect(backdropColor.copy(alpha = alpha))
             }
-            .statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
+            .statusBarsPadding().padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) {
@@ -389,11 +413,16 @@ private fun HomeToolbar(
                 Modifier.heightIn(min = 48.dp).clip(CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "选择服务器", onClick = onOpenServers)
                     .padding(vertical = 5.dp).background(surface, CircleShape)
-                    .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 9.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = colors.onSurface)
-                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(colors.secondaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
+                }
+                Spacer(Modifier.width(7.dp))
                 Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -403,10 +432,10 @@ private fun HomeToolbar(
             Triple(Icons.Filled.Favorite, "收藏", onOpenFavorites),
         ).forEach { (icon, label, action) ->
             IconButton(onClick = action) {
-                Box(Modifier.size(38.dp).background(surface, CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(39.dp).background(surface, CircleShape), contentAlignment = Alignment.Center) {
                     // long：收藏入口沿用收藏语义的红色图标，搜索等导航操作保持 Hills 中性色。
                     Icon(
-                        icon, label, Modifier.size(21.dp),
+                        icon, label, Modifier.size(20.dp),
                         tint = if (label == "收藏") Color(0xFFEF4444) else colors.onSurface,
                     )
                 }
@@ -471,7 +500,8 @@ private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
@@ -563,14 +593,9 @@ private fun FeaturedCarousel(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        heroTitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ArtworkTitle(
+                        heroTitle, hero?.let(repository::logoUrl),
+                        logoHeight = if (config.screenWidthDp > config.screenHeightDp) 64.dp else 108.dp,
                     )
                     val info = hero?.let { metadata ->
                         listOfNotNull(
@@ -582,15 +607,15 @@ private fun FeaturedCarousel(
                     }.orEmpty()
                     if (info.isNotEmpty()) {
                         Text(
-                            info, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium,
+                            info, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     (hero?.overview?.takeIf { it.isNotBlank() } ?: item.overview)?.let {
                         Text(
                             it, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -630,20 +655,47 @@ internal fun LibraryShortcut(
     library: EmbyItem,
     repository: EmbyRepository,
     accountId: String? = null,
+    preview: List<EmbyItem> = emptyList(),
     onClick: () -> Unit,
 ) {
+    val cover = repository.posterUrl(library, maxHeight = 300, accountId = accountId)
+    // long：分库列表保留同名版本，快捷卡每部作品只取一张图，避免多版本占满拼图。
+    val posters = if (cover == null) preview.asSequence()
+        .mapNotNull { item ->
+            repository.posterUrl(item, maxHeight = 200, accountId = accountId)?.let { url ->
+                val title = item.name.trim().lowercase().ifEmpty { item.id }
+                (title to item.productionYear) to url
+            }
+        }
+        .distinctBy { (title, _) -> title }
+        .map { (_, url) -> url }
+        .distinct()
+        .take(4)
+        .toList() else emptyList()
     Column(
         Modifier.width(166.dp)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
-        MediaCover(
-            library, repository.posterUrl(library, maxHeight = 300, accountId = accountId),
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)),
-        )
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))) {
+            if (cover == null && posters.size >= 2) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    posters.forEach { url ->
+                        LoadingArtwork(url, null, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                    }
+                }
+                Box(Modifier.matchParentSize().drawWithCache {
+                    val shade = Brush.verticalGradient(.42f to Color.Transparent, 1f to Color.Black.copy(alpha = .32f))
+                    onDrawBehind { drawRect(shade) }
+                })
+            } else {
+                MediaCover(library, cover ?: posters.firstOrNull(), Modifier.fillMaxSize())
+            }
+        }
         Text(
             library.name,
             modifier = Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

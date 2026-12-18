@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ColorInfo
-import coil3.compose.AsyncImage
+import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.PlaybackPrefs
@@ -599,7 +599,7 @@ fun ChapterList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 chapter.imageUrl?.let { url ->
-                    AsyncImage(
+                    LoadingArtwork(
                         model = url, contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(58.dp, 34.dp).clip(RoundedCornerShape(4.dp)),
                     )

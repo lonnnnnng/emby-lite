@@ -1,46 +1,40 @@
 package com.yellowgm.emby.ui.search
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,20 +44,20 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.data.searchQualityLabel
-import com.yellowgm.emby.ui.common.EmptyState
-import com.yellowgm.emby.ui.common.ErrorState
-import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.aggregate.feedName
+import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 internal class SearchRequestVersion {
     private var current = 0L
@@ -72,168 +66,300 @@ internal class SearchRequestVersion {
     fun isCurrent(request: Long): Boolean = request == current
 }
 
-class SearchViewModel(private val repository: EmbyRepository) : ViewModel() {
+private enum class SearchType(val label: String, val itemTypes: String) {
+    MOVIES("电影", "Movie"),
+    SERIES("剧", "Series"),
+    EPISODES("集", "Episode"),
+    VIDEO("视频", "Video"),
+    CHANNELS("频道", "TvChannel"),
+    MUSIC("音乐", "Audio,MusicVideo"),
+}
 
+internal fun searchSources(accounts: List<StoredAccount>, homeAccountId: String?, aggregate: Boolean): List<StoredAccount> =
+    if (aggregate) accounts.filterNot(StoredAccount::hiddenFromAggregate) else accounts.filter { it.id == homeAccountId }
+
+private const val AGGREGATE_HISTORY = "aggregate"
+
+private data class SearchGroup(
+    val account: StoredAccount,
+    val items: List<EmbyItem> = emptyList(),
+    val loading: Boolean = true,
+    val error: String? = null,
+)
+
+private class SearchViewModel(private val repository: EmbyRepository, initialAggregate: Boolean, val homeAccountId: String?) : ViewModel() {
     data class UiState(
-        val query: String = "",
-        val loading: Boolean = false,
-        val error: String? = null,
-        val results: List<EmbyItem> = emptyList(),
-        val searched: Boolean = false,
+        val draft: String = "",
+        val submitted: String? = null,
+        val types: Set<SearchType> = setOf(SearchType.MOVIES, SearchType.SERIES),
+        val aggregate: Boolean,
+        val groups: List<SearchGroup> = emptyList(),
     )
 
-    private val _state = MutableStateFlow(UiState())
-    val state: StateFlow<UiState> = _state.asStateFlow()
-
+    private val _state = MutableStateFlow(UiState(aggregate = initialAggregate))
+    val state = _state.asStateFlow()
     private var job: Job? = null
     private val requestVersion = SearchRequestVersion()
 
-    fun onQueryChange(value: String) {
-        val query = value.trim()
-        val request = requestVersion.next()
+    fun edit(value: String) {
+        if (_state.value.draft == value) return
+        requestVersion.next()
         job?.cancel()
-        if (query.isBlank()) {
-            _state.value = UiState(query = value)
-            return
-        }
-        _state.value = UiState(query = value, loading = true)
+        _state.value = _state.value.copy(draft = value, submitted = null, groups = emptyList())
+    }
+
+    fun toggleAggregate() {
+        val previous = _state.value
+        _state.value = previous.copy(aggregate = !previous.aggregate)
+        previous.submitted?.let(::submit)
+    }
+
+    fun toggleType(type: SearchType) {
+        val previous = _state.value
+        if (type in previous.types && previous.types.size == 1) return
+        val selected = if (type in previous.types) previous.types - type else previous.types + type
+        _state.value = previous.copy(types = selected)
+        previous.submitted?.let(::submit)
+    }
+
+    fun submit(input: String) {
+        val term = input.trim()
+        if (term.isEmpty()) return
+        val previous = _state.value
+        val version = requestVersion.next()
+        job?.cancel()
+        val sources = searchSources(repository.accounts.value, homeAccountId, previous.aggregate)
+        _state.value = previous.copy(draft = term, submitted = term, groups = sources.map { SearchGroup(it) })
+        val itemTypes = SearchType.entries.filter { it in previous.types }.joinToString(",") { it.itemTypes }
         job = viewModelScope.launch {
-            delay(320)
-            if (!requestVersion.isCurrent(request)) return@launch
-            try {
-                val results = repository.search(query)
-                // long：服务器请求即使在取消边界返回，也只允许当前输入更新结果，旧关键词不能覆盖新结果。
-                if (requestVersion.isCurrent(request)) {
-                    _state.value = _state.value.copy(loading = false, results = results, searched = true)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (requestVersion.isCurrent(request)) {
-                    _state.value = _state.value.copy(loading = false, error = error.userMessage(), searched = true)
+            val requests = Semaphore(3)
+            sources.forEach { source ->
+                launch {
+                    val group = requests.withPermit {
+                        try {
+                            val items = repository.search(source.id, term, itemTypes, previous.aggregate)
+                            SearchGroup(source, items, loading = false)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            SearchGroup(source, loading = false, error = failure.userMessage())
+                        }
+                    }
+                    // long：旧请求即使在取消时返回，也不能更新新关键词或另一搜索范围的内容。
+                    if (requestVersion.isCurrent(version)) {
+                        _state.value = _state.value.copy(groups = _state.value.groups.map {
+                            if (it.account.id == source.id) group else it
+                        })
+                    }
                 }
             }
         }
     }
-
-    fun retry() = onQueryChange(_state.value.query)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(
+internal fun SearchScreen(
     repository: EmbyRepository,
+    startsInAggregate: Boolean,
     onBack: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
-    onPlay: (id: String, title: String) -> Unit,
 ) {
-    val session by repository.session.collectAsStateWithLifecycle()
-    val accountId = remember(session) { repository.currentAccountId() }
-    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
-    val history by key(accountId, media.searchHistoryEnabled) {
-        val historyFlow = remember {
-            accountId?.takeIf { media.searchHistoryEnabled }?.let(repository::searchHistory) ?: flowOf(emptyList())
-        }
-        historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    }
-    val vm: SearchViewModel = viewModel(
-        key = "search-$accountId",
-        factory = viewModelFactory { initializer { SearchViewModel(repository) } },
-    )
+    val vm: SearchViewModel = viewModel(factory = viewModelFactory {
+        initializer { SearchViewModel(repository, startsInAggregate, repository.currentAccountId()) }
+    })
     val state by vm.state.collectAsStateWithLifecycle()
+    val media by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
+    val historyId = if (state.aggregate) AGGREGATE_HISTORY else vm.homeAccountId
+    val historyFlow = remember(historyId, media.searchHistoryEnabled) {
+        historyId?.takeIf { media.searchHistoryEnabled }?.let(repository::searchHistory) ?: flowOf(emptyList())
+    }
+    val history by key(historyFlow) { historyFlow.collectAsStateWithLifecycle(initialValue = emptyList()) }
     val focusRequester = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val messages = remember { SnackbarHostState() }
+    var opening by remember { mutableStateOf(false) }
+    var clearHistory by rememberSaveable { mutableStateOf(false) }
 
-    fun useQuery(query: String) {
-        // long：只有提交关键词或打开结果才记历史，输入中途的每段前缀不会堆进列表。
-        if (media.searchHistoryEnabled && accountId != null) repository.recordSearch(accountId, query)
+    fun submit(query: String) {
+        if (query.isBlank()) return
+        // long：保存确认搜索的词，避免每次输入和切换分类都污染历史。
+        if (media.searchHistoryEnabled) historyId?.let { repository.recordSearch(it, query) }
+        focus.clearFocus()
         keyboard?.hide()
+        vm.submit(query)
     }
 
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(Unit) {
+        if (vm.state.value.submitted == null) focusRequester.requestFocus()
+    }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(messages) },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onBackground)
+            Column(
+                Modifier.statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            ) {
+                SearchField(state.draft, vm::edit, focusRequester, onBack) { submit(state.draft) }
+                Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SearchPill("聚合搜索", active = state.aggregate, toggle = vm::toggleAggregate, showCheck = true)
+                    SearchType.entries.forEach { type ->
+                        SearchPill(type.label, active = type in state.types, toggle = { vm.toggleType(type) })
                     }
-                },
-                title = {
-                    OutlinedTextField(
-                        value = state.query,
-                        onValueChange = vm::onQueryChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 8.dp)
-                            .focusRequester(focusRequester),
-                        placeholder = { Text("搜索电影、剧集、单集…") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { useQuery(state.query) }),
-                        trailingIcon = {
-                            if (state.query.isNotEmpty()) {
-                                IconButton(onClick = { vm.onQueryChange("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "清空")
-                                }
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
+                }
+            }
         },
     ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            // long：私密或已移除账号即使仍在上一次结果里，也不再展示海报或允许跳转。
+            val visibleIds = searchSources(accounts, vm.homeAccountId, state.aggregate).mapTo(hashSetOf(), StoredAccount::id)
+            val groups = state.groups.filter { it.account.id in visibleIds }
             when {
-                state.query.isBlank() && history.isNotEmpty() && media.searchHistoryEnabled -> SearchHistory(
-                    terms = history,
-                    onSelect = { query -> vm.onQueryChange(query); useQuery(query) },
-                    onClear = { accountId?.let(repository::clearSearchHistory) },
-                )
-                state.query.isBlank() -> SearchHint()
-                state.loading && state.results.isEmpty() -> LoadingState(
-                    label = "正在搜索「${state.query.trim()}」…",
-                )
-                state.error != null -> ErrorState(state.error!!, onRetry = vm::retry)
-                state.results.isEmpty() && state.searched -> EmptyState("没有找到「${state.query}」相关的内容")
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp * media.posterSizeMultiplier),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.results, key = { it.id }) { item ->
-                        PosterCard(
-                            item = item,
-                            posterUrl = repository.posterUrl(item),
-                            modifier = Modifier.fillMaxWidth(),
-                            showRating = media.showPosterRating,
-                            qualityLabel = if (media.showSearchQuality) item.searchQualityLabel() else null,
-                            onClick = {
-                                useQuery(state.query)
-                                when {
-                                    item.type in setOf("Episode", "Series", "Season") -> onOpenDetail(item)
-                                    item.isPlayable -> onPlay(item.id, item.name)
-                                    else -> onOpenDetail(item)
+                state.submitted == null && history.isNotEmpty() -> SearchHistory(history, ::submit) { clearHistory = true }
+                state.submitted == null -> Unit
+                groups.isEmpty() -> SearchStatus(if (state.aggregate) "暂无可搜索的服务器" else "当前服务器不可用")
+                groups.all { !it.loading && it.error == null && it.items.isEmpty() } -> SearchStatus("没有找到相关内容")
+                else -> key(state.submitted, state.types, state.aggregate) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(98.dp * media.posterSizeMultiplier),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        groups.forEach { group ->
+                            if (!group.loading && group.error == null && group.items.isEmpty()) return@forEach
+                            val sourceName = group.account.feedName(accounts)
+                            if (state.aggregate) item(key = "${group.account.id}:title", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(sourceName, style = MaterialTheme.typography.titleSmall)
+                            }
+                            if (group.loading) items(3, key = { "${group.account.id}:loading:$it" }) {
+                                SearchResultSkeleton()
+                            }
+                            group.error?.let { error ->
+                                item(key = "${group.account.id}:error", span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                                        TextButton(onClick = { state.submitted?.let(vm::submit) }) { Text("重试") }
+                                    }
                                 }
-                            },
-                        )
+                            }
+                            items(group.items, key = { "${group.account.id}:item:${it.id}" }) { item ->
+                                PosterCard(
+                                    item = item,
+                                    posterUrl = repository.posterUrl(item, accountId = group.account.id),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    catalog = true,
+                                    showRating = media.showPosterRating,
+                                    qualityLabel = if (media.showSearchQuality) item.searchQualityLabel() else null,
+                                    onClick = {
+                                        if (!opening) {
+                                            opening = true
+                                            scope.launch {
+                                                try {
+                                                    if (repository.activateForOpen(group.account.id)) onOpenDetail(item)
+                                                    else messages.showSnackbar("无法连接到 $sourceName")
+                                                } finally {
+                                                    opening = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+    if (clearHistory) AlertDialog(
+        onDismissRequest = { clearHistory = false },
+        title = { Text("清空搜索历史？") },
+        dismissButton = { TextButton(onClick = { clearHistory = false }) { Text("取消") } },
+        confirmButton = { TextButton(onClick = {
+            historyId?.let(repository::clearSearchHistory)
+            clearHistory = false
+        }) { Text("清空") } },
+    )
+}
+
+@Composable
+private fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusRequester, onBack: () -> Unit, onSearch: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var focused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(22.dp)) }
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            singleLine = true,
+            decorationBox = { input ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(CircleShape).background(colors.surface)
+                        .border(1.dp, if (focused) colors.outline.copy(alpha = .75f) else colors.outlineVariant.copy(alpha = .45f), CircleShape)
+                        .padding(start = 16.dp, end = if (value.isEmpty()) 14.dp else 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                        if (value.isEmpty()) Text("输入搜索内容", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        input()
+                    }
+                    if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, Modifier.size(44.dp)) {
+                        Icon(Icons.Filled.Clear, "清空输入", Modifier.size(16.dp))
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SearchPill(label: String, active: Boolean, toggle: () -> Unit, showCheck: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.heightIn(min = 36.dp).clip(CircleShape)
+            .background(if (active) colors.secondaryContainer else colors.surface)
+            .toggleable(active, role = Role.Checkbox) { toggle() }.padding(horizontal = 12.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showCheck && active) Icon(Icons.Filled.Check, null, Modifier.size(14.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge,
+            color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchHistory(terms: List<String>, onSelect: (String) -> Unit, onClear: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("搜索历史", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            IconButton(onClick = onClear) { Icon(Icons.Filled.Delete, "清空搜索历史", Modifier.size(17.dp)) }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            terms.forEach { term ->
+                Row(
+                    Modifier.widthIn(max = 260.dp).heightIn(min = 36.dp).clip(CircleShape).background(colors.surface)
+                        .clickable(role = Role.Button) { onSelect(term) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.DateRange, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                    Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -241,46 +367,19 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchHistory(terms: List<String>, onSelect: (String) -> Unit, onClear: () -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        item {
-            androidx.compose.foundation.layout.Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                Text("搜索历史", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = onClear) { Text("清空") }
-            }
-        }
-        items(terms, key = { it }) { term ->
-            TextButton(onClick = { onSelect(term) }) { Text(term) }
-        }
+private fun SearchResultSkeleton() {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ImageSkeleton(Modifier.fillMaxWidth().aspectRatio(.68f).clip(MaterialTheme.shapes.small))
+        Spacer(Modifier.fillMaxWidth(.76f).height(9.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape))
     }
 }
 
 @Composable
-private fun SearchHint() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 12.dp),
-        )
-        Text(
-            "输入关键词开始搜索",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            "支持电影、剧集、单集与音乐，按名称模糊匹配",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun SearchStatus(text: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Icon(Icons.Filled.Search, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }

@@ -35,3 +35,6 @@ releases/
 
 # Reference implementations (cloned for study only, never committed)
 refs/
+
+# Local media downloads (large, not committed)
+downloads/

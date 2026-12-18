@@ -282,6 +282,7 @@ internal class PlayerViewModel(
         switchingEpisode = true
         val prepared = preloaded?.takeIf {
             it.handle.plan.itemId == episode.id && it.prefs == repository.playbackPrefs.value &&
+                repository.allowsEpisodePreload(it.handle.session) &&
                 samePlaybackIdentity(it.handle.session, repository.session.value)
         }
         if (prepared != null) preloaded = null
@@ -417,7 +418,7 @@ internal class PlayerViewModel(
 
     private fun maybePreloadNext(handle: PlaybackHandle, player: ExoPlayer) {
         val prefs = repository.playbackPrefs.value
-        if (!prefs.options.preloadNextEpisode) {
+        if (!prefs.options.preloadNextEpisode || !repository.allowsEpisodePreload(handle.session)) {
             if (preloadJob != null || preloaded != null) cancelPreload()
             return
         }

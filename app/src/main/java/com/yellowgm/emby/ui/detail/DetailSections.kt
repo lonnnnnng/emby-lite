@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,36 +45,44 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import androidx.compose.ui.unit.sp
+import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.MediaStream
 import com.yellowgm.emby.ui.common.PosterCard
-import com.yellowgm.emby.ui.common.formatRuntime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val sectionGutter = 16.dp
 private val sectionShape = RoundedCornerShape(12.dp)
+private val addedAtFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
 
 @Composable
-internal fun DetailGallerySection(images: List<String>, onOpen: (String) -> Unit) {
+internal fun DetailGallerySection(images: List<EmbyRepository.DetailGalleryImage>, onOpen: (Int) -> Unit) {
     DetailShelf("相册") {
-        items(images, key = { it }) { url ->
+        items(images.size) { index ->
+            val image = images[index]
             val ink = MaterialTheme.colorScheme.onBackground
             Box(
                 Modifier
-                    .width(228.dp)
-                    .aspectRatio(16f / 9f)
+                    .width(if (image.portrait) 86.dp else 226.dp)
+                    .height(127.dp)
                     .clip(sectionShape)
                     .background(ink.copy(alpha = 0.07f))
                     .border(1.dp, ink.copy(alpha = 0.12f), sectionShape)
-                    .clickable(role = Role.Button) { onOpen(url) },
+                    .clickable(role = Role.Button) { onOpen(index) },
             ) {
-                AsyncImage(
-                    model = url,
+                LoadingArtwork(
+                    model = image.url,
                     contentDescription = "查看相册图片",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -136,7 +144,8 @@ internal fun DetailLinksSection(links: List<DetailExternalLink>, onOpen: (Detail
                     )
                 }
                 Text(link.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("↗", Modifier.clearAndSetSemantics { }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("↗", Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -148,7 +157,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
     val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
     val audio = source.mediaStreams.filter { it.type.equals("Audio", true) }
     val subtitles = source.mediaStreams.filter { it.type.equals("Subtitle", true) }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         DetailSectionHeading("媒体信息")
         Column(Modifier.fillMaxWidth().padding(horizontal = sectionGutter)) {
             Text(
@@ -159,8 +168,12 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
             val summary = listOfNotNull(
                 source.container?.uppercase(Locale.ROOT),
                 source.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
-                source.runTimeTicks?.takeIf { it > 0 }?.let { formatRuntime(it / 10_000) },
-                item.dateCreated?.replace('T', ' ')?.take(16)?.replace('-', '/'),
+                source.runTimeTicks?.takeIf { it > 0 }?.let(::playbackPositionLabel),
+                (target.dateCreated ?: item.dateCreated)?.takeIf(String::isNotBlank)?.let { date ->
+                    // long：新增时间按手机时区显示，服务器没有给出时区时保留它原有的时间。
+                    runCatching { OffsetDateTime.parse(date).atZoneSameInstant(ZoneId.systemDefault()).format(addedAtFormatter) }
+                        .getOrElse { date.replace('T', ' ').take(16).replace('-', '/') }
+                },
             ).joinToString(" · ")
             if (summary.isNotBlank()) {
                 Text(summary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -168,7 +181,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             // long：窄屏仍给长字段留出一整张卡的宽度，横滑可以查看另一条轨道。
-            val cardWidth = ((maxWidth - sectionGutter * 2 - 10.dp) / 2).coerceIn(192.dp, 280.dp)
+            val cardWidth = ((maxWidth - sectionGutter) * .52f).coerceIn(194.dp, 258.dp)
             Row(
                 Modifier
                     .horizontalScroll(rememberScrollState())
@@ -192,7 +205,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
 
 @Composable
 private fun DetailShelf(title: String, content: LazyListScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         DetailSectionHeading(title)
         LazyRow(
             contentPadding = PaddingValues(horizontal = sectionGutter),
@@ -206,8 +219,8 @@ private fun DetailShelf(title: String, content: LazyListScope.() -> Unit) {
 private fun DetailSectionHeading(title: String) {
     Text(
         title,
-        Modifier.padding(start = sectionGutter, end = sectionGutter, top = 14.dp),
-        style = MaterialTheme.typography.titleMedium,
+        Modifier.padding(start = sectionGutter, end = sectionGutter, top = 15.dp),
+        style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onBackground,
     )
@@ -224,7 +237,7 @@ private fun DetailTag(modifier: Modifier = Modifier, content: @Composable androi
         border = BorderStroke(1.dp, ink.copy(alpha = 0.10f)),
     ) {
         Row(
-            Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             content = content,
@@ -246,15 +259,19 @@ private fun MediaTrackCard(title: String, stream: MediaStream?, source: MediaSou
     ) {
         Column(
             Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val icon = if (title == "视频") Icons.Outlined.PlayArrow else Icons.Outlined.Info
-                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = ink)
+                val icon = when (stream?.type) {
+                    "Video" -> Icons.Outlined.PlayArrow
+                    "Subtitle" -> Icons.Outlined.List
+                    else -> Icons.Outlined.Info
+                }
+                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = ink)
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 if (stream?.isDefault == true) {
                     Row(
@@ -270,16 +287,13 @@ private fun MediaTrackCard(title: String, stream: MediaStream?, source: MediaSou
                 }
             }
             fields.forEach { field ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        field.label, Modifier.weight(0.43f),
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
-                    )
-                    Text(
-                        field.value.orEmpty(), Modifier.weight(0.57f),
-                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(field.label); append("  ") }
+                        append(field.value.orEmpty())
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 15.sp),
+                )
             }
         }
     }

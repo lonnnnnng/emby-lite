@@ -88,6 +88,7 @@ data class UserItemData(
     @SerialName("Played") val played: Boolean = false,
     @SerialName("IsFavorite") val isFavorite: Boolean = false,
     @SerialName("PlayCount") val playCount: Int = 0,
+    @SerialName("LastPlayedDate") val lastPlayedDate: String? = null,
     @SerialName("UnplayedItemCount") val unplayedItemCount: Int? = null,
 )
 
@@ -167,6 +168,13 @@ internal fun libraryItemTypes(collectionType: String?): String = when (collectio
 data class QueryResult(
     @SerialName("Items") val items: List<EmbyItem> = emptyList(),
     @SerialName("TotalRecordCount") val totalRecordCount: Int = 0,
+)
+
+@Serializable
+internal data class LibraryCounts(
+    @SerialName("MovieCount") val movies: Int = 0,
+    @SerialName("SeriesCount") val series: Int = 0,
+    @SerialName("EpisodeCount") val episodes: Int = 0,
 )
 
 @Serializable

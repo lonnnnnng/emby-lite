@@ -3,6 +3,11 @@ package com.yellowgm.emby.data
 import com.yellowgm.emby.data.ServerRoute
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -182,46 +187,76 @@ class EmbyRepository(
     suspend fun diagnose(serverInput: String): String = api.diagnose(serverInput)
 
     /** Manual login: validates the server, authenticates and remembers the account. */
-    suspend fun login(serverInput: String, username: String, password: String): Session {
+    suspend fun login(serverInput: String, username: String, password: String): Session =
+        saveLogin(username, password) { probeServer(serverInput) }
+
+    internal data class ServerProbe(val url: String, val info: PublicSystemInfo)
+
+    internal suspend fun probeServer(serverInput: String): ServerProbe {
+        val base = EmbyApi.normalizeBase(serverInput)
+        require(base.isNotBlank()) { "请填写服务器地址" }
+        val (url, info) = publicInfoWithLegacyFallback(base)
+        return ServerProbe(url, info)
+    }
+
+    internal suspend fun saveLogin(
+        probe: ServerProbe,
+        username: String,
+        password: String,
+        alias: String? = null,
+        editAccountId: String? = null,
+    ): Session = saveLogin(username, password, alias, editAccountId) { probe }
+
+    private suspend fun saveLogin(
+        username: String,
+        password: String,
+        alias: String? = null,
+        editAccountId: String? = null,
+        probe: suspend () -> ServerProbe,
+    ): Session {
         _busy.value = true
         _authError.value = null
         try {
-            var base = EmbyApi.normalizeBase(serverInput)
-            require(base.isNotBlank()) { "请填写服务器地址" }
-            val info = run {
-                val first = runCatching { api.publicInfo(base) }.recoverCatching { error ->
-                    val prefixed = legacyEndpointFallback(base, error) ?: throw error
-                    android.util.Log.w("EmbyDebug", "retrying legacy /emby endpoint")
-                    val second = api.publicInfo(prefixed)
-                    base = prefixed
-                    second
-                }
-                // long：HTTPS 失败时不把账号密码降级发往明文 HTTP；局域网 HTTP 由用户显式填写。
-                first.getOrThrow()
+            val (base, info) = probe()
+            val editing = editAccountId?.let(::savedAccount)
+            if (editing != null && editing.serverId != null && info.id != null) {
+                require(editing.serverId == info.id) { "该地址对应另一台服务器，请通过新增服务器连接" }
             }
-            val deviceId = store.deviceId()
+            val deviceId = editing?.deviceId?.takeIf(String::isNotBlank) ?: store.deviceId()
             val auth = api.authenticate(base, username.trim(), password, deviceId)
             val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", base)
             check(auth.accessToken.isNotBlank()) { "登录响应缺少 AccessToken" }
 
+            // long：重新连接保留入口、线路和偏好。不同用户有独立的聚合内容和历史，不能覆盖旧账号。
+            val existing = editAccountId?.let(::savedAccount) ?: _accounts.value.firstOrNull {
+                it.serverUrl == base && it.userId == user.id
+            }
+            require(existing == null || existing.userId == user.id) { "该用户名对应另一账号，请通过新增服务器连接" }
+            val activate = editAccountId == null || currentAccountId() == editAccountId
             val account = StoredAccount(
-                id = StoredAccount.idOf(base, user.id),
+                id = existing?.id ?: StoredAccount.idOf(base, user.id),
                 serverUrl = base,
                 serverName = info.serverName,
                 serverVersion = info.version,
-                serverId = info.id,
+                serverId = info.id ?: existing?.serverId,
                 userId = user.id,
                 userName = user.name ?: username.trim(),
                 password = password,
                 token = auth.accessToken,
                 deviceId = deviceId,
-                lastUsedAt = System.currentTimeMillis(),
+                lastUsedAt = if (activate) System.currentTimeMillis() else existing?.lastUsedAt ?: 0L,
             )
-            val existingAlias = _accounts.value.firstOrNull { it.id == account.id }?.alias.orEmpty()
-            val merged = account.copy(alias = existingAlias)
-            upsert(merged, active = true)
+            val merged = account.copy(
+                alias = alias?.trim() ?: existing?.alias.orEmpty(),
+                routes = existing?.routes.orEmpty().filterNot { it.url == base },
+                iconUrl = existing?.iconUrl,
+                hiddenFromAggregate = existing?.hiddenFromAggregate == true,
+                allowStrmDirectLink = existing?.allowStrmDirectLink != false,
+                disableEpisodePreload = existing?.disableEpisodePreload == true,
+            )
+            upsert(merged, active = activate)
             val session = merged.toSession()
-            publish(session)
+            if (activate) publish(session)
             _accountRecoveryAvailable.value = false
             return session
         } catch (t: Throwable) {
@@ -231,6 +266,78 @@ class EmbyRepository(
             _busy.value = false
         }
     }
+
+    private fun savedAccount(accountId: String): StoredAccount =
+        checkNotNull(_accounts.value.firstOrNull { it.id == accountId }) { "此账号已移除" }
+
+    internal suspend fun updateServerPreferences(accountId: String, transform: (StoredAccount) -> StoredAccount) {
+        upsert(transform(savedAccount(accountId)), active = false)
+    }
+
+    internal suspend fun serverLibraryCounts(accountId: String): LibraryCounts =
+        api.libraryCounts(savedAccount(accountId).toSession())
+
+    internal suspend fun serverVersionCounts(accountId: String, seriesCount: Int): LibraryCounts {
+        val session = savedAccount(accountId).toSession()
+        val seen = hashSetOf<String>()
+        var movies = 0
+        var episodes = 0
+        var offset = 0
+        // long：列表中的 MediaSources 可能只含主版本。按需查详情，每批最多四个请求，给其他页面留出连接。
+        do {
+            val page = api.items(session, includeItemTypes = "Movie,Episode", recursive = true,
+                startIndex = offset, limit = 100, fields = "", enableImages = false)
+            if (page.items.isEmpty()) break
+            val fresh = page.items.filter { seen.add(it.id) }
+            if (fresh.isEmpty()) error("服务器没有返回下一页，无法统计全部版本")
+            for (batch in fresh.chunked(4)) {
+                val details = coroutineScope { batch.map { item ->
+                    async { api.item(session, item.id, fields = "MediaSources") }
+                }.awaitAll() }
+                for (item in details) {
+                    val count = item.mediaSources.size.coerceAtLeast(1)
+                    if (item.type == "Movie") movies += count else if (item.type == "Episode") episodes += count
+                }
+            }
+            offset += page.items.size
+        } while (offset < page.totalRecordCount)
+        return LibraryCounts(movies, seriesCount, episodes)
+    }
+
+    internal suspend fun serverWatchHistory(accountId: String, startIndex: Int): QueryResult =
+        api.items(
+            savedAccount(accountId).toSession(),
+            includeItemTypes = "Movie,Episode,Video",
+            startIndex = startIndex,
+            limit = 30,
+            sortBy = "DatePlayed",
+            sortOrder = "Descending",
+            recursive = true,
+            filters = "IsPlayed",
+            fields = "SeriesInfo,UserDataLastPlayedDate",
+        )
+
+    internal suspend fun changeServerPassword(accountId: String, current: String, replacement: String) {
+        val account = savedAccount(accountId)
+        val session = account.toSession()
+        // long：部分 Emby 版本忽略 CurrentPw，先实际认证旧密码，再提交修改并同步本机加密凭据。
+        val verified = api.authenticate(session.serverUrl, account.userName, current, account.deviceId)
+        require(verified.user?.id == account.userId && verified.accessToken.isNotBlank()) { "旧密码验证失败" }
+        api.updatePassword(session.copy(token = verified.accessToken), current, replacement)
+        withContext(NonCancellable) {
+            val latest = savedAccount(accountId)
+            // long：有的服务器会在改密时废弃旧令牌，新凭据写盘后仍可走现有的自动重登。
+            val refreshed = runCatching { api.authenticate(session.serverUrl, account.userName, replacement, account.deviceId) }
+                .getOrNull()?.takeIf { it.user?.id == account.userId && it.accessToken.isNotBlank() }
+            val updated = latest.copy(password = replacement, token = refreshed?.accessToken ?: verified.accessToken)
+            val active = currentAccountId() == accountId
+            upsert(updated, active = active)
+            if (active) publish(updated.toSession())
+        }
+    }
+
+    internal fun allowsEpisodePreload(session: Session): Boolean =
+        _accounts.value.firstOrNull { it.id == accountIdForSession(session) }?.disableEpisodePreload != true
 
     /** Switches to another saved account, re-authenticating when its token is stale. */
     suspend fun switchTo(accountId: String) {
@@ -667,8 +774,15 @@ class EmbyRepository(
 
     suspend fun item(itemId: String, session: Session = requireSession()): EmbyItem = api.item(session, itemId)
 
-    suspend fun search(query: String): List<EmbyItem> =
-        api.search(requireSession(), query.trim(), includeQuality = _mediaPreferences.value.showSearchQuality).items
+    internal suspend fun search(accountId: String, query: String, itemTypes: String, aggregate: Boolean): List<EmbyItem> {
+        val account = savedAccount(accountId)
+        require(!aggregate || !account.hiddenFromAggregate) { "该服务器已从聚合搜索隐藏" }
+        val session = if (currentAccountId() == accountId) requireSession() else account.toSession()
+        check(session.token.isNotBlank()) { "账号已失效，请重新登录" }
+        // long：来源账号固定在请求上，即使两组服务器返回相同条目 ID，也各自使用自己的凭据。
+        return api.search(session, query.trim(), itemTypes, includeQuality = _mediaPreferences.value.showSearchQuality)
+            .items.distinctBy(EmbyItem::id)
+    }
 
     suspend fun favorites(): List<EmbyItem> = api.favorites(requireSession()).items
 
@@ -715,6 +829,9 @@ class EmbyRepository(
         mediaSourceId: String? = null,
     ): PlaybackPlan {
         ensureCapabilities(session)
+        val allowStrmDirectLink = _accounts.value.firstOrNull {
+            it.id == accountIdForSession(session)
+        }?.allowStrmDirectLink != false
         val bitrate = when {
             prefs.maxBitrateMbps == 0 -> EmbyApi.UNLIMITED_BITRATE
             prefs.maxBitrateMbps in 1..200 -> prefs.maxBitrateMbps.toLong() * 1_000_000L
@@ -747,7 +864,7 @@ class EmbyRepository(
                 sourceAudio, prefs.audioLanguage, MediaStream::language,
             )?.index
             if (source.transcodingUrl != null && (forceTranscode || !source.supportsDirectPlay) &&
-                (forceTranscode || source.path?.isRemoteLink() != true) && requestedAudio != null &&
+                (forceTranscode || !allowStrmDirectLink || source.path?.isRemoteLink() != true) && requestedAudio != null &&
                 requestedAudio != audioStreamIndex && requestedAudio != source.defaultAudioStreamIndex
             ) {
                 // long：转码流通常只保留一条音轨，需要在服务器协商阶段指定原始轨道索引，并锁定同一片源。
@@ -775,7 +892,7 @@ class EmbyRepository(
             // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
             // directly (like Emby clients' strmDirectLinkPlay) avoids a pointless transcode that
             // many servers fail to start.
-            val directLink = source.path?.takeIf { it.isRemoteLink() }
+            val directLink = source.path?.takeIf { allowStrmDirectLink && it.isRemoteLink() }
             val transcode = !(directLink != null && !forceTranscode) && !canDirectPlay && transcodeUrl != null
             val url = when {
                 directLink != null && !forceTranscode -> directLink
@@ -936,7 +1053,9 @@ class EmbyRepository(
         "${session.serverUrl}/Items/$itemId/Images/$type?maxHeight=$height" +
             "&quality=${_mediaPreferences.value.imageQuality.serverValue}&api_key=${session.token}&tag=$tag"
 
-    fun detailGalleryUrls(item: EmbyItem, maxHeight: Int = 720): List<String> {
+    internal data class DetailGalleryImage(val url: String, val portrait: Boolean)
+
+    internal fun detailGalleryImages(item: EmbyItem, maxHeight: Int = 720): List<DetailGalleryImage> {
         val session = _session.value ?: return emptyList()
         data class GalleryImage(val type: String, val index: Int, val tag: String)
 
@@ -949,11 +1068,17 @@ class EmbyRepository(
             item.backdropImageTags.forEachIndexed { index, tag ->
                 if (tag.isNotBlank()) add(GalleryImage("Backdrop", index, tag))
             }
-        }.distinctBy { it.type to it.tag }
+            if (item.type == "Movie" || item.type == "Series") {
+                item.primaryImageTag?.takeIf(String::isNotBlank)?.let { add(GalleryImage("Primary", 0, it)) }
+            }
+        }.distinctBy { it.tag }
 
-        // long：相册优先展示横向缩略图与多个背景图，避免把竖版主海报裁切后误作剧照。
+        // long：相册先展示剧照，主海报保留竖幅，让同排浏览时仍能看见完整构图。
         return gallery.map { image ->
-            taggedImageUrl(session, item.id, "${image.type}/${image.index}", maxHeight, image.tag)
+            DetailGalleryImage(
+                taggedImageUrl(session, item.id, "${image.type}/${image.index}", maxHeight, image.tag),
+                portrait = image.type == "Primary",
+            )
         }
     }
 

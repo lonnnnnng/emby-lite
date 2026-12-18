@@ -1,10 +1,12 @@
 package com.yellowgm.emby.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,7 +25,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yellowgm.emby.ui.common.LoadingArtwork
+import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.ui.accounts.ServerConnectionDialog
 import com.yellowgm.emby.data.ServerRoute
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.StoredAccount
@@ -49,13 +54,14 @@ internal fun lastUseLabel(at: Long, today: LocalDate = LocalDate.now(), zone: Zo
 }
 
 @Composable
-internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit) {
+internal fun ServersScreen(repository: EmbyRepository, onOpenDetail: (EmbyItem) -> Unit) {
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var removeTarget by remember { mutableStateOf<StoredAccount?>(null) }
-    var renameTarget by remember { mutableStateOf<StoredAccount?>(null) }
+    var addServer by remember { mutableStateOf(false) }
+    var selectedAction by remember { mutableStateOf<Pair<String, ServerAction>?>(null) }
     var routeId by remember { mutableStateOf<String?>(null) }
     var deleteRoute by remember { mutableStateOf<ServerRoute?>(null) }
     var newRouteName by remember { mutableStateOf("") }
@@ -70,7 +76,7 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
     Scaffold(
         topBar = {
             HillsTopBar("服务器") {
-                IconButton(onClick = onAddAccount, enabled = !busy) { Icon(Icons.Filled.Add, "连接服务器") }
+                IconButton(onClick = { addServer = true }, enabled = !busy) { Icon(Icons.Filled.Add, "连接服务器") }
                 Box {
                     IconButton(onClick = { more = true }, enabled = !busy) {
                         Icon(Icons.Filled.MoreVert, "更多")
@@ -85,13 +91,17 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
         },
         snackbarHost = { SnackbarHost(messages, Modifier.padding(bottom = 80.dp)) },
     ) { padding ->
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(144.dp),
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (accounts.isEmpty()) {
-                item { Text("还没有连接的服务器", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("还没有连接的服务器", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             items(accounts, key = { it.id }) { account ->
                 ServerTile(
@@ -102,14 +112,19 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
                             if (!repository.activateForOpen(account.id)) messages.showSnackbar("无法切换到此账号，请检查连接或重新登录")
                         }
                     },
-                    onRename = { renameTarget = account }, onRemove = { removeTarget = account },
-                    onRoutes = {
-                        routeId = account.id
-                        newRouteName = ""
-                        newRouteUrl = ""
-                        routeError = null
-                        routeAction = null
-                        repository.clearAuthError()
+                    onAction = { action ->
+                        when (action) {
+                            ServerAction.ROUTES -> {
+                                routeId = account.id
+                                newRouteName = ""
+                                newRouteUrl = ""
+                                routeError = null
+                                routeAction = null
+                                repository.clearAuthError()
+                            }
+                            ServerAction.REMOVE -> removeTarget = account
+                            else -> selectedAction = account.id to action
+                        }
                     },
                 )
             }
@@ -131,38 +146,11 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
         )
     }
 
-    renameTarget?.let { target ->
-        var draft by remember(target.id) { mutableStateOf(target.alias) }
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("设置备注名") },
-            text = {
-                Column {
-                    Text(
-                        "只影响本机列表显示，不会修改服务器上的用户名。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        singleLine = true,
-                        label = { Text("备注名") },
-                        placeholder = { Text(target.userName) },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch { repository.renameAccount(target.id, draft) }
-                    renameTarget = null
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
-            },
-        )
+    if (addServer) ServerConnectionDialog(repository, onClose = { addServer = false })
+    selectedAction?.let { (accountId, action) ->
+        accounts.firstOrNull { it.id == accountId }?.let { account ->
+            ServerActionDialog(repository, account, action, onOpenDetail, onClose = { selectedAction = null })
+        }
     }
 
     // long：线路切换、删除都会更新账号快照，弹窗始终从最新列表读取选中状态。
@@ -308,7 +296,7 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
             onDismissRequest = { removeTarget = null },
             title = { Text("移除账号") },
             text = {
-                Text("从本机移除「${target.userName} · ${target.serverName ?: target.serverUrl}」？服务器上的数据不受影响。")
+                Text("从本机移除「${target.alias.ifBlank { target.serverName ?: target.userName }} · ${target.userName}」？\n${target.serverUrl}\n服务器上的数据将保留。")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -326,43 +314,58 @@ internal fun ServersScreen(repository: EmbyRepository, onAddAccount: () -> Unit)
 @Composable
 private fun ServerTile(
     account: StoredAccount, active: Boolean, busy: Boolean, onOpen: () -> Unit,
-    onRename: () -> Unit, onRoutes: () -> Unit, onRemove: () -> Unit,
+    onAction: (ServerAction) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface)
-            .clickable(enabled = !busy, role = Role.Button, onClickLabel = if (active) "连接详情" else "切换账号", onClick = onOpen)
-            .heightIn(min = 90.dp).padding(start = 12.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(if (active) colors.surfaceContainerHigh else colors.surface)
+            .combinedClickable(
+                enabled = !busy, role = Role.Button, onClickLabel = if (active) "连接详情" else "切换账号",
+                onLongClickLabel = "服务器操作", onLongClick = { expanded = true }, onClick = onOpen,
+            )
+            .padding(start = 12.dp, end = 4.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                account.serverName?.takeIf { it.isNotBlank() } ?: account.effectiveUrl.substringAfter("://"),
-                Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), colors.onSurfaceVariant)
+                account.iconUrl?.let { LoadingArtwork(it, null, Modifier.fillMaxSize()) }
+            }
+            Spacer(Modifier.width(8.dp))
+            val title = account.alias.ifBlank { account.serverName.orEmpty().ifBlank { account.userName } }
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Box {
                 IconButton(enabled = !busy, onClick = { expanded = true }) {
-                    Icon(Icons.Filled.MoreVert, "账号操作", Modifier.size(19.dp))
+                    Icon(Icons.Filled.MoreVert, "服务器操作", Modifier.size(19.dp))
                 }
                 DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                    DropdownMenuItem(text = { Text(if (active) "连接详情" else "切换账号") }, onClick = { expanded = false; onOpen() })
-                    DropdownMenuItem(text = { Text("设置备注名") }, onClick = { expanded = false; onRename() })
-                    DropdownMenuItem(text = { Text("管理线路") }, onClick = { expanded = false; onRoutes() })
-                    DropdownMenuItem(text = { Text("移除账号", color = colors.error) }, onClick = { expanded = false; onRemove() })
+                    ServerAction.entries.forEach { action ->
+                        if (action == ServerAction.COUNTS || action == ServerAction.PASSWORD || action == ServerAction.REMOVE) {
+                            HorizontalDivider()
+                        }
+                        val tint = if (action == ServerAction.REMOVE) colors.error else colors.onSurface
+                        val label = if (action == ServerAction.PRIVACY && account.hiddenFromAggregate) "恢复聚合显示" else action.title
+                        DropdownMenuItem(
+                            text = { Text(label, color = tint) },
+                            leadingIcon = { Icon(action.icon, null, tint = tint) },
+                            onClick = { expanded = false; onAction(action) },
+                        )
+                    }
                 }
             }
         }
-        Row(
-            Modifier.padding(end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(account.displayName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
-            Text(lastUseLabel(account.lastUsedAt), style = MaterialTheme.typography.labelSmall,
+        Text(account.userName, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodySmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+        Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(lastUseLabel(account.lastUsedAt), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant)
-            if (active) Icon(Icons.Filled.Check, "当前", Modifier.size(16.dp))
+            if (account.hiddenFromAggregate) Icon(Icons.Filled.Lock, "已从聚合隐藏", Modifier.size(14.dp))
+            if (active) Icon(Icons.Filled.Check, "当前账号", Modifier.size(16.dp))
         }
     }
 }

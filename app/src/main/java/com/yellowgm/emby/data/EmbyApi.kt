@@ -98,7 +98,30 @@ class EmbyApi(
             .header("X-Emby-Authorization", authorization(deviceId))
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
-        return decode(request, AuthResult.serializer())
+        // long：新增或重验账号只能使用表单里的凭据，不能附带同一服务器另一账号的令牌。
+        return json.decodeFromString(AuthResult.serializer(), execute(request, mirrorActiveIdentity = false))
+    }
+
+    internal suspend fun updatePassword(session: Session, current: String, replacement: String) {
+        val body = buildJsonObject {
+            put("CurrentPw", current)
+            put("NewPw", replacement)
+        }
+        val request = Request.Builder()
+            .url(url(session.serverUrl, "/Users/${session.userId}/Password"))
+            .tag(Session::class.java, session)
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        execute(request)
+    }
+
+    internal suspend fun libraryCounts(session: Session): LibraryCounts {
+        val request = Request.Builder()
+            .url(url(session.serverUrl, "/Items/Counts", "UserId" to session.userId))
+            .tag(Session::class.java, session)
+            .get()
+            .build()
+        return decode(request, LibraryCounts.serializer())
     }
 
     /** Emby has no /Users/Me route; validating the token against the known user id is the portable check. */
@@ -178,6 +201,8 @@ class EmbyApi(
         recursive: Boolean = false,
         searchTerm: String? = null,
         filters: String? = null,
+        fields: String = "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear,CommunityRating",
+        enableImages: Boolean = true,
     ): QueryResult {
         val request = Request.Builder()
             .url(
@@ -193,21 +218,29 @@ class EmbyApi(
                     "SortBy" to sortBy,
                     "SortOrder" to sortOrder,
                     "SearchTerm" to searchTerm,
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear,CommunityRating",
+                    "Fields" to fields,
+                    "EnableImages" to if (enableImages) null else "false",
                     "ImageTypeLimit" to "1",
                     "EnableImageTypes" to "Primary",
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
 
-    suspend fun search(session: Session, query: String, limit: Int = 60, includeQuality: Boolean = false): QueryResult {
+    suspend fun search(
+        session: Session,
+        query: String,
+        itemTypes: String,
+        limit: Int = 60,
+        includeQuality: Boolean = false,
+    ): QueryResult {
         // long：画质标签随查询批量取回，关闭时保持原响应体积，也无需逐条读取详情。
-        val fields = "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,CommunityRating" +
+        val fields = "PrimaryImageAspectRatio,RunTimeTicks,SeriesInfo,ProductionYear,CommunityRating" +
             if (includeQuality) ",MediaStreams" else ""
         val request = Request.Builder()
             .url(
@@ -216,7 +249,7 @@ class EmbyApi(
                     "/Users/${session.userId}/Items",
                     "SearchTerm" to query,
                     "Recursive" to "true",
-                    "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio",
+                    "IncludeItemTypes" to itemTypes,
                     "Limit" to limit.toString(),
                     "SortBy" to "SortName",
                     "Fields" to fields,
@@ -225,6 +258,7 @@ class EmbyApi(
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
@@ -441,7 +475,7 @@ class EmbyApi(
                     "/Items/$itemId/Similar",
                     "UserId" to session.userId,
                     "Limit" to limit.toString(),
-                    "Fields" to "Overview,RunTimeTicks",
+                    "Fields" to "Overview,RunTimeTicks,ProductionYear,Status",
                     "api_key" to session.token,
                 ),
             )
@@ -510,17 +544,22 @@ class EmbyApi(
         return decode(request, QueryResult.serializer())
     }
 
-    suspend fun item(session: Session, itemId: String): EmbyItem {
+    suspend fun item(
+        session: Session,
+        itemId: String,
+        // long：详情页一次读取所需字段，多版本统计可只请求媒体源。
+        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated",
+    ): EmbyItem {
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Users/${session.userId}/Items/$itemId",
-                    // long：详情页一次读取演员、工作室、外链与完整媒体源信息，向下滚动无需再发逐项请求。
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated",
+                    "Fields" to fields,
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
@@ -855,9 +894,12 @@ class EmbyApi(
     )
 
     private fun withIdentity(request: Request): Request {
-        val session = currentSession() ?: return request
+        val session = request.tag(Session::class.java) ?: currentSession() ?: return request
         if (!sameOrigin(session.serverUrl, request.url.toString())) return request
         val url = request.url
+        // long：在同一服务器管理不同账号时，显式传入的令牌优先，避免被当前账号覆盖。
+        val explicitToken = request.header("X-Emby-Token") ?: url.queryParameter("api_key")
+        if (explicitToken != null && explicitToken != session.token) return request
         val queryBuilder = url.newBuilder()
         // Duplicated query parameters make Emby fail with "Guid should contain 32 digits",
         // so only add what the request does not already carry.
@@ -884,8 +926,8 @@ class EmbyApi(
         return a.host == b.host && a.port == b.port && a.scheme == b.scheme
     }
 
-    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
-        val finalRequest = withIdentity(request)
+    private suspend fun execute(request: Request, mirrorActiveIdentity: Boolean = true): String = withContext(Dispatchers.IO) {
+        val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
         client.newCall(finalRequest).execute().use { response ->
             // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
             android.util.Log.d("EmbyDebug", safeHttpLog(finalRequest, response.code))

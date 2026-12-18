@@ -10,7 +10,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,7 +35,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
 import coil3.compose.AsyncImage
@@ -132,25 +140,47 @@ internal fun ArtworkHero(
                 }
             },
     ) {
-        ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 40.sp)
-        if (url != null) {
-            val request = remember(context, url) {
-                ImageRequest.Builder(context).data(url).allowHardware(false).build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                alignment = Alignment.TopCenter,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                onSuccess = { image = (it.result.image as? BitmapImage)?.bitmap },
-                onError = { onUnavailable(url) },
-            )
+        val request = remember(context, url) {
+            url?.let { ImageRequest.Builder(context).data(it).allowHardware(false).build() }
         }
+        LoadingArtwork(
+            model = request,
+            contentDescription = null,
+            alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize(),
+            onSuccess = { image = (it.result.image as? BitmapImage)?.bitmap },
+            onError = { if (url != null) onUnavailable(url) },
+        ) { ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 40.sp) }
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(0f to base.copy(alpha = 0.58f), 0.21f to Color.Transparent),
             ),
+        )
+    }
+}
+
+@Composable
+internal fun ArtworkTitle(title: String, logoUrl: String?, logoHeight: Dp, modifier: Modifier = Modifier) {
+    var logoLoaded by remember(logoUrl) { mutableStateOf(false) }
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        // long：透明标题图沿用文字占位，标识缺失或加载失败时读者仍能辨认作品。
+        if (logoUrl != null) AsyncImage(
+            model = logoUrl,
+            contentDescription = title.takeIf { logoLoaded },
+            modifier = Modifier.fillMaxWidth(.82f).height(logoHeight),
+            alignment = Alignment.BottomCenter,
+            contentScale = ContentScale.Fit,
+            onSuccess = { logoLoaded = true },
+            onError = { logoLoaded = false },
+        )
+        if (!logoLoaded) Text(
+            title,
+            Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 30.sp),
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

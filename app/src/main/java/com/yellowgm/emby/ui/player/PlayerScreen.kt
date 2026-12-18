@@ -113,7 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
-import coil3.compose.AsyncImage
+import com.yellowgm.emby.ui.common.LoadingArtwork
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1033,7 +1033,7 @@ private fun PlayerStage(
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black.copy(alpha = 0.6f)),
                 ) {
-                    AsyncImage(
+                    LoadingArtwork(
                         model = thumb,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
