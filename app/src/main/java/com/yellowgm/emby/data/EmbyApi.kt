@@ -191,7 +191,36 @@ class EmbyApi(
         return decode(request, QueryResult.serializer())
     }
 
-    // long：每日推荐和 Hills 实测请求使用同一最新入库接口，并为轮播取回作品资料与图片标签。
+    internal suspend fun carouselPool(session: Session, source: HomeCarouselSource): QueryResult =
+        decode(carouselRequest(session, source), QueryResult.serializer())
+
+    internal fun carouselRequest(session: Session, source: HomeCarouselSource): Request {
+        val sortBy = when (source) {
+            HomeCarouselSource.RANDOM_UNWATCHED -> "Random"
+            HomeCarouselSource.LATEST -> "DateCreated,SortName"
+            HomeCarouselSource.TOP_RATED_UNWATCHED -> "CommunityRating,SortName"
+            HomeCarouselSource.RECENT_SERIES -> "DateLastContentAdded,SortName"
+        }
+        val random = source == HomeCarouselSource.RANDOM_UNWATCHED
+        val topRated = source == HomeCarouselSource.TOP_RATED_UNWATCHED
+        // long：每个来源都只查询当前账号。高分从 7 分开始，剧集更新按新集入库时间抽取整剧。
+        return itemsRequest(
+            session,
+            "IncludeItemTypes" to if (source == HomeCarouselSource.RECENT_SERIES) "Series" else "Movie,Series",
+            "Filters" to if (random || topRated) "IsUnplayed" else null,
+            "MinCommunityRating" to if (topRated) CAROUSEL_MIN_RATING.toString() else null,
+            "SortBy" to sortBy,
+            "SortOrder" to if (random) null else "Descending",
+            "Recursive" to "true",
+            "StartIndex" to "0",
+            "Limit" to "20",
+            "Fields" to "Overview,Genres,CommunityRating,ProductionYear,OfficialRating",
+            "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+            "ImageTypeLimit" to "1",
+            "ImageTypes" to "Primary,Backdrop",
+        )
+    }
+
     suspend fun latest(session: Session, parentId: String, limit: Int = 20): List<EmbyItem> {
         val request = Request.Builder()
             .url(
@@ -200,7 +229,7 @@ class EmbyApi(
                     "/Users/${session.userId}/Items/Latest",
                     "ParentId" to parentId,
                     "limit" to limit.toString(),
-                    "Fields" to "Overview,Genres,CommunityRating,ProductionYear,OfficialRating,SeriesInfo",
+                    "Fields" to "ProductionYear,Status,CommunityRating,SeriesInfo",
                     "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
                     "ImageTypeLimit" to "1",
                     "api_key" to session.token,
@@ -227,33 +256,32 @@ class EmbyApi(
         fields: String = "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear,CommunityRating",
         enableImages: Boolean = true,
     ): QueryResult {
-        val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items",
-                    "ParentId" to parentId,
-                    "Filters" to filters,
-                    "IncludeItemTypes" to includeItemTypes,
-                    "Recursive" to if (recursive) "true" else "false",
-                    "StartIndex" to startIndex.toString(),
-                    "Limit" to limit.toString(),
-                    "SortBy" to sortBy,
-                    "SortOrder" to sortOrder,
-                    "SearchTerm" to searchTerm,
-                    "Fields" to fields,
-                    "EnableImages" to if (enableImages) null else "false",
-                    "ImageTypeLimit" to "1",
-                    "EnableImageTypes" to "Primary",
-                    "api_key" to session.token,
-                ),
-            )
+        val request = itemsRequest(
+            session,
+            "ParentId" to parentId,
+            "Filters" to filters,
+            "IncludeItemTypes" to includeItemTypes,
+            "Recursive" to if (recursive) "true" else "false",
+            "StartIndex" to startIndex.toString(),
+            "Limit" to limit.toString(),
+            "SortBy" to sortBy,
+            "SortOrder" to sortOrder,
+            "SearchTerm" to searchTerm,
+            "Fields" to fields,
+            "EnableImages" to if (enableImages) null else "false",
+            "ImageTypeLimit" to "1",
+            "EnableImageTypes" to "Primary",
+        )
+        return decode(request, QueryResult.serializer())
+    }
+
+    private fun itemsRequest(session: Session, vararg params: Pair<String, String?>): Request =
+        Request.Builder()
+            .url(url(session.serverUrl, "/Users/${session.userId}/Items", *params, "api_key" to session.token))
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
-        return decode(request, QueryResult.serializer())
-    }
 
     suspend fun search(
         session: Session,
@@ -263,7 +291,7 @@ class EmbyApi(
         includeQuality: Boolean = false,
     ): QueryResult {
         // long：画质标签随查询批量取回，关闭时保持原响应体积，也无需逐条读取详情。
-        val fields = "PrimaryImageAspectRatio,RunTimeTicks,SeriesInfo,ProductionYear,CommunityRating" +
+        val fields = "PrimaryImageAspectRatio,RunTimeTicks,SeriesInfo,ProductionYear,CommunityRating,Status" +
             if (includeQuality) ",MediaStreams" else ""
         val request = Request.Builder()
             .url(

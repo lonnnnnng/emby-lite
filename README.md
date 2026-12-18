@@ -8,8 +8,8 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 
 | 功能 | 当前实现 |
 | --- | --- |
-| 首页 | 从各媒体库最新入库内容中按日稳定抽取电影和剧集作为顶部轮播，独立于继续观看与接下来看。提供下拉刷新、续播和下一集区块独立重试、分库最近添加预览。 |
-| 媒体库 | 分页网格与文件夹浏览。支持名称、入库时间和发行日期排序，以及继续观看、收藏、未看和已看筛选。可按账号和媒体库记忆排序和筛选，调整海报大小、评分和未看角标。剧集卡片可打开整剧或单集详情，单集头图可选整剧、当前季或当前集。 |
+| 首页 | 在「设置 → 媒体库 → 轮播内容来源」选择随机未看、最新入库、高分未看（7 分及以上）或剧集最近更新，最多显示 5 部。提供下拉刷新、续播和下一集区块独立重试，以及各媒体库最新入库预览。 |
+| 媒体库 | 分页网格与文件夹浏览。支持名称、入库时间、更新日期、公众评分和发行日期排序，以及继续观看、收藏、未看和已看筛选。可按账号和媒体库记忆排序和筛选，调整海报大小、评分和未看角标。剧集卡片可打开整剧或单集详情，单集头图可选整剧、当前季或当前集。 |
 | 搜索与收藏 | 搜索页自动聚焦，提交后按选择的媒体类型查询，每个来源最多返回 60 条结果。历史可按账号或聚合范围保存和清空。点结果进入详情，可选显示分辨率、HDR、杜比视界和码率。收藏入口一次最多列 200 项。详情可管理收藏、观看状态与续播。 |
 | 详情与选集 | 续播入口先进入详情并定位季集，显示续播时间。可切季、横滑选集并打开选集面板。多版本资源可在详情选片源，媒体信息随版本展示音轨与字幕。按服务器数据展示演职人员、人物作品、相册、类似作品、工作室、外部链接、附加内容和媒体规格。 |
 | 聚合视界 | 按已保存账号汇总继续观看、收藏和媒体库，支持按来源筛选和单区重试。顶部搜索默认查询所有对聚合可见的服务器，并按来源展示。打开条目时先激活对应账号。 |
@@ -26,7 +26,7 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 
 ## 安装与连接
 
-当前正式版为 `v1.13.0`（`versionCode 31`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+当前正式版为 `v1.14.0`（`versionCode 32`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
 
 1. 在 App 中填写自己的服务器地址和 Emby 用户名、密码。地址带上实际端口和反向代理路径，例如 `http://emby.local:8096` 或 `https://media.example.com/emby`。
 2. 登录后默认进入首页，选择媒体库、续播或搜索。启动页可改为聚合视界或服务器列表。已有账号可在「服务器」页切换。
@@ -69,7 +69,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 | 场景 | 请求与主要数据 |
 | --- | --- |
 | 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 以 `ParentId`、`Filters`、`SortBy`、`StartIndex` 和 `Limit` 查询列表，依据 `Items` 和 `TotalRecordCount` 分页。 |
-| 首页与搜索 | 顶部每日推荐分别按媒体库请求 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，合并去重后按服务器、账号和本地日期稳定抽取最多 5 部电影或剧集。首页续播走 `GET /Users/{userId}/Items/Resume`，首页「接下来看」走 `GET /Shows/NextUp`。搜索走 Items 的 `searchTerm`。 |
+| 首页与搜索 | 顶部轮播用 `GET /Users/{userId}/Items` 请求最多 20 部作品，显示最多 5 部有图作品。随机未看用 `SortBy=Random&Filters=IsUnplayed`，按线路、账号和本地日期在进程内复用结果。最新入库、高分未看和剧集最近更新分别按 `DateCreated`、`CommunityRating` 和 `DateLastContentAdded` 排序。各库「最新入库」使用 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，继续观看使用 `GET /Users/{userId}/Items/Resume`，接下来看使用 `GET /Shows/NextUp`。搜索用 Items 的 `SearchTerm`，同时请求剧集连载状态。 |
 | 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Episodes` 分页获取整剧分集，`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
 | 图片与附加内容 | 海报、背景图等使用 `GET /Items/{id}/Images/…`。主题媒体、多段影片、花絮分别走 `GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures`。 |
 | 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 写入或取消收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 标记已看或未看。移除续播使用 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`。 |
@@ -78,7 +78,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 ### 播放协商、流地址与进度上报
 
 1. **协商片源**。读取条目后尝试 `POST /Sessions/Capabilities/Full`，再请求 `POST /Items/{itemId}/PlaybackInfo`。首个请求体包含 `DeviceProfile`，用户、设备、码率和轨道索引放在查询参数。若返回 HTTP 400、422 或 500，改用只含 `UserId` 的请求体重试一次。
-2. **选择播放地址**。默认使用服务器返回的首个 `MediaSource`。详情手动选择优先于分辨率偏好，指定版本的 ID 随协商和转码重试传递。未强制转码时优先使用媒体源的 HTTP(S) `Path`，例如 STRM 直链。其余情况下，源支持直连且未强制转码，或服务器未返回 `TranscodingUrl` 时，使用 `GET /videos/{itemId}/stream?Static=true`。其他情况使用服务器返回的 `TranscodingUrl`。如果计划标记为直连且 Media3 播放失败，会以强制转码重新协商。
+2. **选择播放地址**。默认使用服务器返回的首个 `MediaSource`。详情手动选择优先于分辨率偏好，指定版本的 ID 随协商和转码重试传递。未强制转码时优先使用媒体源的 HTTP(S) `Path`，例如 STRM 直链。其余情况下，源支持直连且未强制转码，或服务器未返回 `TranscodingUrl` 时，使用 `GET /videos/{itemId}/stream?Static=true`。其他情况使用服务器返回的 `TranscodingUrl`。播放器只向 Emby 同源请求附加鉴权头，重定向后重新检查。如果计划标记为直连且 Media3 播放失败，会以强制转码重新协商。
 3. **选择轨道**。直连时由 Media3 选择音轨。开播协商若需要转码，按当前媒体源和首选音轨索引重新请求 `PlaybackInfo`。文本字幕可使用播放器可用的内嵌轨，或从 `GET /Videos/{itemId}/{mediaSourceId}/Subtitles/{streamIndex}/Stream.{srt|vtt}` 附加。切换外部字幕时保留播放位置和播放状态。
 4. **同步播放状态**。播放器就绪后调用 `POST /Sessions/Playing`，播放期间每 15 秒调用 `POST /Sessions/Playing/Progress`，离开或切换播放会话时尝试调用 `POST /Sessions/Playing/Stopped`。上报携带 `ItemId`、`MediaSourceId`、`PlaySessionId` 和 `PositionTicks`。转码会话还会尝试 `DELETE /Videos/ActiveEncodings` 释放服务端资源。
 5. **连播下一集**。当前集自然播完后，播放器服务连播下一集，后台播放时亦如此。启用预加载后，当前集临近片尾且缓冲充足时，为下一集协商直连播放并缓存最多 2 MiB 的文件开头。切到匹配的下一集会使用这份播放计划和缓存。转码、HLS 和第三方直链走常规播放路径。
@@ -99,7 +99,7 @@ adb -s "$device_serial" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.
 
 项目另有 Android Keystore 设备测试，可在连接目标真机后运行 `./gradlew :app:connectedDebugAndroidTest`。如需本地构建正式包，在本机 Gradle 用户配置中提供 `embyLiteReleaseStoreFile`、`embyLiteReleaseStorePassword`、`embyLiteReleaseKeyAlias` 和 `embyLiteReleaseKeyPassword`，再运行 `./gradlew :app:lintRelease :app:assembleRelease`。
 
-v1.13.0 的构建、测试与发布验收记录见 [CHANGELOG.md](CHANGELOG.md)。历次发行功能和验证记录也汇总在更新日志中。
+历次发行功能和验证记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 播放回归素材
 

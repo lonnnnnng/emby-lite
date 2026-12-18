@@ -128,11 +128,5 @@ class PlaybackService : MediaSessionService() {
 }
 
 internal fun streamDataSource(client: OkHttpClient, handle: PlaybackHandle): OkHttpDataSource.Factory =
-    OkHttpDataSource.Factory(client)
-        .setDefaultRequestProperties(
-            mapOf(
-                "X-Emby-Token" to handle.session.token,
-                "X-Emby-Authorization" to "MediaBrowser Client=\"Emby\", Device=\"Android\", DeviceId=\"${handle.session.deviceId}\", Version=\"${EmbyApi.CLIENT_VERSION}\"",
-            ),
-        )
+    OkHttpDataSource.Factory(client.withPlaybackIdentity(handle.session))
         .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")

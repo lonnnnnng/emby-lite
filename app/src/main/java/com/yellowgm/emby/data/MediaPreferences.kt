@@ -6,6 +6,13 @@ enum class StartupPage(val title: String) {
     HOME("首页"), AGGREGATE("聚合视界"), SERVERS("服务器列表"),
 }
 
+enum class HomeCarouselSource(val title: String) {
+    RANDOM_UNWATCHED("随机未看"),
+    LATEST("最新入库"),
+    TOP_RATED_UNWATCHED("高分未看"),
+    RECENT_SERIES("剧集最近更新"),
+}
+
 enum class ImageQuality(val title: String, val serverValue: Int) {
     LOW("低", 65), MEDIUM("中", 80), HIGH("高", 90),
 }
@@ -31,6 +38,7 @@ data class MediaPreferences(
     val startupPage: StartupPage = StartupPage.HOME,
     val rememberLibraryView: Boolean = false,
     val showHomeArtwork: Boolean = true,
+    val homeCarouselSource: HomeCarouselSource = HomeCarouselSource.RANDOM_UNWATCHED,
     val homeLandscapeArtInPortrait: Boolean = false,
     val showPosterRating: Boolean = false,
     val hideUnplayedCount: Boolean = false,

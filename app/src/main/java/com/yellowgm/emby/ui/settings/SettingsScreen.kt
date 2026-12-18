@@ -24,6 +24,7 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.EpisodeArtwork
 import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.ImageQuality
+import com.yellowgm.emby.data.HomeCarouselSource
 import com.yellowgm.emby.data.MediaPreferences
 import com.yellowgm.emby.data.PlayerControlPreferences
 import com.yellowgm.emby.data.PlaybackOrientation
@@ -199,6 +200,12 @@ private fun MediaOptions(repository: EmbyRepository) {
         }
         HillsDivider()
         HillsToggleRow("显示首页头图", prefs.showHomeArtwork) { enabled -> update { it.copy(showHomeArtwork = enabled) } }
+        if (prefs.showHomeArtwork) {
+            HillsDivider()
+            HillsChoiceRow("轮播内容来源", prefs.homeCarouselSource.title, HomeCarouselSource.entries.map { it.title }) { index ->
+                update { it.copy(homeCarouselSource = HomeCarouselSource.entries[index]) }
+            }
+        }
         HillsDivider()
         HillsChoiceRow("竖屏首页头图", if (prefs.homeLandscapeArtInPortrait) "背景图" else "海报", listOf("海报", "背景图")) { index ->
             update { it.copy(homeLandscapeArtInPortrait = index == 1) }

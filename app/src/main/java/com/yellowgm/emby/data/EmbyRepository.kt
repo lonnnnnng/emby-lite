@@ -15,8 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
-import java.util.Calendar
-import kotlin.random.Random
 
 internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>): EmbyItem? {
     val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
@@ -26,17 +24,6 @@ internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>):
         .sortedWith(compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }.thenBy { it.indexNumber ?: Int.MAX_VALUE })
         .firstOrNull()
 }
-
-internal fun selectDailyRecommendations(
-    items: List<EmbyItem>,
-    dailySeed: Int,
-    limit: Int = 5,
-): List<EmbyItem> = items.asSequence()
-    .filter { it.id.isNotBlank() && (it.type == "Movie" || it.type == "Series") }
-    .distinctBy { it.id }
-    .toList()
-    .shuffled(Random(dailySeed))
-    .take(limit)
 
 internal data class ItemsCacheKey(
     val serverUrl: String,
@@ -615,31 +602,17 @@ class EmbyRepository(
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
 
-    suspend fun dailyRecommendations(libraries: List<EmbyItem>): List<EmbyItem> = coroutineScope {
-        val session = requireSession()
-        val latestItems = libraries.map { library ->
-            async { api.latest(session, library.id) }
-        }.awaitAll().flatten()
-        val date = Calendar.getInstance()
-        // long：按本地自然日及当前账号固定推荐顺序，日内下拉刷新不会让轮播随机跳变。
-        val dailySeed = listOf(
-            session.serverId,
-            session.userId,
-            date.get(Calendar.YEAR).toString(),
-            date.get(Calendar.DAY_OF_YEAR).toString(),
-        ).joinToString(":").hashCode()
-        selectDailyRecommendations(latestItems, dailySeed)
-    }
+    private val dailyRecommendationCache = DailyRecommendationCache()
 
-    suspend fun libraryPreview(library: EmbyItem, forceRefresh: Boolean = false): List<EmbyItem> = items(
-        parentId = library.id,
-        includeItemTypes = libraryItemTypes(library.collectionType),
-        limit = 10,
-        sortBy = "DateCreated",
-        sortOrder = "Descending",
-        recursive = true,
-        forceRefresh = forceRefresh,
-    ).items.distinctBy { it.id }.take(10)
+    suspend fun homeCarousel(session: Session, source: HomeCarouselSource): List<EmbyItem> =
+        if (source == HomeCarouselSource.RANDOM_UNWATCHED) {
+            dailyRecommendationCache.load(session) { api.carouselPool(session, source).items }
+        } else {
+            selectHomeRecommendations(api.carouselPool(session, source).items, source)
+        }
+
+    suspend fun libraryPreview(libraryId: String): List<EmbyItem> =
+        api.latest(requireSession(), libraryId).distinctBy { it.id }
 
     private class ItemsCacheEntry(val result: QueryResult, val at: Long = System.currentTimeMillis())
 
@@ -819,8 +792,10 @@ class EmbyRepository(
         api.favorites(session, limit).items
 
     suspend fun setPlayed(itemId: String, played: Boolean) {
-        api.setPlayed(requireSession(), itemId, played)
+        val session = requireSession()
+        api.setPlayed(session, itemId, played)
         invalidateItemsCache()
+        if (played) dailyRecommendationCache.invalidatePlayed(session, itemId)
     }
 
     suspend fun hideFromResume(itemId: String) {
@@ -1015,12 +990,10 @@ class EmbyRepository(
 
     fun posterUrl(item: EmbyItem, maxHeight: Int = 480, accountId: String? = null): String? {
         val session = imageSessionFor(accountId, _session.value, _accounts.value) ?: return null
-        val tag = item.primaryImageTag
-        val imageItemId = when {
-            tag != null -> item.id
-            item.seriesId != null -> item.seriesId
-            else -> return null
-        }
+        val primary = item.primaryImageTag?.takeIf(String::isNotBlank)
+        val imageItemId = if (primary != null) item.id else item.seriesId ?: return null
+        // long：分集回退整剧海报时使用整剧图的版本标签，换图后 Coil 能请求到新图。
+        val tag = primary ?: item.seriesPrimaryImageTag?.takeIf(String::isNotBlank)
         return buildString {
             append(session.serverUrl)
             append("/Items/")

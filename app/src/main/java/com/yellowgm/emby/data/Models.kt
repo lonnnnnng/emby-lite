@@ -151,7 +151,7 @@ data class EmbyItem(
     }
 }
 
-// long：混合库可能缺少 CollectionType，按作品取数可以避免文件夹、季和单集占满首页预览。
+// long：混合库可能缺少 CollectionType，平铺浏览按作品取数，避免目录和分集占满网格。
 internal fun libraryItemTypes(collectionType: String?): String = when (collectionType?.lowercase()) {
     "tvshows" -> "Series"
     "movies" -> "Movie,Video"

@@ -1,5 +1,6 @@
 package com.yellowgm.emby.ui.browse
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +52,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.HomeCarouselSource
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,6 +69,7 @@ private data class BrowseUiState(
     val resumeLoading: Boolean = false,
     val resumeError: String? = null,
     val recommendations: List<EmbyItem> = emptyList(),
+    val recommendationsSource: HomeCarouselSource? = null,
     val recommendationsError: String? = null,
     val nextUp: List<EmbyItem> = emptyList(),
     val nextUpLoading: Boolean = false,
@@ -86,17 +89,20 @@ private class BrowseViewModel : ViewModel() {
     // long：从详情返回时列表可能已经滚过头图，保留本账号已取过的颜色供原位置使用。
     val artworkTones = mutableStateMapOf<String, Color?>()
 
-    private data class Preview(val items: List<EmbyItem>, val revision: Int)
+    private data class Preview(val items: List<EmbyItem>, val revision: Int, val loadedAt: Long)
 
     fun previewItems(id: String): List<EmbyItem>? = previews[id]?.items
 
     suspend fun loadPreview(repository: EmbyRepository, library: EmbyItem, revision: Int, retry: Boolean) {
         previewLocks.getOrPut(library.id) { Mutex() }.withLock {
-            // long：快捷卡与分库横排在同一轮刷新只绕过一次缓存，稍后回到首页仍按仓库缓存有效期取数据。
-            val forceRefresh = retry || (revision > 0 && previews[library.id]?.revision != revision)
-            val items = repository.libraryPreview(library, forceRefresh)
+            val cached = previews[library.id]
+            // long：快捷卡与分库横排共用同一次最新入库请求，下拉或分区重试时重新读取。
+            if (!retry && cached != null && cached.revision == revision &&
+                SystemClock.elapsedRealtime() - cached.loadedAt < 60_000L
+            ) return@withLock
+            val items = repository.libraryPreview(library.id)
             currentCoroutineContext().ensureActive()
-            previews[library.id] = Preview(items, revision)
+            previews[library.id] = Preview(items, revision, SystemClock.elapsedRealtime())
         }
     }
 
@@ -183,15 +189,18 @@ fun BrowseScreen(
         ) { BrowseViewModel() }
         val state = vm.state
         val refresh = vm.refresh
+        var recommendationRetry by remember { mutableIntStateOf(0) }
         val listState = rememberLazyListState()
         val hasResume = state.layout.showResume && state.resume.isNotEmpty()
         val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
         val showResumeSection = state.layout.showResume &&
             (hasResume || state.resumeLoading || state.resumeError != null)
-        val showRecommendationError = media.showHomeArtwork && state.recommendationsError != null
+        val carouselSource = media.homeCarouselSource
+        val showCarousel = media.showHomeArtwork && state.recommendationsSource == carouselSource
+        val showRecommendationError = showCarousel && state.recommendationsError != null
         val showNextSection = state.layout.showNextUp &&
             (hasNext || state.nextUpLoading || state.nextUpError != null)
-        val featured = if (media.showHomeArtwork) state.recommendations else emptyList()
+        val featured = if (showCarousel) state.recommendations else emptyList()
         val configuration = LocalConfiguration.current
         val wide = configuration.screenWidthDp > configuration.screenHeightDp
         val featuredArt = featured.map { item ->
@@ -202,12 +211,33 @@ fun BrowseScreen(
                 else -> repository.featuredImageUrl(item)
             }
         }
-        val pager = rememberPagerState(pageCount = { featured.size })
+        val pager = key(carouselSource) { rememberPagerState(pageCount = { featured.size }) }
         LaunchedEffect(featuredArt) {
             vm.artworkTones.keys.retainAll(featuredArt.filterNotNull().toSet())
         }
         val selectedArtwork = featuredArt.getOrNull(pager.currentPage)
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
+
+        LaunchedEffect(server, refresh, recommendationRetry, media.showHomeArtwork, carouselSource) {
+            if (server == null || !media.showHomeArtwork) return@LaunchedEffect
+            // long：轮播和分库/续播独立请求，任何一侧失败时首页仍可展示另一侧。
+            val result = optionalMedia { repository.homeCarousel(server, carouselSource) }
+            currentCoroutineContext().ensureActive()
+            val current = vm.state
+            vm.state = current.copy(
+                recommendations = if (result.error != null && current.recommendationsSource == carouselSource) {
+                    current.recommendations
+                } else {
+                    result.items
+                },
+                recommendationsSource = carouselSource,
+                recommendationsError = result.error,
+            )
+            // long：来源变更后回到新轮播，避免列表按续播区的旧位置锚定而把轮播滚出屏幕。
+            if (current.recommendationsSource != null && current.recommendationsSource != carouselSource) {
+                listState.requestScrollToItem(0)
+            }
+        }
 
         LaunchedEffect(refresh) {
             if (server == null) return@LaunchedEffect
@@ -220,30 +250,21 @@ fun BrowseScreen(
                     val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
                     val layout = repository.homeLayout()
                     val libraryItems = libraries.await()
-                    val recommendations = async {
-                        optionalMedia { repository.dailyRecommendations(libraryItems) }
-                    }
                     val resumeResult = resume.await()
                     val nextUpResult = nextUp.await()
-                    val recommendationResult = recommendations.await()
-                    val resumable = if (resumeResult.error == null) resumeResult.items else state.resume
+                    val current = vm.state
+                    val resumable = if (resumeResult.error == null) resumeResult.items else current.resume
                     val resumedSeries = if (layout.showResume) {
                         resumable.mapNotNull { it.seriesId }.toSet()
                     } else {
                         emptySet()
                     }
-                    val upcoming = if (nextUpResult.error == null) nextUpResult.items else state.nextUp
-                    BrowseUiState(
+                    val upcoming = if (nextUpResult.error == null) nextUpResult.items else current.nextUp
+                    current.copy(
                         loading = false,
                         libraries = libraryItems,
                         resume = resumable,
                         resumeError = resumeResult.error,
-                        recommendations = if (recommendationResult.error == null) {
-                            recommendationResult.items
-                        } else {
-                            state.recommendations
-                        },
-                        recommendationsError = recommendationResult.error,
                         nextUp = upcoming.filterNot { it.seriesId in resumedSeries },
                         nextUpError = nextUpResult.error,
                         layout = layout,
@@ -278,7 +299,7 @@ fun BrowseScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val loadingFirstPage = state.loading && state.libraries.isEmpty()
+                    val loadingFirstPage = state.loading && state.libraries.isEmpty() && featured.isEmpty()
                     val error = state.error
                     if (loadingFirstPage) {
                         item { LoadingState(label = "正在读取媒体库…") }
@@ -300,7 +321,7 @@ fun BrowseScreen(
                                 FeedStatus(
                                     loading = false,
                                     error = state.recommendationsError,
-                                    onRetry = { vm.refresh++ },
+                                    onRetry = { recommendationRetry++ },
                                 )
                             }
                         }
@@ -366,7 +387,7 @@ fun BrowseScreen(
                             }
                         }
                         if (error == null && featured.isEmpty() && !hasResume && !hasNext && !state.layout.showLibraries &&
-                            (!state.layout.showLatest || state.libraries.isEmpty())
+                            (!state.layout.showLatest || state.libraries.all { vm.previewItems(it.id)?.isEmpty() == true })
                         ) {
                             item { EmptyState("首页暂无可显示的内容") }
                         }
@@ -743,9 +764,11 @@ private fun LibraryPreview(
             failed = true
         }
     }
+    val items = vm.previewItems(library.id)
+    // long：成功返回的空库继续保留入口卡片，省略没有可浏览内容的最新入库横排。
+    if (items?.isEmpty() == true && !failed) return
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         HomeHeading(library.name, onClick = onOpenLibrary)
-        val items = vm.previewItems(library.id)
         if (!items.isNullOrEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -764,10 +787,6 @@ private fun LibraryPreview(
             failed -> TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("预览加载失败，重试") }
             items == null -> Text(
                 "正在加载预览…", Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            items.isEmpty() -> Text(
-                "这个库还没有内容", Modifier.padding(horizontal = 16.dp),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

@@ -461,6 +461,8 @@ fun LibraryScreen(
                     Triple("SortName", "Ascending", "名称升序"),
                     Triple("SortName", "Descending", "名称降序"),
                     Triple("DateCreated", "Descending", "最近添加"),
+                    Triple("DateLastContentAdded,SortName", "Descending", "更新日期"),
+                    Triple("CommunityRating,SortName", "Descending", "公众评分"),
                     Triple("PremiereDate", "Descending", "发行日期"),
                 )
                 Row(
