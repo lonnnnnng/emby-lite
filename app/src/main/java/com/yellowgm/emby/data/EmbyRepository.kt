@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
+import java.util.Calendar
+import kotlin.random.Random
 
 internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>): EmbyItem? {
     val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
@@ -24,6 +26,17 @@ internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>):
         .sortedWith(compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }.thenBy { it.indexNumber ?: Int.MAX_VALUE })
         .firstOrNull()
 }
+
+internal fun selectDailyRecommendations(
+    items: List<EmbyItem>,
+    dailySeed: Int,
+    limit: Int = 5,
+): List<EmbyItem> = items.asSequence()
+    .filter { it.id.isNotBlank() && (it.type == "Movie" || it.type == "Series") }
+    .distinctBy { it.id }
+    .toList()
+    .shuffled(Random(dailySeed))
+    .take(limit)
 
 internal data class ItemsCacheKey(
     val serverUrl: String,
@@ -601,6 +614,22 @@ class EmbyRepository(
     }
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
+
+    suspend fun dailyRecommendations(libraries: List<EmbyItem>): List<EmbyItem> = coroutineScope {
+        val session = requireSession()
+        val latestItems = libraries.map { library ->
+            async { api.latest(session, library.id) }
+        }.awaitAll().flatten()
+        val date = Calendar.getInstance()
+        // long：按本地自然日及当前账号固定推荐顺序，日内下拉刷新不会让轮播随机跳变。
+        val dailySeed = listOf(
+            session.serverId,
+            session.userId,
+            date.get(Calendar.YEAR).toString(),
+            date.get(Calendar.DAY_OF_YEAR).toString(),
+        ).joinToString(":").hashCode()
+        selectDailyRecommendations(latestItems, dailySeed)
+    }
 
     suspend fun libraryPreview(library: EmbyItem, forceRefresh: Boolean = false): List<EmbyItem> = items(
         parentId = library.id,

@@ -8,7 +8,7 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 
 | 功能 | 当前实现 |
 | --- | --- |
-| 首页 | 海报自动轮播与手动切换，优先展示继续观看，缺少续播时可展示接下来看。提供下拉刷新、续播和下一集区块独立重试、分库最近添加预览。 |
+| 首页 | 从各媒体库最新入库内容中按日稳定抽取电影和剧集作为顶部轮播，独立于继续观看与接下来看。提供下拉刷新、续播和下一集区块独立重试、分库最近添加预览。 |
 | 媒体库 | 分页网格与文件夹浏览。支持名称、入库时间和发行日期排序，以及继续观看、收藏、未看和已看筛选。可按账号和媒体库记忆排序和筛选，调整海报大小、评分和未看角标。剧集卡片可打开整剧或单集详情，单集头图可选整剧、当前季或当前集。 |
 | 搜索与收藏 | 搜索页自动聚焦，提交后按选择的媒体类型查询，每个来源最多返回 60 条结果。历史可按账号或聚合范围保存和清空。点结果进入详情，可选显示分辨率、HDR、杜比视界和码率。收藏入口一次最多列 200 项。详情可管理收藏、观看状态与续播。 |
 | 详情与选集 | 续播入口先进入详情并定位季集，显示续播时间。可切季、横滑选集并打开选集面板。多版本资源可在详情选片源，媒体信息随版本展示音轨与字幕。按服务器数据展示演职人员、人物作品、相册、类似作品、工作室、外部链接、附加内容和媒体规格。 |
@@ -69,7 +69,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 | 场景 | 请求与主要数据 |
 | --- | --- |
 | 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 以 `ParentId`、`Filters`、`SortBy`、`StartIndex` 和 `Limit` 查询列表，依据 `Items` 和 `TotalRecordCount` 分页。 |
-| 搜索、收藏与继续观看 | 搜索走 Items 的 `searchTerm`，收藏列表走 `Filters=IsFavorite`。首页续播走 `GET /Users/{userId}/Items/Resume`，首页「接下来看」走 `GET /Shows/NextUp`。 |
+| 首页与搜索 | 顶部每日推荐分别按媒体库请求 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，合并去重后按服务器、账号和本地日期稳定抽取最多 5 部电影或剧集。首页续播走 `GET /Users/{userId}/Items/Resume`，首页「接下来看」走 `GET /Shows/NextUp`。搜索走 Items 的 `searchTerm`。 |
 | 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Episodes` 分页获取整剧分集，`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
 | 图片与附加内容 | 海报、背景图等使用 `GET /Items/{id}/Images/…`。主题媒体、多段影片、花絮分别走 `GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures`。 |
 | 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 写入或取消收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 标记已看或未看。移除续播使用 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`。 |

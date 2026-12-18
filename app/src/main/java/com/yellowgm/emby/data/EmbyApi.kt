@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -188,6 +189,28 @@ class EmbyApi(
             .get()
             .build()
         return decode(request, QueryResult.serializer())
+    }
+
+    // long：每日推荐和 Hills 实测请求使用同一最新入库接口，并为轮播取回作品资料与图片标签。
+    suspend fun latest(session: Session, parentId: String, limit: Int = 20): List<EmbyItem> {
+        val request = Request.Builder()
+            .url(
+                url(
+                    session.serverUrl,
+                    "/Users/${session.userId}/Items/Latest",
+                    "ParentId" to parentId,
+                    "limit" to limit.toString(),
+                    "Fields" to "Overview,Genres,CommunityRating,ProductionYear,OfficialRating,SeriesInfo",
+                    "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+                    "ImageTypeLimit" to "1",
+                    "api_key" to session.token,
+                ),
+            )
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, ListSerializer(EmbyItem.serializer()))
     }
 
     suspend fun items(

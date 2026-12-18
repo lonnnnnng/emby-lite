@@ -66,6 +66,8 @@ private data class BrowseUiState(
     val resume: List<EmbyItem> = emptyList(),
     val resumeLoading: Boolean = false,
     val resumeError: String? = null,
+    val recommendations: List<EmbyItem> = emptyList(),
+    val recommendationsError: String? = null,
     val nextUp: List<EmbyItem> = emptyList(),
     val nextUpLoading: Boolean = false,
     val nextUpError: String? = null,
@@ -186,14 +188,10 @@ fun BrowseScreen(
         val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
         val showResumeSection = state.layout.showResume &&
             (hasResume || state.resumeLoading || state.resumeError != null)
+        val showRecommendationError = media.showHomeArtwork && state.recommendationsError != null
         val showNextSection = state.layout.showNextUp &&
             (hasNext || state.nextUpLoading || state.nextUpError != null)
-        val featured = when {
-            !media.showHomeArtwork -> emptyList()
-            hasResume -> state.resume
-            hasNext -> state.nextUp
-            else -> emptyList()
-        }
+        val featured = if (media.showHomeArtwork) state.recommendations else emptyList()
         val configuration = LocalConfiguration.current
         val wide = configuration.screenWidthDp > configuration.screenHeightDp
         val featuredArt = featured.map { item ->
@@ -221,8 +219,13 @@ fun BrowseScreen(
                     val resume = async { optionalMedia { repository.resume(limit = 16).items } }
                     val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
                     val layout = repository.homeLayout()
+                    val libraryItems = libraries.await()
+                    val recommendations = async {
+                        optionalMedia { repository.dailyRecommendations(libraryItems) }
+                    }
                     val resumeResult = resume.await()
                     val nextUpResult = nextUp.await()
+                    val recommendationResult = recommendations.await()
                     val resumable = if (resumeResult.error == null) resumeResult.items else state.resume
                     val resumedSeries = if (layout.showResume) {
                         resumable.mapNotNull { it.seriesId }.toSet()
@@ -232,9 +235,15 @@ fun BrowseScreen(
                     val upcoming = if (nextUpResult.error == null) nextUpResult.items else state.nextUp
                     BrowseUiState(
                         loading = false,
-                        libraries = libraries.await(),
+                        libraries = libraryItems,
                         resume = resumable,
                         resumeError = resumeResult.error,
+                        recommendations = if (recommendationResult.error == null) {
+                            recommendationResult.items
+                        } else {
+                            state.recommendations
+                        },
+                        recommendationsError = recommendationResult.error,
                         nextUp = upcoming.filterNot { it.seriesId in resumedSeries },
                         nextUpError = nextUpResult.error,
                         layout = layout,
@@ -283,6 +292,15 @@ fun BrowseScreen(
                                     repository = repository,
                                     onTone = { url, tone -> vm.artworkTones[url] = tone },
                                     onOpenDetail = onOpenDetail,
+                                )
+                            }
+                        }
+                        if (showRecommendationError) {
+                            item(key = "recommendation-error") {
+                                FeedStatus(
+                                    loading = false,
+                                    error = state.recommendationsError,
+                                    onRetry = { vm.refresh++ },
                                 )
                             }
                         }
@@ -347,7 +365,7 @@ fun BrowseScreen(
                                 )
                             }
                         }
-                        if (error == null && !hasResume && !hasNext && !state.layout.showLibraries &&
+                        if (error == null && featured.isEmpty() && !hasResume && !hasNext && !state.layout.showLibraries &&
                             (!state.layout.showLatest || state.libraries.isEmpty())
                         ) {
                             item { EmptyState("首页暂无可显示的内容") }
