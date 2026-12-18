@@ -15,10 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yellowgm.emby.R
 import com.yellowgm.emby.data.ChapterVisibility
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.EpisodeArtwork
@@ -56,6 +58,7 @@ internal fun SettingsScreen(
     page: SettingsPage? = null,
     onBack: () -> Unit,
     onOpen: (SettingsPage) -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     Scaffold(
         topBar = { HillsTopBar(page?.title ?: "设置", onBack.takeIf { page != null }) },
@@ -65,7 +68,7 @@ internal fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = if (page == null) 96.dp else 24.dp),
         ) {
             when (page) {
-                null -> SettingsIndex(repository, onOpen)
+                null -> SettingsIndex(onOpen, onOpenDownloads)
                 SettingsPage.THEME -> ThemeOptions()
                 SettingsPage.LIBRARIES -> MediaOptions(repository)
                 SettingsPage.INTERACTION -> InteractionOptions(repository)
@@ -77,7 +80,7 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> Unit) {
+private fun SettingsIndex(onOpen: (SettingsPage) -> Unit, onOpenDownloads: () -> Unit) {
     val context = LocalContext.current
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -88,6 +91,8 @@ private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> 
         SettingsLink(Icons.Outlined.Settings, SettingsPage.THEME.title) { onOpen(SettingsPage.THEME) }
         HillsDivider()
         SettingsLink(Icons.Outlined.List, SettingsPage.LIBRARIES.title) { onOpen(SettingsPage.LIBRARIES) }
+        HillsDivider()
+        SettingsLink(ImageVector.vectorResource(R.drawable.ic_offline_download), "离线下载", onClick = onOpenDownloads)
     }
     HillsSectionTitle("播放器")
     HillsGroup {

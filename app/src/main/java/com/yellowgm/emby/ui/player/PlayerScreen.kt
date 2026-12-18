@@ -155,6 +155,7 @@ import com.yellowgm.emby.data.PlaybackOrientation
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.data.offline.OfflineDownloads
 import com.yellowgm.emby.ui.player.ChapterList
 import com.yellowgm.emby.ui.player.PlayerMorePanel
 import com.yellowgm.emby.ui.player.SkipChip
@@ -171,17 +172,18 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun PlayerScreen(
+internal fun PlayerScreen(
     repository: EmbyRepository,
     itemId: String,
     title: String,
     sourceId: String?,
     onBack: () -> Unit,
+    offlineDownloads: OfflineDownloads? = null,
 ) {
     val appContext = LocalContext.current.applicationContext
     val vm: PlayerViewModel = viewModel(
         key = "player-$itemId",
-        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId) } },
+        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId, offlineDownloads) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
@@ -350,7 +352,12 @@ private fun PlayerStage(
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
     var availableTextTracks by remember(handle.id, player) { mutableStateOf(player.currentTracks.supportedTextTracks()) }
     val pgsTracks = remember(plan, availableTextTracks) { embeddedPgsTracks(plan, availableTextTracks) }
-    val availableSubtitleIndex = selectedSubtitle?.takeIf { it in plan.subtitleUrls || it in pgsTracks }
+    val availableEmbeddedSubtitles = remember(plan, availableTextTracks, pgsTracks) {
+        pgsTracks.keys + if (plan.isOffline) plan.subtitleTracks.mapNotNull { track ->
+            track.index.takeIf { embeddedTextTrack(plan, availableTextTracks, it) != null }
+        } else emptyList()
+    }
+    val availableSubtitleIndex = selectedSubtitle?.takeIf { it in plan.subtitleUrls || it in availableEmbeddedSubtitles }
     var localSubtitle by remember(handle.id) { mutableStateOf<MediaItem.SubtitleConfiguration?>(null) }
     var resumeAfterSubtitlePicker by remember { mutableStateOf(false) }
     var subtitlePickerOpen by remember { mutableStateOf(false) }
@@ -425,7 +432,7 @@ private fun PlayerStage(
 
     LaunchedEffect(handle.id, controls.showProgressThumbnails) {
         thumbnails = null
-        if (!controls.showProgressThumbnails) return@LaunchedEffect
+        if (!controls.showProgressThumbnails || plan.isOffline) return@LaunchedEffect
         thumbnails = try {
             vm.thumbnailSet(handle)
         } catch (cancelled: CancellationException) {
@@ -1384,7 +1391,9 @@ private fun PlayerStage(
                         statsVisible = !statsVisible
                         morePanel = false
                     },
-                    externalPlayers = remember { ExternalPlayer.candidates(context).map { it.label } },
+                    externalPlayers = remember(plan.isOffline) {
+                        if (plan.isOffline) emptyList() else ExternalPlayer.candidates(context).map { it.label }
+                    },
                     subtitleSettingsAvailable = true,
                     onOpenSubtitleSettings = {
                         morePanel = false
@@ -1459,7 +1468,7 @@ private fun PlayerStage(
                     plan = plan,
                     selectedAudio = selectedAudio,
                     selectedSubtitle = availableSubtitleIndex,
-                    availablePgs = pgsTracks.keys,
+                    availableEmbeddedSubtitles = availableEmbeddedSubtitles,
                     localSubtitleSelected = localSubtitle != null,
                     selectedSubtitleLanguage = prefs.subtitleLanguage,
                     speedTenths = speedTenths,
@@ -1524,7 +1533,7 @@ private fun TrackPanelContent(
     plan: PlaybackPlan,
     selectedAudio: Int?,
     selectedSubtitle: Int?,
-    availablePgs: Set<Int>,
+    availableEmbeddedSubtitles: Set<Int>,
     localSubtitleSelected: Boolean,
     selectedSubtitleLanguage: String,
     speedTenths: Int,
@@ -1592,7 +1601,7 @@ private fun TrackPanelContent(
                     PanelEmpty("这个媒体没有内嵌或外挂字幕")
                 } else {
                     plan.subtitleTracks.forEach { track ->
-                        val supported = track.index in plan.subtitleUrls || track.index in availablePgs
+                        val supported = track.index in plan.subtitleUrls || track.index in availableEmbeddedSubtitles
                         val label = when {
                             supported -> track.label
                             track.isPgs -> "${track.label}（需 MKV 直连且可解码）"

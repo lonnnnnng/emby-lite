@@ -62,8 +62,12 @@ import androidx.navigation.navArgument
 import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.StartupPage
 import com.yellowgm.emby.data.isCrossServerSource
+import com.yellowgm.emby.data.offline.OfflineDownloads
+import com.yellowgm.emby.ui.offline.DownloadsScreen
+import com.yellowgm.emby.ui.offline.StartDownloadDialog
 import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
 import com.yellowgm.emby.ui.browse.LibraryScreen
@@ -91,12 +95,16 @@ object Routes {
     const val LIBRARY = "library/{libraryId}?title={title}&type={type}"
     const val DETAIL = "detail/{itemId}?episodeId={episodeId}&accountId={accountId}&returnAccountId={returnAccountId}"
     const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
+    const val DOWNLOADS = "offline?taskId={taskId}"
+    const val OFFLINE_PLAYER = "offline/player/{taskId}"
     const val SETTINGS = "settings"
     const val SERVERS = "servers"
     const val SERVER_HISTORY = "servers/{accountId}/history"
     const val SEARCH = "search?aggregate={aggregate}"
 
     fun search(aggregate: Boolean = false) = "search?aggregate=$aggregate"
+    fun downloads(taskId: String? = null) = taskId?.let { "offline?taskId=${encodeArgument(it)}" } ?: "offline"
+    fun offlinePlayer(taskId: String) = "offline/player/${encodeArgument(taskId)}"
     fun serverHistory(accountId: String) = "servers/${encodeArgument(accountId)}/history"
     const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
@@ -142,7 +150,12 @@ object Routes {
 }
 
 @Composable
-fun EmbyNavHost(repository: EmbyRepository) {
+internal fun EmbyNavHost(
+    repository: EmbyRepository,
+    downloads: OfflineDownloads,
+    openDownloads: Boolean,
+    onDownloadsOpened: () -> Unit,
+) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val activeRoute = backStack?.destination?.route
@@ -152,17 +165,27 @@ fun EmbyNavHost(repository: EmbyRepository) {
     var tabRoot by rememberSaveable { mutableStateOf(startRoute) }
     val selectTab: (String) -> Unit = remember(navController) { { navController.selectTab(it, tabRoot) } }
     // long：竖屏播放器沿用系统状态栏，图标要按视频画布着色，离开后恢复应用主题的颜色。
-    SystemBarAppearance(dark = activeRoute == Routes.PLAYER || MaterialTheme.colorScheme.background.luminance() < 0.5f)
+    SystemBarAppearance(dark = activeRoute.isPlayerRoute() || MaterialTheme.colorScheme.background.luminance() < 0.5f)
 
-    LaunchedEffect(session) {
+    LaunchedEffect(openDownloads, activeRoute, session) {
         val currentRoute = navController.currentBackStackEntry?.destination?.route
+        if (currentRoute == null) return@LaunchedEffect
+        if (openDownloads) {
+            if (currentRoute != Routes.DOWNLOADS) {
+                navController.navigate(Routes.downloads()) { launchSingleTop = true }
+            }
+            onDownloadsOpened()
+            return@LaunchedEffect
+        }
+        // long：服务器掉线或启动选线尚未完成时，下载中心和本地播放继续可用。
+        if (currentRoute == Routes.DOWNLOADS || currentRoute == Routes.OFFLINE_PLAYER) return@LaunchedEffect
         if (session == null) {
             if (currentRoute != Routes.LOGIN) {
                 navController.navigate(Routes.LOGIN) {
                     popUpTo(navController.graph.id) { inclusive = true }
                 }
             }
-        } else if (currentRoute == Routes.LOGIN || currentRoute == null) {
+        } else if (currentRoute == Routes.LOGIN) {
             // long：只有从登录页建立会话才应用启动页，聚合页切换来源账号仍停留在原导航链。
             tabRoot = media.startupPage.route()
             navController.navigate(tabRoot) {
@@ -172,7 +195,7 @@ fun EmbyNavHost(repository: EmbyRepository) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        AppDestinations(navController, repository, startRoute, selectTab)
+        AppDestinations(navController, repository, downloads, startRoute, selectTab)
         RootTabBar(activeRoute, selectTab)
     }
 }
@@ -181,6 +204,7 @@ fun EmbyNavHost(repository: EmbyRepository) {
 private fun AppDestinations(
     navController: androidx.navigation.NavHostController,
     repository: EmbyRepository,
+    downloads: OfflineDownloads,
     startRoute: String,
     selectTab: (String) -> Unit,
 ) {
@@ -213,7 +237,14 @@ private fun AppDestinations(
         },
     ) {
         composable(Routes.LOGIN) {
-            LoginScreen(repository)
+            val ready by repository.ready.collectAsStateWithLifecycle()
+            if (ready) LoginScreen(repository) { navController.navigate(Routes.downloads()) }
+            else Column(
+                Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("正在连接服务器…")
+                TextButton(onClick = { navController.navigate(Routes.downloads()) }) { Text("离线下载") }
+            }
         }
         composable(Routes.BROWSE) {
             BrowseScreen(
@@ -266,6 +297,7 @@ private fun AppDestinations(
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
             var returning by remember { mutableStateOf(false) }
+            var download by remember(activeId, itemId) { mutableStateOf<Pair<EmbyItem, MediaSource?>?>(null) }
             val goBack: () -> Unit = {
                 if (!returning && currentEntry?.id == entry.id) {
                     if (returnAccountId == null) navController.popBackStack()
@@ -306,6 +338,7 @@ private fun AppDestinations(
                 onOpenDetail = openDetail,
                 onPlay = { id, title, sourceId -> navController.navigate(Routes.player(id, title, sourceId)) },
                 onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
+                onDownload = activeId?.let { { target, source -> download = target to source } },
                 onOpenCrossServer = open@{ targetId, item ->
                     val origin = repository.currentAccountId() ?: return@open false
                     val accounts = repository.accounts.value
@@ -316,6 +349,15 @@ private fun AppDestinations(
                     true
                 },
             )
+            val owner = activeId
+            download?.let { (target, source) ->
+                if (owner != null && currentEntry?.id == entry.id && !returning) {
+                    StartDownloadDialog(downloads, owner, target, source, onDismiss = { download = null }) { taskId ->
+                        download = null
+                        navController.navigate(Routes.downloads(taskId))
+                    }
+                }
+            }
         }
         composable(
             route = Routes.PERSON,
@@ -374,7 +416,25 @@ private fun AppDestinations(
             )
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {})
+            SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {},
+                onOpenDownloads = { navController.navigate(Routes.downloads()) })
+        }
+        composable(Routes.DOWNLOADS, arguments = listOf(
+            navArgument("taskId") { type = NavType.StringType; nullable = true; defaultValue = null },
+        )) { entry ->
+            DownloadsScreen(downloads, entry.arguments?.getString("taskId"),
+                onBack = { navController.popBackStack() },
+                onPlay = { navController.navigate(Routes.offlinePlayer(it)) })
+        }
+        composable(Routes.OFFLINE_PLAYER, arguments = listOf(
+            navArgument("taskId") { type = NavType.StringType },
+        )) { entry ->
+            val taskId = entry.arguments?.getString("taskId").orEmpty()
+            PlayerTheme {
+                PlayerScreen(repository, taskId, "离线播放", null,
+                    onBack = { navController.popBackStack() },
+                    offlineDownloads = downloads)
+            }
         }
         SettingsPage.entries.forEach { page ->
             composable(page.route) {
@@ -415,7 +475,9 @@ private fun AppDestinations(
 
 // long：播放器进退场会切换方向和系统栏，同场动画会让旧视频继续占用窗口，连播时也可能同时保留两路声音。
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.involvesPlayer(): Boolean =
-    initialState.destination.route == Routes.PLAYER || targetState.destination.route == Routes.PLAYER
+    initialState.destination.route.isPlayerRoute() || targetState.destination.route.isPlayerRoute()
+
+private fun String?.isPlayerRoute() = this == Routes.PLAYER || this == Routes.OFFLINE_PLAYER
 
 private val rootTabs = listOf(
     Routes.BROWSE to "首页", Routes.AGGREGATE to "聚合视界", Routes.SERVERS to "服务器", Routes.SETTINGS to "设置",

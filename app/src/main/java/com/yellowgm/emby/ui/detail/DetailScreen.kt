@@ -435,6 +435,7 @@ fun DetailScreen(
     onPlay: (id: String, title: String, sourceId: String?) -> Unit,
     onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
     onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
+    onDownload: ((EmbyItem, MediaSource?) -> Unit)? = null,
 ) {
     val vm: DetailViewModel = viewModel(
         key = "detail-$itemId-$preferredEpisodeId",
@@ -487,6 +488,7 @@ fun DetailScreen(
                         { showCrossServer = true }
                     } else null,
                     onOpenPerson = onOpenPerson,
+                    onDownload = onDownload,
                     savedArtworkTone = vm.artworkTone,
                     onArtworkTone = vm::updateArtworkTone,
                 )
@@ -526,6 +528,7 @@ private fun DetailContent(
     onHideFromResume: (String) -> Unit,
     onFindCrossServer: (() -> Unit)?,
     onOpenPerson: (String, String) -> Unit,
+    onDownload: ((EmbyItem, MediaSource?) -> Unit)?,
     savedArtworkTone: Pair<String, Color?>?,
     onArtworkTone: (String, Color?) -> Unit,
 ) {
@@ -620,6 +623,10 @@ private fun DetailContent(
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
                 onFindCrossServer = onFindCrossServer,
+                onDownload = onDownload?.let { open ->
+                    actionTarget?.takeIf { it.type == "Movie" || it.type == "Episode" }
+                        ?.let { target -> { open(target, mediaSource) } }
+                },
             )
         }
         if (episodic) {
@@ -842,6 +849,7 @@ private fun DetailActions(
     episodesLoading: Boolean,
     episodesFailed: Boolean,
     onFindCrossServer: (() -> Unit)?,
+    onDownload: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -927,6 +935,12 @@ private fun DetailActions(
                     Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
                 }
                 DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                    if (onDownload != null) {
+                        DropdownMenuItem(text = { Text("离线下载") }, onClick = {
+                            moreExpanded = false
+                            onDownload()
+                        })
+                    }
                     if (onFindCrossServer != null) {
                         DropdownMenuItem(
                             text = { Text("查找其他服务器片源") },

@@ -129,6 +129,7 @@ data class EmbyItem(
     @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
+    @SerialName("CanDownload") val canDownload: Boolean? = null,
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES
@@ -203,6 +204,8 @@ data class MediaSource(
     @SerialName("ETag") val etag: String? = null,
     @SerialName("Path") val path: String? = null,
     @SerialName("Protocol") val protocol: String? = null,
+    @SerialName("IsRemote") val isRemote: Boolean = false,
+    @SerialName("IsInfiniteStream") val isInfiniteStream: Boolean = false,
 )
 
 @Serializable
@@ -260,6 +263,36 @@ data class TrackOption(
     val title: String? = null,
 )
 
+internal fun MediaStream.toTrackOption(position: Int): TrackOption {
+    val isSubtitle = type == "Subtitle"
+    val prefix = if (isSubtitle) "字幕" else "音轨"
+    val descriptor = listOfNotNull(
+        codec?.uppercase(),
+        channels?.let { if (!isSubtitle) "${it}ch" else null },
+        language?.takeIf { it != "und" && it.isNotBlank() },
+    ).joinToString(" · ")
+    val title = title?.takeIf { it.isNotBlank() }
+        ?: displayTitle?.takeIf { it.isNotBlank() }
+    val base = when {
+        title != null -> title
+        descriptor.isNotBlank() -> "$prefix $position · $descriptor"
+        else -> "$prefix $position"
+    }
+    // long：同语言字幕可能重名，保留流索引便于用户区分同名轨道。
+    val label = if (isSubtitle) "$base [$index]" else base
+    return TrackOption(
+        index = index,
+        label = label,
+        language = language,
+        codec = codec,
+        isDefault = isDefault,
+        isText = isTextSubtitleStream,
+        title = this.title,
+        isExternal = isExternal,
+    )
+}
+
+
 internal val pgsCodecs = setOf("pgs", "pgssub", "hdmv_pgs_subtitle")
 
 internal val TrackOption.isPgs: Boolean get() = codec?.lowercase() in pgsCodecs
@@ -294,6 +327,7 @@ data class PlaybackPlan(
     val introEndMs: Long? = null,
     /** Server-provided credits marker in ms. */
     val creditsStartMs: Long? = null,
+    val isOffline: Boolean = false,
 )
 
 @Serializable

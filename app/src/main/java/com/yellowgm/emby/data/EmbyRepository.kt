@@ -1375,36 +1375,6 @@ class EmbyRepository(
         }.items.distinctBy { it.id }
     }
 
-    private fun MediaStream.toTrackOption(position: Int): TrackOption {
-        val isSubtitle = type == "Subtitle"
-        val prefix = if (isSubtitle) "字幕" else "音轨"
-        val descriptor = listOfNotNull(
-            codec?.uppercase(),
-            channels?.let { if (!isSubtitle) "${it}ch" else null },
-            language?.takeIf { it != "und" && it.isNotBlank() },
-        ).joinToString(" · ")
-        val title = title?.takeIf { it.isNotBlank() }
-            ?: displayTitle?.takeIf { it.isNotBlank() }
-        val base = when {
-            title != null -> title
-            descriptor.isNotBlank() -> "$prefix $position · $descriptor"
-            else -> "$prefix $position"
-        }
-        // Media3 drops tracks whose labels collide (common with multi-language subtitles),
-        // so subtitle labels carry the stream index to stay unique.
-        val label = if (isSubtitle) "$base [$index]" else base
-        return TrackOption(
-            index = index,
-            label = label,
-            language = language,
-            codec = codec,
-            isDefault = isDefault,
-            isText = isTextSubtitleStream,
-            title = this.title,
-            isExternal = isExternal,
-        )
-    }
-
     companion object {
         const val PAGE_SIZE = 100
 

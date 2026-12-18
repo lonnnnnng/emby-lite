@@ -5,6 +5,7 @@ import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.RetryInterceptor
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.SessionStore
+import com.yellowgm.emby.data.offline.OfflineDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -37,4 +38,5 @@ class AppContainer(context: Context, scope: CoroutineScope) {
     private val store = SessionStore(applicationContext)
 
     val repository = EmbyRepository(api, store, scope, httpClient, sessionHolder)
+    internal val downloads = OfflineDownloads(applicationContext, repository, api, httpClient, json, scope)
 }

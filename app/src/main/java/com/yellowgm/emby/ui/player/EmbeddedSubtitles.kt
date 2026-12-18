@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.isEmbeddedPgs
+import com.yellowgm.emby.data.isPgs
 import com.yellowgm.emby.data.languageMatch
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -66,7 +67,9 @@ internal fun embeddedPgsTracks(plan: PlaybackPlan, playerTracks: List<PlayerText
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun embeddedTextTrack(plan: PlaybackPlan, tracks: List<PlayerTextTrack>, subtitleIndex: Int): PlayerTextTrack? {
     if (plan.transcode || plan.isHls) return null
-    val metadata = plan.subtitleTracks.filter { !it.isExternal && it.index in plan.subtitleUrls }
+    val metadata = plan.subtitleTracks.filter { !it.isExternal &&
+        (it.index in plan.subtitleUrls || plan.isOffline && it.isText && !it.isPgs)
+    }
     val position = metadata.indexOfFirst { it.index == subtitleIndex }
     val selected = metadata.getOrNull(position) ?: return null
     // long：图形轨和外挂文件可能夹在文本中间，不能拿混合列表的索引做文本选轨。

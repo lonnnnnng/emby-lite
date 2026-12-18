@@ -19,6 +19,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.yellowgm.emby.MainActivity
 import com.yellowgm.emby.data.EmbyApi
+import com.yellowgm.emby.data.Session
 import okhttp3.OkHttpClient
 
 class PlaybackService : MediaSessionService() {
@@ -43,8 +44,11 @@ class PlaybackService : MediaSessionService() {
         cache: PrefetchedEpisode?,
     ): ExoPlayer {
         val plan = handle.plan
-        val httpFactory = streamDataSource(client, handle)
-        val upstream = cache?.playbackFactory(httpFactory, diagnostics) ?: httpFactory
+        // long：本地文件只交给文件数据源，离线播放无需构造携带 Emby 身份的 HTTP 请求。
+        val dataSource = if (handle.session == null) DefaultDataSource.Factory(this) else {
+            val httpFactory = streamDataSource(client, handle.session)
+            DefaultDataSource.Factory(this, cache?.playbackFactory(httpFactory, diagnostics) ?: httpFactory)
+        }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
@@ -61,10 +65,10 @@ class PlaybackService : MediaSessionService() {
             .build()
         val player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, upstream)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(if (handle.session == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             .build()
         diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
         player.addAnalyticsListener(diagnostics.analyticsListener(plan.itemId, plan.transcode))
@@ -127,6 +131,6 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
-internal fun streamDataSource(client: OkHttpClient, handle: PlaybackHandle): OkHttpDataSource.Factory =
-    OkHttpDataSource.Factory(client.withPlaybackIdentity(handle.session))
+internal fun streamDataSource(client: OkHttpClient, session: Session): OkHttpDataSource.Factory =
+    OkHttpDataSource.Factory(client.withPlaybackIdentity(session))
         .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")

@@ -64,7 +64,7 @@ internal object NextEpisodeCache {
     fun supports(handle: PlaybackHandle): Boolean {
         val plan = handle.plan
         val stream = plan.url.toHttpUrlOrNull() ?: return false
-        val server = handle.session.serverUrl.toHttpUrlOrNull() ?: return false
+        val server = handle.session?.serverUrl?.toHttpUrlOrNull() ?: return false
         // long：分段或临时转码流没有稳定的文件字节范围，外站直链也不参与带 Emby 凭据的预加载。
         return !plan.transcode && !plan.isHls && plan.container?.lowercase() in setOf("mp4", "mkv", "matroska", "mov", "webm", "avi") &&
             stream.scheme == server.scheme && stream.host == server.host && stream.port == server.port
@@ -83,7 +83,7 @@ internal object NextEpisodeCache {
                 val limitedClient = client.newBuilder().callTimeout(5, TimeUnit.SECONDS)
                     .followRedirects(false).followSslRedirects(false).build()
                 val dataSource = CacheDataSource.Factory().setCache(cache)
-                    .setUpstreamDataSourceFactory(streamDataSource(limitedClient, handle)).createDataSource()
+                    .setUpstreamDataSourceFactory(streamDataSource(limitedClient, requireNotNull(handle.session))).createDataSource()
                 CacheWriter(dataSource, range, null, null).cache()
                 val bytes = cache.getCachedBytes(cacheKey, 0, PRELOAD_BYTES)
                 diagnostics.record("下一集预加载完成 item=${handle.plan.itemId} bytes=$bytes")

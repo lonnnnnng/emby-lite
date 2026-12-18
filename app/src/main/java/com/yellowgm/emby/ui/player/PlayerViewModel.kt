@@ -17,6 +17,11 @@ import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.ThumbnailFrame
 import com.yellowgm.emby.data.ThumbnailSet
+import com.yellowgm.emby.data.TrackOption
+import com.yellowgm.emby.data.isEmbeddedPgs
+import com.yellowgm.emby.data.offline.OfflineDownloads
+import com.yellowgm.emby.data.preferredLanguageTrack
+import com.yellowgm.emby.data.toTrackOption
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -32,6 +37,7 @@ internal class PlayerViewModel(
     private val repository: EmbyRepository,
     private var itemId: String,
     private var sourceId: String? = null,
+    private val offlineDownloads: OfflineDownloads? = null,
 ) : ViewModel() {
 
     data class UiState(
@@ -111,8 +117,8 @@ internal class PlayerViewModel(
             reload(forceTranscode = repository.shouldForceTranscode())
             viewModelScope.launch {
                 repository.session.collect { session ->
-                    val handle = _state.value.handle ?: pending?.handle
-                    if (handle != null && !samePlaybackIdentity(handle.session, session)) {
+                    val owner = (_state.value.handle ?: pending?.handle)?.session
+                    if (owner != null && !samePlaybackIdentity(owner, session)) {
                         stopPlayback()
                         _state.value = _state.value.copy(error = "账号或线路已变化，请重新打开播放器")
                     }
@@ -145,6 +151,10 @@ internal class PlayerViewModel(
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             try {
+                if (offlineDownloads != null) {
+                    openOffline(requestId, offlineDownloads)
+                    return@launch
+                }
                 val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId, session).also { item = it }
                 diagnostics.record("协商播放 转码=$forceTranscode")
@@ -180,6 +190,43 @@ internal class PlayerViewModel(
                 }
             }
         }
+    }
+
+    private suspend fun openOffline(requestId: Long, downloads: OfflineDownloads) {
+        val (task, file) = downloads.playback(itemId)
+        val audio = task.streams.filter { it.type == "Audio" }.mapIndexed { index, stream -> stream.toTrackOption(index + 1) }
+        val subtitles = task.streams.filter { it.type == "Subtitle" }.mapIndexed { index, stream -> stream.toTrackOption(index + 1) }
+        val selectable = subtitles.filter { it.isText || it.isEmbeddedPgs(task.container, false, false) }
+        val prefs = repository.playbackPrefs.value
+        val video = task.streams.firstOrNull { it.type == "Video" }
+        val plan = PlaybackPlan(
+            itemId = task.itemId,
+            title = task.title,
+            url = android.net.Uri.fromFile(file).toString(),
+            isHls = false,
+            transcode = false,
+            mediaSourceId = task.sourceId,
+            playSessionId = null,
+            startPositionMs = task.positionMs,
+            durationMs = task.durationMs,
+            videoLabel = task.version,
+            audioTracks = audio,
+            subtitleTracks = subtitles,
+            initialAudioIndex = preferredLanguageTrack(audio, prefs.audioLanguage, TrackOption::language)?.index,
+            defaultSubtitleIndex = preferredLanguageTrack(selectable, prefs.subtitleLanguage, TrackOption::language)?.index
+                ?: selectable.firstOrNull { it.isDefault }?.index,
+            container = task.container,
+            videoWidth = video?.width,
+            videoHeight = video?.height,
+            isOffline = true,
+        )
+        // long：本地会话只保存已实际开播的进度。文件加载失败时保留之前的续播点。
+        val handle = PlaybackHandle(requestId, plan, null) { position, finished ->
+            if (finished && startedHandleId == requestId) downloads.savePosition(task.id, offlinePosition(plan, position))
+        }
+        pending?.discard()
+        pending = PreparedPlayback(handle)
+        openPending()
     }
 
     private fun loadEpisodeQueue(detail: EmbyItem, session: Session) {
@@ -265,10 +312,16 @@ internal class PlayerViewModel(
     }
 
     private fun onPlayerError(handle: PlaybackHandle, error: Throwable? = null) {
-        if (_state.value.handle !== handle || handle.isFinished || handle.plan.itemId != itemId) return
+        if (_state.value.handle !== handle || handle.isFinished) return
         // long：异常信息可能包含媒体 URL 或 api_key，只记固定错误码和异常类型。
         android.util.Log.e("EmbyDebug", "player error type=${error?.javaClass?.simpleName ?: "unknown"}")
         val plan = handle.plan
+        if (plan.isOffline) {
+            closeActivePlayback()
+            _state.value = _state.value.copy(error = "无法播放这个本地文件")
+            return
+        }
+        if (plan.itemId != itemId) return
         if (plan.transcode || forceTranscodeNext) {
             closeActivePlayback()
             _state.value = _state.value.copy(error = "播放失败：服务器转码也未能返回可播放的视频流")
@@ -281,10 +334,11 @@ internal class PlayerViewModel(
         reload(forceTranscode = true)
     }
 
-    suspend fun thumbnailSet(handle: PlaybackHandle): ThumbnailSet = repository.thumbnailSet(handle.session, handle.plan)
+    suspend fun thumbnailSet(handle: PlaybackHandle): ThumbnailSet =
+        repository.thumbnailSet(requireNotNull(handle.session), handle.plan)
 
     fun thumbnailUrl(handle: PlaybackHandle, frame: ThumbnailFrame): String =
-        repository.thumbnailUrl(handle.session, handle.plan, frame)
+        repository.thumbnailUrl(requireNotNull(handle.session), handle.plan, frame)
 
     fun setForeground(visible: Boolean, inPictureInPicture: Boolean) {
         foreground = visible || inPictureInPicture
@@ -294,12 +348,13 @@ internal class PlayerViewModel(
     }
 
     fun playEpisode(episode: EmbyItem) {
-        if (stopped || switchingEpisode || episode.id == itemId) return
+        if (offlineDownloads != null || stopped || switchingEpisode || episode.id == itemId) return
         switchingEpisode = true
         val prepared = preloaded?.takeIf {
             it.handle.plan.itemId == episode.id && it.prefs == repository.playbackPrefs.value &&
-                repository.allowsEpisodePreload(it.handle.session) &&
-                samePlaybackIdentity(it.handle.session, repository.session.value)
+                it.handle.session?.let { owner ->
+                    repository.allowsEpisodePreload(owner) && samePlaybackIdentity(owner, repository.session.value)
+                } == true
         }
         if (prepared != null) preloaded = null
         cancelPreload()
@@ -312,7 +367,7 @@ internal class PlayerViewModel(
             selectedAudioIndex = null, selectedSubtitleIndex = null, resumePositionMs = null,
         )
         if (prepared != null) {
-            prepared.episode?.let { loadEpisodeQueue(it, prepared.handle.session) }
+            prepared.episode?.let { loadEpisodeQueue(it, requireNotNull(prepared.handle.session)) }
             pending?.discard()
             pending = prepared
             openPending()
@@ -367,9 +422,14 @@ internal class PlayerViewModel(
                 if (_state.value.handle !== handle || handle.isFinished) return
                 if (state == Player.STATE_READY && startedHandleId != handle.id) {
                     startedHandleId = handle.id
-                    viewModelScope.launch { repository.reportStart(handle.session, handle.plan, player.currentPosition) }
+                    handle.session?.let { owner ->
+                        viewModelScope.launch { repository.reportStart(owner, handle.plan, player.currentPosition) }
+                    }
                 }
-                if (state == Player.STATE_ENDED) advanceIfEnded()
+                if (state == Player.STATE_ENDED) {
+                    if (handle.plan.isOffline) reportProgress(handle, player)
+                    else advanceIfEnded()
+                }
                 if (state == Player.STATE_IDLE && player.playerError == null && startedHandleId == handle.id) {
                     viewModelScope.launch {
                         yield()
@@ -410,9 +470,17 @@ internal class PlayerViewModel(
 
     private fun reportProgress(handle: PlaybackHandle, player: ExoPlayer) {
         val position = player.currentPosition
+        val owner = handle.session
+        if (owner == null) {
+            offlineDownloads?.savePosition(itemId, offlinePosition(handle.plan, position))
+            return
+        }
         val paused = !player.playWhenReady
-        viewModelScope.launch { repository.reportProgress(handle.session, handle.plan, position, paused) }
+        viewModelScope.launch { repository.reportProgress(owner, handle.plan, position, paused) }
     }
+
+    private fun offlinePosition(plan: PlaybackPlan, position: Long): Long =
+        if (plan.durationMs > 0 && position >= plan.durationMs - 1_000) 0 else position.coerceAtLeast(0)
 
     private fun advanceIfEnded() {
         val player = _state.value.player ?: return
@@ -425,6 +493,7 @@ internal class PlayerViewModel(
     fun moveEpisode(forward: Boolean, ended: Boolean = false) {
         val queue = episodeQueue ?: return
         val handle = _state.value.handle ?: return
+        val owner = handle.session ?: return
         val player = _state.value.player ?: return
         val current = item?.takeIf { it.id == handle.plan.itemId } ?: return
         if (stopped || switchingEpisode || episodeMoveJob?.isActive == true) return
@@ -433,7 +502,7 @@ internal class PlayerViewModel(
                 // long：自然结束的调用来自播放器回调，等当前事件派发完成再替换播放会话。
                 yield()
                 val neighbor = queue.adjacent(current, forward)
-                if (_state.value.handle !== handle || handle.isFinished || !samePlaybackIdentity(handle.session, repository.session.value)) return@launch
+                if (_state.value.handle !== handle || handle.isFinished || !samePlaybackIdentity(owner, repository.session.value)) return@launch
                 if (ended && (player.playbackState != Player.STATE_ENDED || !player.playWhenReady)) return@launch
                 neighbor?.let(::playEpisode)
             } catch (cancelled: CancellationException) {
@@ -445,8 +514,9 @@ internal class PlayerViewModel(
     }
 
     private fun maybePreloadNext(handle: PlaybackHandle, player: ExoPlayer) {
+        val owner = handle.session ?: return
         val prefs = repository.playbackPrefs.value
-        if (!prefs.options.preloadNextEpisode || !repository.allowsEpisodePreload(handle.session)) {
+        if (!prefs.options.preloadNextEpisode || !repository.allowsEpisodePreload(owner)) {
             if (preloadJob != null || preloaded != null) cancelPreload()
             return
         }
@@ -463,13 +533,13 @@ internal class PlayerViewModel(
             var cached: PrefetchedEpisode? = null
             try {
                 val next = queue.adjacent(current, forward = true) ?: return@launch
-                val detail = repository.item(next.id, handle.session)
-                val plan = repository.resolvePlayback(detail, forceTranscode = false, session = handle.session, prefs = prefs)
-                val target = makeHandle(++nextPreparedId, handle.session, plan).also { candidate = it }
+                val detail = repository.item(next.id, owner)
+                val plan = repository.resolvePlayback(detail, forceTranscode = false, session = owner, prefs = prefs)
+                val target = makeHandle(++nextPreparedId, owner, plan).also { candidate = it }
                 if (!NextEpisodeCache.supports(target)) return@launch
                 cached = NextEpisodeCache.write(context, target, repository.streamClient(), diagnostics)
                 if (cached != null && _state.value.handle === handle && repository.playbackPrefs.value == prefs &&
-                    samePlaybackIdentity(handle.session, repository.session.value)
+                    samePlaybackIdentity(owner, repository.session.value)
                 ) {
                     preloaded = PreparedPlayback(target, cached, detail, prefs)
                     candidate = null

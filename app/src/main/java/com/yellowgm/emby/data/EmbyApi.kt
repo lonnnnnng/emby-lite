@@ -676,7 +676,7 @@ class EmbyApi(
         session: Session,
         itemId: String,
         // long：详情页一次读取所需字段，多版本统计可只请求媒体源。
-        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated",
+        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload",
         bounded: Boolean = false,
     ): EmbyItem {
         val request = Request.Builder()
@@ -693,6 +693,19 @@ class EmbyApi(
             .get()
             .build()
         return decode(request, EmbyItem.serializer(), bounded)
+    }
+
+    internal fun originalDownloadRequest(session: Session, itemId: String, sourceId: String): Request {
+        // long：合并版本需要同时指定详情条目和片源 ID，只传条目会下载默认版本。
+        val target = normalizeBase(session.serverUrl).toHttpUrl().newBuilder()
+            .addPathSegment("Items")
+            .addPathSegment(itemId)
+            .addPathSegment("Download")
+            .addQueryParameter("mediaSourceId", sourceId)
+            .build()
+        return Request.Builder().url(target).header("Accept-Encoding", "identity")
+            .apply { identityHeaders(session).forEach { (key, value) -> header(key, value) } }
+            .build()
     }
 
     suspend fun playbackInfo(

@@ -15,6 +15,7 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 | 聚合视界 | 按已保存账号汇总继续观看、收藏和媒体库，支持按来源筛选和单区重试。顶部搜索默认查询所有对聚合可见的服务器，并按来源展示。打开条目时先激活对应账号。 |
 | 服务器与设置 | 支持局域网查找、手动登录、多账号切换、备用线路和连接诊断。线路可单独或一起测速，验证同一 Emby Server ID，并可启用按顺序启动回退。服务器页可先连接地址再登录，长按卡片管理账号资料、聚合显示和播放选项，查看媒体库统计与观看记录。可配置启动页、首页区块、外观、媒体展示和播放偏好。 |
 | 播放 | 支持直连与服务端转码、续播、播放列表、上下集切换和自然播完后连播。播放列表打开时定位当前集，也可从「更多」将片源交给设备上兼容的外部播放器。 |
+| 离线下载 | 在电影或单集的「更多操作」中下载所选原文件版本，在「设置 → 离线下载」管理。支持单任务后台排队、仅 Wi-Fi、暂停、续传、重试、取消和删除。「已完成」可断网播放，播放位置保存在本机。 |
 | 轨道与字幕 | 开播时可应用首选音频与字幕语言，播放中可切换音轨或字幕。字幕支持直连 MKV 内嵌 PGS、内嵌文本轨、Emby 提供的文本字幕和通过系统文件选择器添加的本地字幕。 |
 | 播放控制 | 支持全屏填充、系统画中画、锁定控制、视频截图、播放统计、章节、定时暂停和手动跳过片头。可选中央播放／暂停和两侧快退／快进按钮，长按后可横滑调节临时倍速。服务器提供预览图时可显示进度缩略图。横屏可选择显示时间、电量与应用接收速率，竖屏使用系统状态栏。 |
 
@@ -31,6 +32,7 @@ PGS 字幕可用于内核能解码的直连 MKV。弹幕入口当前显示暂不
 1. 在 App 中填写自己的服务器地址和 Emby 用户名、密码。地址带上实际端口和反向代理路径，例如 `http://emby.local:8096` 或 `https://media.example.com/emby`。
 2. 登录后默认进入首页，选择媒体库、续播或搜索。启动页可改为聚合视界或服务器列表。已有账号可在「服务器」页切换。
 3. 添加其他 Emby 账号时，点「服务器」右上角的加号。可以粘贴完整 URL，也可以分开填写地址、端口和路径。连接检测通过后填写显示名称和登录凭据。
+4. 下载完成后，可以在「设置 → 离线下载」或登录页的「离线下载」打开文件。系统结束进程或用户强制停止 App 后，未完成任务会保留已下载的部分，可手动继续。
 
 如果 Emby 跑在开发机上，且已将服务映射到宿主机的 8096 端口，USB 真机可以通过 ADB 转发访问。
 
@@ -51,7 +53,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 | HTTP | `EmbyApi` 通过 OkHttp 4.12.0 调用 Emby REST，使用 kotlinx.serialization 解析；主 HTTP 客户端包含并发限制、GET/HEAD 的有限重试和 DNS 回退。 |
 | 播放 | Media3 ExoPlayer 1.4.1，带 HLS 模块。网络媒体使用基于应用 OkHttp 客户端的媒体数据源，本地字幕通过 Android 文件 URI 读入。 |
 | 图片 | Coil 3.4.0 加载服务器海报、背景图和人物图。首页和详情可使用主题底色、头图取色或模糊背景图。 |
-| 本地存储 | DataStore Preferences 保存账号与偏好。账号凭据含令牌和用于重登的密码，由 Android Keystore 的 AES-256-GCM 密钥加密。兼容旧账号数据迁移。 |
+| 本地存储 | DataStore Preferences 保存账号与偏好。账号凭据含令牌和用于重登的密码，由 Android Keystore 的 AES-256-GCM 密钥加密。兼容旧账号数据迁移。离线文件及其任务索引使用应用私有目录，由 `dataSync` 前台服务下载。 |
 | 构建 | AGP 8.13.2、Gradle Wrapper 8.14.3、Java/JVM 目标 17。compileSdk 和 targetSdk 均为 36，Release 启用 R8 和资源压缩。 |
 
 主要入口在 [AppContainer](app/src/main/java/com/yellowgm/emby/di/AppContainer.kt)、[EmbyApi](app/src/main/java/com/yellowgm/emby/data/EmbyApi.kt)、[EmbyRepository](app/src/main/java/com/yellowgm/emby/data/EmbyRepository.kt)、[SessionStore](app/src/main/java/com/yellowgm/emby/data/SessionStore.kt)、[导航](app/src/main/java/com/yellowgm/emby/ui/EmbyNavHost.kt)和[播放器](app/src/main/java/com/yellowgm/emby/ui/player/PlayerScreen.kt)。依赖版本见 [Gradle version catalog](gradle/libs.versions.toml)。
@@ -84,6 +86,10 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 5. **连播下一集**。当前集自然播完后，播放器服务连播下一集，后台播放时亦如此。启用预加载后，当前集临近片尾且缓冲充足时，为下一集协商直连播放并缓存最多 2 MiB 的文件开头。切到匹配的下一集会使用这份播放计划和缓存。转码、HLS 和第三方直链走常规播放路径。
 
 服务器具备相关元数据时，从详情或 PlaybackInfo 的 Chapters 读取 IntroStart 和 IntroEnd。自动跳过片头需要两个有效标记。章节列表展示可定位的普通章节，按原始章节索引请求 `GET /Items/{itemId}/Images/Chapter/{index}`。搜索开启画质标签时在原 Items 请求中附加 MediaStreams。进度缩略图通过 `GET /Items/{itemId}/ThumbnailSet` 获取预览索引，再按媒体源和时间戳从 `GET /Items/{itemId}/Images/Thumbnail` 获取单帧。
+
+### 离线下载
+
+使用任务所属账号读取条目的 `CanDownload` 和 `MediaSources`，再请求 `GET /Items/{itemId}/Download?mediaSourceId={sourceId}`。首版下载服务器的原始文件。续传时用 `Range` 和强 ETag 的 `If-Range` 校验版本、起始字节与总长度。文件写完才进入「已完成」，内置播放器直接读取本地文件并保存本地进度。字幕可使用设备支持的内嵌轨或手动导入的本地字幕。
 
 ## 本地开发与验证
 
