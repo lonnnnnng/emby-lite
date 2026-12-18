@@ -1,9 +1,6 @@
 package com.yellowgm.emby.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -14,8 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import com.yellowgm.emby.ui.common.MediaCover
-import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.LibraryCounts
 import com.yellowgm.emby.data.StoredAccount
@@ -27,9 +22,6 @@ import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 internal enum class ServerAction(val title: String, val icon: ImageVector) {
     ROUTES("服务器线路", Icons.Filled.Share),
@@ -49,13 +41,12 @@ internal fun ServerActionDialog(
     repository: EmbyRepository,
     account: StoredAccount,
     action: ServerAction,
-    onOpenDetail: (EmbyItem) -> Unit,
     onClose: () -> Unit,
 ) {
     when (action) {
         ServerAction.EDIT -> ServerConnectionDialog(repository, account, onClose)
         ServerAction.COUNTS -> ServerCountsDialog(repository, account.id, onClose)
-        ServerAction.HISTORY -> ServerHistoryDialog(repository, account.id, onOpenDetail, onClose)
+        ServerAction.HISTORY -> Unit
         ServerAction.ICON, ServerAction.ALIAS, ServerAction.PRIVACY, ServerAction.PLAYBACK, ServerAction.PASSWORD ->
             ServerEditActionDialog(repository, account, action, onClose)
         ServerAction.REMOVE, ServerAction.ROUTES -> Unit
@@ -220,94 +211,5 @@ private fun ServerCountsDialog(repository: EmbyRepository, accountId: String, on
         },
         dismissButton = { if (error != null) TextButton(onClick = { retry++ }) { Text("重试") } },
         confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
-    )
-}
-
-@Composable
-private fun ServerHistoryDialog(
-    repository: EmbyRepository,
-    accountId: String,
-    onOpenDetail: (EmbyItem) -> Unit,
-    onClose: () -> Unit,
-) {
-    var entries by remember { mutableStateOf<List<EmbyItem>>(emptyList()) }
-    var pageOffset by remember { mutableIntStateOf(0) }
-    var nextOffset by remember { mutableIntStateOf(0) }
-    var retry by remember { mutableIntStateOf(0) }
-    var hasMore by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var opening by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val formatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm") }
-    LaunchedEffect(accountId, pageOffset, retry) {
-        loading = true
-        error = null
-        try {
-            val result = repository.serverWatchHistory(accountId, pageOffset)
-            val added = result.items.filter { it.id.isNotBlank() && entries.none { existing -> existing.id == it.id } }
-            entries = entries + added.distinctBy(EmbyItem::id)
-            nextOffset = pageOffset + result.items.size
-            hasMore = added.isNotEmpty() && nextOffset < result.totalRecordCount
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = failure.userMessage()
-        } finally {
-            loading = false
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = { if (!opening) onClose() }, title = { Text("观看记录") },
-        text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(entries, key = EmbyItem::id) { entry ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !opening) {
-                            scope.launch {
-                                opening = true
-                                try {
-                                    if (repository.activateForOpen(accountId)) {
-                                        onClose()
-                                        onOpenDetail(entry)
-                                    } else error = "无法打开此账号的媒体，请检查连接或重新登录"
-                                } finally {
-                                    opening = false
-                                }
-                            }
-                        }.padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MediaCover(entry, repository.posterUrl(entry, maxHeight = 120, accountId = accountId),
-                            Modifier.size(width = 42.dp, height = 60.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(entry.seriesName ?: entry.name, style = MaterialTheme.typography.bodyLarge)
-                            if (entry.seriesName != null) Text(
-                                listOfNotNull(entry.episodeLabel, entry.name).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            entry.userData?.lastPlayedDate?.let { stored ->
-                                val date = runCatching { OffsetDateTime.parse(stored).atZoneSameInstant(ZoneId.systemDefault()).format(formatter) }.getOrNull()
-                                if (date != null) Text(date, style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-                item {
-                    when {
-                        loading || opening -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        error != null -> {
-                            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { retry++ }) { Text("重试") }
-                        }
-                        entries.isEmpty() -> Text("暂无观看记录")
-                        hasMore -> TextButton(onClick = { pageOffset = nextOffset }) { Text("加载更多") }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(enabled = !opening, onClick = onClose) { Text("关闭") } },
     )
 }

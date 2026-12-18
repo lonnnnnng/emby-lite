@@ -54,7 +54,11 @@ internal fun lastUseLabel(at: Long, today: LocalDate = LocalDate.now(), zone: Zo
 }
 
 @Composable
-internal fun ServersScreen(repository: EmbyRepository, onOpenDetail: (EmbyItem) -> Unit) {
+internal fun ServersScreen(
+    repository: EmbyRepository,
+    onOpenDetail: (EmbyItem) -> Unit,
+    onOpenHistory: (String) -> Unit,
+) {
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
@@ -123,6 +127,7 @@ internal fun ServersScreen(repository: EmbyRepository, onOpenDetail: (EmbyItem) 
                                 repository.clearAuthError()
                             }
                             ServerAction.REMOVE -> removeTarget = account
+                            ServerAction.HISTORY -> onOpenHistory(account.id)
                             else -> selectedAction = account.id to action
                         }
                     },
@@ -149,7 +154,7 @@ internal fun ServersScreen(repository: EmbyRepository, onOpenDetail: (EmbyItem) 
     if (addServer) ServerConnectionDialog(repository, onClose = { addServer = false })
     selectedAction?.let { (accountId, action) ->
         accounts.firstOrNull { it.id == accountId }?.let { account ->
-            ServerActionDialog(repository, account, action, onOpenDetail, onClose = { selectedAction = null })
+            ServerActionDialog(repository, account, action, onClose = { selectedAction = null })
         }
     }
 

@@ -1,6 +1,7 @@
 package com.yellowgm.emby.ui.accounts
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -18,5 +19,31 @@ class ServerAddressTest {
         assertThrows(IllegalArgumentException::class.java) { serverAddress("localhost", "65536", "") }
         assertThrows(IllegalArgumentException::class.java) { serverAddress("https://name:secret@example.com", "", "") }
         assertThrows(IllegalArgumentException::class.java) { serverAddress("https://example.com?token=sample", "", "") }
+    }
+
+    @Test
+    fun splitAndRebuildPreservesProtocolPortProxyPathAndIpv6() {
+        listOf(
+            "https://media.example.com:8443/proxy/emby" to "https://media.example.com:8443/proxy/emby",
+            "https://media.example.com/proxy/emby" to "https://media.example.com/proxy/emby",
+            "http://127.0.0.1:8096/emby" to "http://127.0.0.1:8096/emby",
+            "http://[::1]:8096/emby" to "http://[::1]:8096/emby",
+        ).forEach { (input, expected) ->
+            val split = splitServerAddress(input)
+            assertEquals(expected, serverAddress(split.address, split.port, ""))
+        }
+    }
+
+    @Test
+    fun reportsConnectionErrorsAgainstTheirOwnFields() {
+        val errors = validateServerConnection("", "65536", "", "")
+        assertEquals("请输入服务器地址", errors.address)
+        assertEquals("端口须为 1–65535", errors.port)
+        assertEquals("请输入账号", errors.username)
+        assertEquals("请输入密码", errors.password)
+
+        val passwordOptional = validateServerConnection("localhost", "", "emby", "", requirePassword = false)
+        assertNull(passwordOptional.password)
+        assertNull(passwordOptional.port)
     }
 }

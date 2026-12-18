@@ -1,27 +1,16 @@
 package com.yellowgm.emby.ui.accounts
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StoredAccount
@@ -56,44 +45,31 @@ internal fun serverAddress(address: String, port: String, path: String): String 
 
 @Composable
 internal fun ServerConnectionDialog(repository: EmbyRepository, account: StoredAccount? = null, onClose: () -> Unit) {
-    val endpoint = account?.serverUrl?.toHttpUrlOrNull()
-    val origin = endpoint?.resolve("/")?.newBuilder()?.port(if (endpoint.isHttps) 443 else 80)?.build()
-    var address by remember { mutableStateOf(origin?.toString()?.trimEnd('/').orEmpty()) }
-    var port by remember { mutableStateOf(endpoint?.port?.takeIf { it != origin?.port }?.toString().orEmpty()) }
-    var path by remember { mutableStateOf(endpoint?.encodedPath?.trim('/').orEmpty()) }
-    var probe by remember { mutableStateOf<EmbyRepository.ServerProbe?>(null) }
-    var alias by remember { mutableStateOf(account?.alias.orEmpty()) }
-    var username by remember { mutableStateOf(account?.userName.orEmpty()) }
-    var password by remember { mutableStateOf("") }
+    val initial = remember(account?.id) { splitServerAddress(account?.serverUrl.orEmpty()) }
+    var address by remember(account?.id) { mutableStateOf(initial.address) }
+    var port by remember(account?.id) { mutableStateOf(initial.port) }
+    var alias by remember(account?.id) { mutableStateOf(account?.alias.orEmpty()) }
+    var username by remember(account?.id) { mutableStateOf(account?.userName.orEmpty()) }
+    // long：编辑直接使用已保存的凭据，用户可显式查看或清空，避免空输入被悄悄替换回旧密码。
+    var password by remember(account?.id) { mutableStateOf(account?.password.orEmpty()) }
+    var fields by remember { mutableStateOf(ConnectionErrors()) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val adding = account == null
-    val credentials = probe != null || !adding
 
     fun submit() {
         if (busy) return
-        if (credentials && username.isBlank()) {
-            error = "请输入用户名"
-            return
-        }
+        fields = validateServerConnection(address, port, username, password, requirePassword = false)
+        if (!fields.isEmpty) return
         focus.clearFocus()
         error = null
         busy = true
         scope.launch {
             try {
-                val checked = probe ?: repository.probeServer(serverAddress(address, port, path))
-                if (adding && probe == null) {
-                    probe = checked
-                    alias = checked.info.serverName.orEmpty()
-                } else {
-                    val pass = password.ifEmpty {
-                        account?.password?.takeIf { account.serverUrl == checked.url && account.userName == username.trim() }.orEmpty()
-                    }
-                    repository.saveLogin(checked, username, pass, alias, account?.id)
-                    onClose()
-                }
+                val probe = repository.probeServer(serverAddress(address, port, ""))
+                repository.saveLogin(probe, username, password, alias.takeIf { account != null }, account?.id)
+                onClose()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -104,68 +80,38 @@ internal fun ServerConnectionDialog(repository: EmbyRepository, account: StoredA
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onClose() },
-        title = { Text(if (!adding) "编辑服务器" else if (credentials) "登录服务器" else "连接服务器") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (credentials) {
-                    OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), enabled = !busy,
-                        label = { Text("显示名称") }, singleLine = true)
+    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 16.dp).imePadding(),
+            shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.heightIn(max = 720.dp).padding(24.dp)) {
+                Text(if (account == null) "添加服务器" else "编辑服务器", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(20.dp))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ServerConnectionFields(
+                        address, { address = it; fields = fields.copy(address = null); error = null },
+                        port, { port = it; fields = fields.copy(port = null); error = null },
+                        username, { username = it; fields = fields.copy(username = null); error = null },
+                        password, { password = it; fields = fields.copy(password = null); error = null },
+                        fields, !busy, ::submit,
+                    )
+                    if (account != null) ConnectionTextField(alias, { alias = it }, "显示名称（可选）", !busy)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                 }
-                if (!credentials || !adding) {
-                    OutlinedTextField(address, { address = it; error = null }, Modifier.fillMaxWidth(),
-                        enabled = !busy, label = { Text("服务器地址") }, placeholder = { Text("http://192.168.1.100") },
-                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(port, { port = it; error = null }, Modifier.weight(0.8f),
-                            enabled = !busy, label = { Text("端口") }, placeholder = { Text("8096") },
-                            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                        OutlinedTextField(path, { path = it; error = null }, Modifier.weight(1.2f),
-                            enabled = !busy, label = { Text("路径（可选）") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, androidx.compose.ui.Alignment.End)) {
+                    TextButton(onClick = onClose, enabled = !busy) { Text("取消") }
+                    Button(onClick = ::submit, enabled = !busy, shape = RoundedCornerShape(12.dp)) {
+                        if (busy) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (busy) "正在连接…" else if (account == null) "连接" else "保存")
                     }
                 }
-                if (credentials) {
-                    OutlinedTextField(username, { username = it; error = null }, Modifier.fillMaxWidth(),
-                        enabled = !busy, label = { Text("用户名") }, singleLine = true)
-                    ServerPasswordField(password, { password = it; error = null }, "密码", !busy)
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-        },
-        dismissButton = {
-            TextButton(
-                enabled = !busy,
-                onClick = {
-                    if (adding && probe != null) {
-                        probe = null
-                        password = ""
-                        error = null
-                    } else onClose()
-                },
-            ) { Text(if (adding && probe != null) "上一步" else "取消") }
-        },
-        confirmButton = {
-            Button(enabled = !busy, onClick = ::submit) {
-                Text(if (!adding) "保存" else if (credentials) "登录" else "连接")
-            }
-        },
-    )
-}
-
-@Composable
-internal fun ServerPasswordField(value: String, onChange: (String) -> Unit, label: String, enabled: Boolean) {
-    var visible by remember { mutableStateOf(false) }
-    OutlinedTextField(
-        value, onChange, Modifier.fillMaxWidth(), enabled = enabled,
-        label = { Text(label) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = { TextButton(enabled = enabled, onClick = { visible = !visible }) { Text(if (visible) "隐藏" else "显示") } },
-    )
+        }
+    }
 }

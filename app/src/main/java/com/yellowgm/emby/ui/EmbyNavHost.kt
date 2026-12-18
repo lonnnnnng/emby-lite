@@ -73,6 +73,7 @@ import com.yellowgm.emby.ui.theme.SystemBarAppearance
 import com.yellowgm.emby.ui.settings.SettingsScreen
 import com.yellowgm.emby.ui.settings.SettingsPage
 import com.yellowgm.emby.ui.settings.ServersScreen
+import com.yellowgm.emby.ui.settings.ServerHistoryScreen
 import java.net.URLEncoder
 
 object Routes {
@@ -83,9 +84,11 @@ object Routes {
     const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
     const val SETTINGS = "settings"
     const val SERVERS = "servers"
+    const val SERVER_HISTORY = "servers/{accountId}/history"
     const val SEARCH = "search?aggregate={aggregate}"
 
     fun search(aggregate: Boolean = false) = "search?aggregate=$aggregate"
+    fun serverHistory(accountId: String) = "servers/${encodeArgument(accountId)}/history"
     const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
     const val PERSON = "person/{personId}?name={name}"
@@ -283,11 +286,25 @@ private fun AppDestinations(
             }
         }
         composable(Routes.SERVERS) {
-            ServersScreen(repository, onOpenDetail = openDetail)
+            ServersScreen(
+                repository,
+                onOpenDetail = openDetail,
+                onOpenHistory = { accountId -> navController.navigate(Routes.serverHistory(accountId)) },
+            )
+        }
+        composable(
+            route = Routes.SERVER_HISTORY,
+            arguments = listOf(navArgument("accountId") { type = NavType.StringType }),
+        ) { entry ->
+            ServerHistoryScreen(
+                repository = repository,
+                accountId = entry.arguments?.getString("accountId").orEmpty(),
+                onBack = { navController.popBackStack() },
+                onOpenDetail = openDetail,
+            )
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {},
-                onServers = { selectTab(Routes.SERVERS) })
+            SettingsScreen(repository, onOpen = { navController.navigate(it.route) }, onBack = {})
         }
         SettingsPage.entries.forEach { page ->
             composable(page.route) {

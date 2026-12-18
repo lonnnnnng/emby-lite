@@ -56,7 +56,6 @@ internal fun SettingsScreen(
     page: SettingsPage? = null,
     onBack: () -> Unit,
     onOpen: (SettingsPage) -> Unit = {},
-    onServers: () -> Unit = {},
 ) {
     Scaffold(
         topBar = { HillsTopBar(page?.title ?: "设置", onBack.takeIf { page != null }) },
@@ -66,7 +65,7 @@ internal fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = if (page == null) 96.dp else 24.dp),
         ) {
             when (page) {
-                null -> SettingsIndex(repository, onOpen, onServers)
+                null -> SettingsIndex(repository, onOpen)
                 SettingsPage.THEME -> ThemeOptions()
                 SettingsPage.LIBRARIES -> MediaOptions(repository)
                 SettingsPage.INTERACTION -> InteractionOptions(repository)
@@ -78,19 +77,12 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> Unit, onServers: () -> Unit) {
-    val session by repository.session.collectAsStateWithLifecycle()
-    val accounts by repository.accounts.collectAsStateWithLifecycle()
-    val account = accounts.firstOrNull { it.isActiveFor(session) }
+private fun SettingsIndex(repository: EmbyRepository, onOpen: (SettingsPage) -> Unit) {
     val context = LocalContext.current
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
     Spacer(Modifier.height(10.dp))
-    HillsGroup {
-        SettingsLink(Icons.Outlined.AccountCircle, "账号",
-            listOfNotNull(account?.displayName ?: session?.userName, session?.serverName).joinToString(" · "), onServers)
-    }
     HillsSectionTitle("通用")
     HillsGroup {
         SettingsLink(Icons.Outlined.Settings, SettingsPage.THEME.title) { onOpen(SettingsPage.THEME) }
