@@ -33,11 +33,15 @@ import com.yellowgm.emby.data.ServerRoute
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.ui.common.HillsTopBar
+import com.yellowgm.emby.ui.common.HillsToggleRow
 import com.yellowgm.emby.ui.common.userMessage
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 internal fun StoredAccount.isActiveFor(session: Session?): Boolean =
@@ -62,6 +66,7 @@ internal fun ServersScreen(
     val session by repository.session.collectAsStateWithLifecycle()
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
+    val startupFallbackAccount by repository.startupFallbackAccount.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var removeTarget by remember { mutableStateOf<StoredAccount?>(null) }
     var addServer by remember { mutableStateOf(false) }
@@ -160,6 +165,23 @@ internal fun ServersScreen(
 
     // long：线路切换、删除都会更新账号快照，弹窗始终从最新列表读取选中状态。
     accounts.firstOrNull { it.id == routeId }?.let { account ->
+        val probeResults = remember(account.id) { mutableStateMapOf<String?, EmbyRepository.RouteProbe>() }
+        val pendingProbes = remember(account.id) { mutableStateListOf<String?>() }
+        val enabled = !busy && routeAction == null
+        fun test(ids: List<String?>) {
+            if (pendingProbes.isNotEmpty()) return
+            pendingProbes.addAll(ids)
+            scope.launch {
+                try {
+                    // long：分开显示每条线路的结果，测速请求完成后仍保留原本的播放线路。
+                    coroutineScope {
+                        ids.map { id -> async { probeResults[id] = repository.testRoute(account.id, id) } }.awaitAll()
+                    }
+                } finally {
+                    pendingProbes.removeAll(ids.toSet())
+                }
+            }
+        }
         fun select(id: String?) {
             scope.launch {
                 routeAction = "switch"
@@ -182,7 +204,19 @@ internal fun ServersScreen(
                 onDismissRequest = { deleteRoute = null }, title = { Text("删除线路？") },
                 text = { Text(route.name) },
                 confirmButton = { TextButton(onClick = {
-                    scope.launch { repository.removeRoute(account.id, route.id) }
+                    scope.launch {
+                        routeAction = "delete"
+                        routeError = null
+                        try {
+                            repository.removeRoute(account.id, route.id)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            routeError = error.userMessage()
+                        } finally {
+                            routeAction = null
+                        }
+                    }
                     deleteRoute = null
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
                 dismissButton = { TextButton(onClick = { deleteRoute = null }) { Text("取消") } },
@@ -193,57 +227,48 @@ internal fun ServersScreen(
             title = { Text("线路管理 · ${account.displayName}") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()).imePadding()) {
-                    Text("主线路", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            account.serverUrl,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (account.activeRouteId == null) {
-                            Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
-                        } else {
-                            TextButton(enabled = !busy, onClick = { select(null) }) {
-                                Text("切换", style = MaterialTheme.typography.labelSmall)
-                            }
+                    HillsToggleRow("启动故障转移", account.routeFailoverEnabled, "启动时按顺序连接首条可用线路") {
+                        if (enabled) scope.launch { repository.setRouteFailover(account.id, it) }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("线路顺序", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                        TextButton(enabled = enabled && pendingProbes.isEmpty(), onClick = { test(listOf(null) + account.routes.map { it.id }) }) {
+                            Text("全部测速")
                         }
                     }
+                    if (startupFallbackAccount == account.id && account.isActiveFor(session)) {
+                        Text("启动时已切换到可用的备用线路", color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    RouteStatusRow("主线路", account.serverUrl, account.isActiveFor(session) && session?.serverUrl == account.serverUrl,
+                        enabled, null in pendingProbes, probeResults[null], { test(listOf(null)) }, { select(null) })
                     Spacer(Modifier.height(8.dp))
                     if (routeError != null) {
                         Text(routeError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.height(6.dp))
                     }
-                    account.routes.forEach { route ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(route.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    route.url,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                    account.routes.forEachIndexed { index, route ->
+                        HorizontalDivider(Modifier.padding(vertical = 5.dp))
+                        RouteStatusRow("${index + 2}. ${route.name}", route.url,
+                            account.isActiveFor(session) && session?.serverUrl == route.url,
+                            enabled, route.id in pendingProbes, probeResults[route.id], { test(listOf(route.id)) }, { select(route.id) })
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            if (account.routes.size > 1) {
+                                TextButton(enabled = enabled && index > 0, onClick = { scope.launch { repository.moveRoute(account.id, route.id, -1) } }) { Text("上移") }
+                                TextButton(enabled = enabled && index < account.routes.lastIndex, onClick = { scope.launch { repository.moveRoute(account.id, route.id, 1) } }) { Text("下移") }
                             }
-                            if (account.activeRouteId == route.id) {
-                                Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
-                            } else {
-                                TextButton(enabled = !busy, onClick = { select(route.id) }) {
-                                    Text("切换", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            IconButton(enabled = !busy, onClick = { deleteRoute = route }) {
-                                Icon(Icons.Filled.Delete, "删除线路", tint = MaterialTheme.colorScheme.error)
-                            }
+                            TextButton(enabled = enabled, onClick = { deleteRoute = route }) { Text("删除", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (routeAction != null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text(
-                            if (routeAction == "switch") "正在验证并切换线路…" else "正在验证并添加线路…",
+                            when (routeAction) {
+                                "switch" -> "正在验证并切换线路…"
+                                "delete" -> "正在删除线路…"
+                                else -> "正在验证并添加线路…"
+                            },
                             modifier = Modifier.padding(top = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -268,7 +293,7 @@ internal fun ServersScreen(
                 }
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = {
+                TextButton(enabled = enabled, onClick = {
                     if (newRouteUrl.isNotBlank()) {
                         scope.launch {
                             routeAction = "add"
@@ -277,7 +302,6 @@ internal fun ServersScreen(
                                 routeError = null
                                 newRouteName = ""
                                 newRouteUrl = ""
-                                routeId = null
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
@@ -313,6 +337,36 @@ internal fun ServersScreen(
                 TextButton(onClick = { removeTarget = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun RouteStatusRow(
+    label: String,
+    address: String,
+    active: Boolean,
+    enabled: Boolean,
+    testing: Boolean,
+    result: EmbyRepository.RouteProbe?,
+    onTest: () -> Unit,
+    onSwitch: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(address, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val status = when {
+                testing -> "测速中…"
+                result?.latencyMs != null -> "${result.latencyMs} ms"
+                else -> result?.message
+            }
+            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall,
+                color = if (!testing && result?.message != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary)
+        }
+        TextButton(enabled = enabled && !testing, onClick = onTest) { Text("测速") }
+        if (active) Text("使用中", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall)
+        else TextButton(enabled = enabled, onClick = onSwitch) { Text("切换") }
     }
 }
 

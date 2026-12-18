@@ -88,7 +88,9 @@ import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.ui.common.MediaCover
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.EmbyException
 import com.yellowgm.emby.data.MediaSource
+import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.data.preferredVersion
 import com.yellowgm.emby.data.versionLabel
@@ -108,6 +110,9 @@ import com.yellowgm.emby.ui.common.formatRuntime
 import com.yellowgm.emby.ui.common.progressFraction
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -141,9 +146,10 @@ internal fun mediaBitrateLabel(bitsPerSecond: Long): String {
     }
 }
 
-class DetailViewModel(
+internal class DetailViewModel(
     private val repository: EmbyRepository,
     private val itemId: String,
+    private val preferredEpisodeId: String?,
 ) : ViewModel() {
 
     data class UiState(
@@ -151,6 +157,11 @@ class DetailViewModel(
         val error: String? = null,
         val item: EmbyItem? = null,
         val children: List<EmbyItem> = emptyList(),
+        val seasons: List<DetailSeason> = emptyList(),
+        val selectedSeason: DetailSeason? = null,
+        val initialEpisodeId: String? = null,
+        val episodesLoading: Boolean = false,
+        val episodesError: String? = null,
         val similar: List<EmbyItem> = emptyList(),
         val attachments: List<com.yellowgm.emby.data.MediaAttachment> = emptyList(),
         val pendingActions: Set<DetailAction> = emptySet(),
@@ -161,6 +172,10 @@ class DetailViewModel(
     enum class DetailAction { FAVORITE, PLAYED, HIDE_RESUME }
 
     private var state = mutableStateOf(UiState())
+    private val seasonCache = mutableMapOf<String, List<EmbyItem>>()
+    private var detailJob: Job? = null
+    private var seasonJob: Job? = null
+    private var seasonRequest = 0
     val uiState: androidx.compose.runtime.State<UiState> get() = state
     var artworkTone by mutableStateOf<Pair<String, Color?>?>(null)
         private set
@@ -278,12 +293,15 @@ class DetailViewModel(
     }
 
     fun load() {
+        detailJob?.cancel()
+        seasonJob?.cancel()
+        seasonCache.clear()
         state.value = state.value.copy(loading = true, error = null)
-        viewModelScope.launch {
-            runCatching {
-                val item = repository.item(itemId)
+        detailJob = viewModelScope.launch {
+            try {
+                val session = repository.requireSession()
+                val item = repository.item(itemId, session)
                 val children = when (item.type) {
-                    "Series" -> repository.episodes(item.id)
                     "Season" -> repository.items(
                         parentId = item.id,
                         limit = 300,
@@ -295,22 +313,115 @@ class DetailViewModel(
                     ).items
                     else -> emptyList()
                 }
-                UiState(loading = false, item = item, children = children)
-            }.onSuccess { loaded ->
-                // long：先展示可播放的正片，附加内容和相似推荐独立返回，慢请求不阻塞选集。
-                state.value = loaded
+                state.value = UiState(loading = false, item = item, children = children, episodesLoading = item.type == "Series")
+                // long：头图和简介先展示，选集加载失败仍可浏览详情和独立返回的推荐。
+                if (item.type == "Series") launch { loadSeasonDirectory(session) }
                 launch {
-                    val similar = runCatching { repository.similar(itemId, limit = 12) }.getOrNull()
+                    val similar = optional { repository.similar(itemId, limit = 12) }
                     state.value = state.value.copy(similar = similar?.items.orEmpty().distinctBy { it.id })
                 }
                 launch {
-                    val extras = repository.attachments(itemId).filterNot { it.id.isNullOrBlank() }.distinctBy { it.id }
-                    state.value = state.value.copy(attachments = extras)
+                    val extras = optional { repository.attachments(itemId) }
+                    state.value = state.value.copy(attachments = extras.orEmpty().filterNot { it.id.isNullOrBlank() }.distinctBy { it.id })
                 }
-            }.onFailure {
-                state.value = state.value.copy(loading = false, error = it.userMessage())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                state.value = state.value.copy(loading = false, error = failure.userMessage())
             }
         }
+    }
+
+    fun selectSeason(season: DetailSeason) {
+        if (season == state.value.selectedSeason && state.value.episodesError == null) return
+        seasonJob?.cancel()
+        seasonJob = viewModelScope.launch { loadSeason(season, repository.requireSession()) }
+    }
+
+    fun retryEpisodes() {
+        val selected = state.value.selectedSeason
+        if (selected != null) {
+            selectSeason(selected)
+        } else {
+            seasonJob?.cancel()
+            seasonJob = viewModelScope.launch { loadSeasonDirectory(repository.requireSession()) }
+        }
+    }
+
+    private suspend fun loadSeasonDirectory(session: Session) {
+        state.value = state.value.copy(episodesLoading = true, episodesError = null)
+        try {
+            val (seasons, start) = coroutineScope {
+                val directory = async {
+                    try {
+                        detailSeasons(repository.seasons(itemId, session))
+                    } catch (error: EmbyException) {
+                        if (error.code !in setOf(400, 404, 405, 501)) throw error
+                        emptyList()
+                    }
+                }
+                val requested = async {
+                    preferredEpisodeId?.let { id -> optional { repository.item(id, session) } }
+                        ?.takeIf { it.isPlayable && it.seriesId == itemId }
+                }
+                val entries = directory.await()
+                val candidate = if (entries.isEmpty()) null else {
+                    requested.await()?.takeIf { seasonForEpisode(entries, it) != null }
+                        ?: optional { repository.resumableEpisode(itemId, session) }
+                            ?.takeIf { seasonForEpisode(entries, it) != null }
+                        ?: optional { repository.nextSeriesEpisode(itemId, session) }
+                            ?.takeIf { it.seriesId == itemId && seasonForEpisode(entries, it) != null }
+                }
+                entries to candidate
+            }
+            if (seasons.isEmpty()) {
+                // long：旧服务没有季目录时保留以整剧分集重建选集的入口。
+                loadLegacySeasons(session)
+                return
+            }
+            state.value = state.value.copy(seasons = seasons, initialEpisodeId = start?.id)
+            loadSeason(seasonForEpisode(seasons, start) ?: seasons.first(), session)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            state.value = state.value.copy(episodesLoading = false, episodesError = failure.userMessage())
+        }
+    }
+
+    private suspend fun loadLegacySeasons(session: Session) {
+        val grouped = groupSeasons(repository.episodes(itemId, session = session))
+        val seasons = grouped.map { (number, episodes) ->
+            val id = "legacy-season-${number ?: "unknown"}"
+            seasonCache[id] = episodes
+            DetailSeason(id, number, seasonName(number), episodes.size)
+        }
+        val target = selectPlayTarget(grouped.values.flatten(), preferredEpisodeId)
+        val selected = seasonForEpisode(seasons, target) ?: seasons.firstOrNull()
+        state.value = state.value.copy(seasons = seasons, selectedSeason = selected, initialEpisodeId = target?.id,
+            children = seasonCache[selected?.id].orEmpty(), episodesLoading = false)
+    }
+
+    private suspend fun loadSeason(season: DetailSeason, session: Session) {
+        val request = ++seasonRequest
+        state.value = state.value.copy(selectedSeason = season, children = emptyList(), episodesLoading = true, episodesError = null)
+        try {
+            val episodes = seasonCache[season.id] ?: repository.episodes(itemId, season.id, session)
+                .sortedBy { it.indexNumber ?: Int.MAX_VALUE }.also { seasonCache[season.id] = it }
+            // long：初始季仍在取数时允许切季，迟到的分集只进入缓存，不能替换用户当前所选的季。
+            if (request == seasonRequest) state.value = state.value.copy(children = episodes, episodesLoading = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (request == seasonRequest) state.value = state.value.copy(episodesLoading = false, episodesError = failure.userMessage())
+        }
+    }
+
+    private suspend fun <T> optional(request: suspend () -> T): T? = try {
+        request()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -325,8 +436,8 @@ fun DetailScreen(
     onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
 ) {
     val vm: DetailViewModel = viewModel(
-        key = "detail-$itemId",
-        factory = viewModelFactory { initializer { DetailViewModel(repository, itemId) } },
+        key = "detail-$itemId-$preferredEpisodeId",
+        factory = viewModelFactory { initializer { DetailViewModel(repository, itemId, preferredEpisodeId) } },
     )
     val state by vm.uiState
     val snackbarHostState = remember { SnackbarHostState() }
@@ -351,8 +462,14 @@ fun DetailScreen(
                 val item = state.item ?: return@Box
                 DetailContent(
                     item = item,
-                    preferredEpisodeId = preferredEpisodeId,
+                    preferredEpisodeId = state.initialEpisodeId ?: preferredEpisodeId,
                     children = state.children,
+                    seriesSeasons = state.seasons,
+                    selectedSeriesSeason = state.selectedSeason,
+                    episodesLoading = state.episodesLoading,
+                    episodesError = state.episodesError,
+                    onSelectSeriesSeason = vm::selectSeason,
+                    onRetryEpisodes = vm::retryEpisodes,
                     similar = state.similar,
                     attachments = state.attachments,
                     pendingActions = state.pendingActions,
@@ -382,6 +499,12 @@ private fun DetailContent(
     item: EmbyItem,
     preferredEpisodeId: String?,
     children: List<EmbyItem>,
+    seriesSeasons: List<DetailSeason>,
+    selectedSeriesSeason: DetailSeason?,
+    episodesLoading: Boolean,
+    episodesError: String?,
+    onSelectSeriesSeason: (DetailSeason) -> Unit,
+    onRetryEpisodes: () -> Unit,
     similar: List<EmbyItem>,
     attachments: List<com.yellowgm.emby.data.MediaAttachment>,
     pendingActions: Set<DetailViewModel.DetailAction>,
@@ -409,15 +532,12 @@ private fun DetailContent(
     val titleLogo = if (media.preferTitleLogo) repository.logoUrl(item) else null
     val backdrop = artworkBackdrop(savedArtworkTone?.takeIf { it.first == artwork }?.second)
     val episodic = item.type == "Series" || item.type == "Season"
-    val seasons = remember(children, episodic) { if (episodic) groupSeasons(children) else emptyMap() }
-    val initialTarget = remember(seasons, preferredEpisodeId) {
-        selectPlayTarget(seasons.values.flatten(), preferredEpisodeId)
-    }
-    var season by rememberSaveable(item.id, preferredEpisodeId) {
-        mutableStateOf(if (initialTarget != null) initialTarget.parentIndexNumber else seasons.keys.firstOrNull())
-    }
-    var selectedEpisodeId by rememberSaveable(item.id, preferredEpisodeId) { mutableStateOf<String?>(null) }
-    val visibleEpisodes = seasons[season].orEmpty()
+    val seasons = if (item.type == "Series") seriesSeasons else if (item.type == "Season") {
+        listOf(DetailSeason(item.id, item.indexNumber, item.name, children.size))
+    } else emptyList()
+    val season = if (item.type == "Series") selectedSeriesSeason else seasons.firstOrNull()
+    var selectedEpisodeId by rememberSaveable(item.id, season?.id, preferredEpisodeId) { mutableStateOf<String?>(null) }
+    val visibleEpisodes = if (episodic) children else emptyList()
     var episodeGridExpanded by rememberSaveable(item.id) { mutableStateOf(false) }
     val target = when {
         item.isPlayable -> item
@@ -488,29 +608,39 @@ private fun DetailContent(
                 item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite, onHideFromResume,
                 pendingActions = pendingActions,
                 resumeHidden = actionTarget?.id?.let { it in hiddenResumeItemIds } == true,
+                episodesLoading = episodesLoading,
+                episodesFailed = episodesError != null,
             )
         }
-        if (episodic && seasons.isNotEmpty()) {
+        if (episodic) {
             item {
-                SeasonSelector(
-                    seasons = seasons,
-                    selected = season,
-                    count = visibleEpisodes.size,
-                    episodeGridExpanded = episodeGridExpanded,
-                    onSelect = { selectedSeason ->
-                        season = selectedSeason
-                        selectedEpisodeId = selectPlayTarget(seasons[selectedSeason].orEmpty(), preferredEpisodeId)?.id
-                    },
-                    onToggleEpisodeGrid = { episodeGridExpanded = !episodeGridExpanded },
-                )
-                key(season) {
-                    EpisodeSelectorContent(
-                        episodes = visibleEpisodes,
-                        selectedEpisodeId = target?.id,
-                        gridExpanded = episodeGridExpanded,
-                        repository = repository,
-                        onSelectEpisode = { selectedEpisodeId = it.id },
+                if (season != null) {
+                    SeasonSelector(
+                        seasons = seasons,
+                        selected = season,
+                        count = if (episodesLoading || episodesError != null) season.count else visibleEpisodes.size,
+                        episodeGridExpanded = episodeGridExpanded,
+                        onSelect = onSelectSeriesSeason,
+                        onToggleEpisodeGrid = { episodeGridExpanded = !episodeGridExpanded },
                     )
+                }
+                when {
+                    episodesLoading -> Text("正在读取分集…", Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                    episodesError != null -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(episodesError, Modifier.weight(1f))
+                        TextButton(onClick = onRetryEpisodes) { Text("重试") }
+                    }
+                    visibleEpisodes.isEmpty() -> Text("暂无分集", Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                    else -> key(season?.id) {
+                        EpisodeSelectorContent(
+                            episodes = visibleEpisodes,
+                            selectedEpisodeId = target?.id,
+                            gridExpanded = episodeGridExpanded,
+                            repository = repository,
+                            onSelectEpisode = { selectedEpisodeId = it.id },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -699,6 +829,8 @@ private fun DetailActions(
     onHideFromResume: (String) -> Unit,
     pendingActions: Set<DetailViewModel.DetailAction>,
     resumeHidden: Boolean,
+    episodesLoading: Boolean,
+    episodesFailed: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -735,6 +867,8 @@ private fun DetailActions(
             Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
             Spacer(Modifier.width(6.dp))
             val label = when {
+                episodesLoading -> "正在读取分集…"
+                episodesFailed -> "分集读取失败"
                 target == null -> "暂无可播放内容"
                 (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
                 else -> "播放"
@@ -814,11 +948,11 @@ private fun DetailActions(
 
 @Composable
 private fun SeasonSelector(
-    seasons: Map<Int?, List<EmbyItem>>,
-    selected: Int?,
-    count: Int,
+    seasons: List<DetailSeason>,
+    selected: DetailSeason,
+    count: Int?,
     episodeGridExpanded: Boolean,
-    onSelect: (Int?) -> Unit,
+    onSelect: (DetailSeason) -> Unit,
     onToggleEpisodeGrid: () -> Unit,
 ) {
     var seasonMenuExpanded by remember(seasons, selected) { mutableStateOf(false) }
@@ -834,7 +968,7 @@ private fun SeasonSelector(
                 enabled = seasons.size > 1,
             ) {
                 Text(
-                    seasonName(selected),
+                    selected.number?.let(::seasonName) ?: selected.name.ifBlank { seasonName(null) },
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onBackground,
                 )
@@ -846,27 +980,24 @@ private fun SeasonSelector(
                 expanded = seasonMenuExpanded,
                 onDismissRequest = { seasonMenuExpanded = false },
             ) {
-                seasons.forEach { (number, episodes) ->
+                seasons.forEach { season ->
                     DropdownMenuItem(
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(seasonName(number), Modifier.weight(1f))
-                                Text(
-                                    "${episodes.size} 集",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                )
+                                Text(season.number?.let(::seasonName) ?: season.name.ifBlank { seasonName(null) }, Modifier.weight(1f))
+                                season.count?.let { Text("$it 集", style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant) }
                             }
                         },
                         onClick = {
                             seasonMenuExpanded = false
-                            onSelect(number)
+                            onSelect(season)
                         },
                     )
                 }
             }
         }
-        Text(
+        if (count != null) Text(
             "共 $count 集",
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant,

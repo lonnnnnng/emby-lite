@@ -28,4 +28,16 @@ class ItemsCacheKeyTest {
     fun sortOrderIsPartOfTheCachedQuery() {
         assertNotEquals(key("http://one", "user-a"), key("http://one", "user-a", "Descending"))
     }
+
+    @Test
+    fun facetSelectionsUseStableOrderAndDifferentServerSeparators() {
+        val base = key("http://one", "user-a")
+        val facets = LibraryFacets(setOf("9", "2"), setOf("2026", "2024"), setOf("TV-PG", "TV-14"))
+        val reordered = LibraryFacets(setOf("2", "9"), setOf("2024", "2026"), setOf("TV-14", "TV-PG"))
+
+        assertNotEquals(base, base.copy(facets = facets))
+        assertEquals(base.copy(facets = facets), base.copy(facets = reordered))
+        assertEquals(mapOf("GenreIds" to "2,9", "Years" to "2024,2026", "OfficialRatings" to "TV-14|TV-PG"),
+            facets.queryParameters().toMap())
+    }
 }

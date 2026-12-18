@@ -25,6 +25,7 @@ data class ServerRoute(
     val id: String,
     val name: String,
     val url: String,
+    val verifiedServerId: String? = null,
 )
 
 /** A persisted server + account pair, so several Emby servers/users can be kept around. */
@@ -52,12 +53,15 @@ data class StoredAccount(
     val hiddenFromAggregate: Boolean = false,
     val allowStrmDirectLink: Boolean = true,
     val disableEpisodePreload: Boolean = false,
+    val routeServerId: String? = null,
+    val routeFailoverEnabled: Boolean = false,
 ) {
     val displayName: String get() = alias.ifBlank { userName }
 
     /** Base URL currently in use: the selected route, else the primary address. */
     val effectiveUrl: String
-        get() = routes.firstOrNull { it.id == activeRouteId }?.url ?: serverUrl
+        get() = routes.firstOrNull { it.id == activeRouteId && routeServerId != null && it.verifiedServerId == routeServerId }
+            ?.url ?: serverUrl
 
     fun toSession(): Session = Session(
         serverUrl = effectiveUrl,

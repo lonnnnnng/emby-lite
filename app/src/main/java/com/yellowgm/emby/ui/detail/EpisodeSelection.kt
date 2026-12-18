@@ -2,6 +2,21 @@ package com.yellowgm.emby.ui.detail
 
 import com.yellowgm.emby.data.EmbyItem
 
+internal data class DetailSeason(val id: String, val number: Int?, val name: String, val count: Int?)
+
+internal fun detailSeasons(items: List<EmbyItem>): List<DetailSeason> = items
+    .filter { it.id.isNotBlank() }
+    .distinctBy { it.id }
+    .sortedBy { it.indexNumber?.takeIf { number -> number > 0 } ?: Int.MAX_VALUE }
+    .map { DetailSeason(it.id, it.indexNumber, it.name, it.recursiveItemCount ?: it.childCount.takeIf { count -> count > 0 }) }
+
+internal fun seasonForEpisode(seasons: List<DetailSeason>, episode: EmbyItem?): DetailSeason? {
+    if (episode == null) return null
+    // long：有重复季号或无季号的目录时，服务端季 ID 才能定位到准确的续播集。
+    return seasons.firstOrNull { it.id == episode.seasonId }
+        ?: episode.parentIndexNumber?.let { number -> seasons.singleOrNull { it.number == number } }
+}
+
 internal fun groupSeasons(episodes: List<EmbyItem>): Map<Int?, List<EmbyItem>> =
     episodes.groupBy { it.parentIndexNumber }
         .toSortedMap(compareBy<Int?> { it?.takeIf { season -> season > 0 } ?: Int.MAX_VALUE }

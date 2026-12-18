@@ -61,4 +61,41 @@ data class LibraryViewPreference(
     val sortOrder: String,
     val filter: String?,
     val folders: Boolean = false,
+    val favoriteOnly: Boolean = false,
+    val facets: LibraryFacets = LibraryFacets(),
 )
+
+enum class LibraryFacet(val title: String, internal val path: String) {
+    GENRE("类型", "/Genres"), YEAR("年份", "/Years"), RATING("官方分级", "/OfficialRatings"),
+}
+
+@Serializable
+data class LibraryFacets(
+    val genreIds: Set<String> = emptySet(),
+    val years: Set<String> = emptySet(),
+    val ratings: Set<String> = emptySet(),
+) {
+    val count: Int get() = genreIds.size + years.size + ratings.size
+
+    operator fun get(facet: LibraryFacet): Set<String> = when (facet) {
+        LibraryFacet.GENRE -> genreIds
+        LibraryFacet.YEAR -> years
+        LibraryFacet.RATING -> ratings
+    }
+
+    fun with(facet: LibraryFacet, values: Set<String>): LibraryFacets = when (facet) {
+        LibraryFacet.GENRE -> copy(genreIds = values)
+        LibraryFacet.YEAR -> copy(years = values)
+        LibraryFacet.RATING -> copy(ratings = values)
+    }
+
+    // long：Emby 的年份参数按逗号解析，分级按竖线解析。排序后同一组条件生成稳定的请求。
+    internal fun queryParameters(): List<Pair<String, String?>> = listOf(
+        "GenreIds" to genreIds.encodedValues(","),
+        "Years" to years.encodedValues(","),
+        "OfficialRatings" to ratings.encodedValues("|"),
+    )
+
+    private fun Set<String>.encodedValues(separator: String): String? =
+        sorted().joinToString(separator).takeIf { it.isNotEmpty() }
+}

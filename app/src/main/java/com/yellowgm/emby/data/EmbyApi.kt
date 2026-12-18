@@ -17,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 
 /**
  * Minimal Emby REST client. Every call is stateless; the [Session] carries server, token and device identity.
@@ -32,12 +33,23 @@ class EmbyApi(
     private val appContext: android.content.Context? = null,
 ) {
 
-    suspend fun publicInfo(serverInput: String): PublicSystemInfo {
+    private val routeClient by lazy {
+        client.newBuilder().apply {
+            // long：启动需要依次判断线路。专用探测限时且不追随重定向，确保认证只发往刚核对过的地址。
+            callTimeout(4, TimeUnit.SECONDS)
+            followRedirects(false)
+            followSslRedirects(false)
+            interceptors().removeAll { it is RetryInterceptor }
+        }.build()
+    }
+
+    suspend fun publicInfo(serverInput: String, forRoute: Boolean = false): PublicSystemInfo {
         val request = Request.Builder()
             .url(url(serverInput, "/System/Info/Public"))
             .get()
             .build()
-        return decode(request, PublicSystemInfo.serializer())
+        // long：身份确认必须先于认证，即使新旧地址同域也不在公开探测请求中附加令牌。
+        return json.decodeFromString(PublicSystemInfo.serializer(), execute(request, mirrorActiveIdentity = false, forRoute = forRoute))
     }
 
     /**
@@ -92,6 +104,7 @@ class EmbyApi(
         username: String,
         password: String,
         deviceId: String,
+        forRoute: Boolean = false,
     ): AuthResult {
         val body = json.encodeToString(LoginBody.serializer(), LoginBody(username, password))
         val request = Request.Builder()
@@ -100,7 +113,7 @@ class EmbyApi(
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
         // long：新增或重验账号只能使用表单里的凭据，不能附带同一服务器另一账号的令牌。
-        return json.decodeFromString(AuthResult.serializer(), execute(request, mirrorActiveIdentity = false))
+        return json.decodeFromString(AuthResult.serializer(), execute(request, mirrorActiveIdentity = false, forRoute = forRoute))
     }
 
     internal suspend fun updatePassword(session: Session, current: String, replacement: String) {
@@ -126,7 +139,7 @@ class EmbyApi(
     }
 
     /** Emby has no /Users/Me route; validating the token against the known user id is the portable check. */
-    suspend fun currentUser(session: Session): UserInfo {
+    suspend fun currentUser(session: Session, forRoute: Boolean = false): UserInfo {
         val request = Request.Builder()
             .url(
                 url(
@@ -135,10 +148,11 @@ class EmbyApi(
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
-        return decode(request, UserInfo.serializer())
+        return json.decodeFromString(UserInfo.serializer(), execute(request, forRoute = forRoute))
     }
 
     /**
@@ -255,6 +269,7 @@ class EmbyApi(
         filters: String? = null,
         fields: String = "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo,Status,ProductionYear,CommunityRating",
         enableImages: Boolean = true,
+        facets: LibraryFacets = LibraryFacets(),
     ): QueryResult {
         val request = itemsRequest(
             session,
@@ -271,8 +286,31 @@ class EmbyApi(
             "EnableImages" to if (enableImages) null else "false",
             "ImageTypeLimit" to "1",
             "EnableImageTypes" to "Primary",
+            *facets.queryParameters().toTypedArray(),
         )
         return decode(request, QueryResult.serializer())
+    }
+
+    suspend fun libraryFacet(
+        session: Session,
+        libraryId: String,
+        includeItemTypes: String?,
+        facet: LibraryFacet,
+    ): List<EmbyItem> {
+        val request = Request.Builder()
+            .url(url(session.serverUrl, facet.path,
+                "UserId" to session.userId,
+                "ParentId" to libraryId,
+                "IncludeItemTypes" to includeItemTypes,
+                "Recursive" to "true",
+                "SortBy" to "SortName",
+                "SortOrder" to if (facet == LibraryFacet.YEAR) "Descending" else "Ascending",
+            ))
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer()).items
     }
 
     private fun itemsRequest(session: Session, vararg params: Pair<String, String?>): Request =
@@ -367,19 +405,21 @@ class EmbyApi(
     }
 
     /** Next episode to watch for every in-progress series. */
-    suspend fun nextUp(session: Session, limit: Int = 12): QueryResult {
+    suspend fun nextUp(session: Session, limit: Int = 12, seriesId: String? = null): QueryResult {
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Shows/NextUp",
                     "UserId" to session.userId,
+                    "SeriesId" to seriesId,
                     "Limit" to limit.toString(),
                     "Fields" to "Overview,RunTimeTicks,SeriesInfo",
                     "EnableImageTypes" to "Primary,Thumb,Backdrop",
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
@@ -575,13 +615,28 @@ class EmbyApi(
         execute(request)
     }
 
-    suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300): QueryResult {
+    suspend fun seasons(session: Session, seriesId: String): List<EmbyItem> {
+        val request = Request.Builder()
+            .url(url(session.serverUrl, "/Shows/$seriesId/Seasons",
+                "UserId" to session.userId,
+                "Fields" to "RecursiveItemCount",
+                "EnableImages" to "false",
+            ))
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer()).items
+    }
+
+    suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300, seasonId: String? = null): QueryResult {
         val request = Request.Builder()
             .url(
                 url(
                     session.serverUrl,
                     "/Shows/$seriesId/Episodes",
                     "UserId" to session.userId,
+                    "SeasonId" to seasonId,
                     "StartIndex" to startIndex.toString(),
                     "Limit" to limit.toString(),
                     "Fields" to "Overview,RunTimeTicks,SeriesInfo",
@@ -589,6 +644,7 @@ class EmbyApi(
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
@@ -977,9 +1033,9 @@ class EmbyApi(
         return a.host == b.host && a.port == b.port && a.scheme == b.scheme
     }
 
-    private suspend fun execute(request: Request, mirrorActiveIdentity: Boolean = true): String = withContext(Dispatchers.IO) {
+    private suspend fun execute(request: Request, mirrorActiveIdentity: Boolean = true, forRoute: Boolean = false): String = withContext(Dispatchers.IO) {
         val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
-        client.newCall(finalRequest).execute().use { response ->
+        (if (forRoute) routeClient else client).newCall(finalRequest).execute().use { response ->
             // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
             android.util.Log.d("EmbyDebug", safeHttpLog(finalRequest, response.code))
             val text = response.body?.string().orEmpty()

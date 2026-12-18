@@ -46,6 +46,9 @@ internal class PlayerViewModel(
         val resumePositionMs: Long? = null,
         val episodeQueue: List<EmbyItem> = emptyList(),
         val episodeQueueLoading: Boolean = false,
+        val episodeQueueError: String? = null,
+        val canPlayPreviousEpisode: Boolean = false,
+        val canPlayNextEpisode: Boolean = false,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -95,9 +98,11 @@ internal class PlayerViewModel(
     private var resolveJob: Job? = null
     private var resolveRequestId = 0L
     private var episodeQueueJob: Job? = null
-    private var loadingEpisodeQueueSeriesId: String? = null
-    private var loadedEpisodeQueueSeriesId: String? = null
-    private var episodeQueueRequestId = 0L
+    private var playlistJob: Job? = null
+    private var episodeMoveJob: Job? = null
+    private var episodeQueue: SeasonEpisodeQueue? = null
+    private var episodeQueueSeriesId: String? = null
+    private var episodeQueueSession: Session? = null
     internal val diagnostics = PlaybackDiagnostics.start()
 
     init {
@@ -143,7 +148,7 @@ internal class PlayerViewModel(
                 val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId, session).also { item = it }
                 diagnostics.record("协商播放 转码=$forceTranscode")
-                loadEpisodeQueue(detail.seriesId.takeIf { detail.type == "Episode" })
+                loadEpisodeQueue(detail, session)
                 val plan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
@@ -177,44 +182,55 @@ internal class PlayerViewModel(
         }
     }
 
-    private fun loadEpisodeQueue(seriesId: String?) {
-        if (seriesId.isNullOrBlank()) {
-            episodeQueueRequestId += 1
-            episodeQueueJob?.cancel()
-            loadingEpisodeQueueSeriesId = null
-            loadedEpisodeQueueSeriesId = null
-            _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = false)
-            return
-        }
-        if (loadedEpisodeQueueSeriesId == seriesId ||
-            (loadingEpisodeQueueSeriesId == seriesId && episodeQueueJob?.isActive == true)
-        ) return
-
+    private fun loadEpisodeQueue(detail: EmbyItem, session: Session) {
+        val seriesId = detail.seriesId?.takeIf { it.isNotBlank() && detail.type == "Episode" } ?: return
         episodeQueueJob?.cancel()
-        loadingEpisodeQueueSeriesId = seriesId
-        val requestId = ++episodeQueueRequestId
-        _state.value = _state.value.copy(episodeQueue = emptyList(), episodeQueueLoading = true)
+        if (seriesId != episodeQueueSeriesId || !samePlaybackIdentity(session, episodeQueueSession)) {
+            playlistJob?.cancel()
+            episodeQueueSeriesId = seriesId
+            episodeQueueSession = session
+            episodeQueue = SeasonEpisodeQueue({ repository.seasons(seriesId, session) }) { seasonId ->
+                repository.episodes(seriesId, seasonId, session)
+            }
+        }
+        val queue = episodeQueue ?: return
+        _state.value = _state.value.copy(episodeQueue = listOf(detail),
+            canPlayPreviousEpisode = false, canPlayNextEpisode = false, episodeQueueError = null)
         episodeQueueJob = viewModelScope.launch {
             try {
-                val episodes = repository.episodes(seriesId)
-                    .filter { it.type == "Episode" && it.isPlayable }
-                    .sortedWith(
-                        compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }
-                            .thenBy { it.indexNumber ?: Int.MAX_VALUE },
-                    )
-                if (requestId == episodeQueueRequestId) {
-                    loadingEpisodeQueueSeriesId = null
-                    loadedEpisodeQueueSeriesId = seriesId
-                    _state.value = _state.value.copy(episodeQueue = episodes, episodeQueueLoading = false)
+                val loaded = queue.snapshot(detail)
+                if (queue === episodeQueue && detail.id == itemId && !stopped) {
+                    _state.value = _state.value.copy(episodeQueue = loaded.episodes,
+                        canPlayPreviousEpisode = loaded.canGoBack, canPlayNextEpisode = loaded.canGoForward)
                     advanceIfEnded()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                if (requestId == episodeQueueRequestId) {
-                    loadingEpisodeQueueSeriesId = null
-                    _state.value = _state.value.copy(episodeQueueLoading = false)
+            } catch (failure: Exception) {
+                if (queue === episodeQueue && detail.id == itemId && !stopped) {
+                    _state.value = _state.value.copy(episodeQueueError = failure.userMessage())
                 }
+            }
+        }
+    }
+
+    fun loadPlaylist() {
+        val queue = episodeQueue ?: return
+        if (stopped || playlistJob?.isActive == true) return
+        _state.value = _state.value.copy(episodeQueueLoading = true, episodeQueueError = null)
+        playlistJob = viewModelScope.launch {
+            try {
+                val episodes = queue.loadPlaylist()
+                val current = item ?: return@launch
+                val loaded = queue.snapshot(current)
+                if (queue === episodeQueue && !stopped) _state.value = _state.value.copy(episodeQueue = episodes,
+                    canPlayPreviousEpisode = loaded.canGoBack, canPlayNextEpisode = loaded.canGoForward)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.value = _state.value.copy(episodeQueueError = failure.userMessage())
+            } finally {
+                if (queue === episodeQueue) _state.value = _state.value.copy(episodeQueueLoading = false)
             }
         }
     }
@@ -296,6 +312,7 @@ internal class PlayerViewModel(
             selectedAudioIndex = null, selectedSubtitleIndex = null, resumePositionMs = null,
         )
         if (prepared != null) {
+            prepared.episode?.let { loadEpisodeQueue(it, prepared.handle.session) }
             pending?.discard()
             pending = prepared
             openPending()
@@ -397,21 +414,32 @@ internal class PlayerViewModel(
         viewModelScope.launch { repository.reportProgress(handle.session, handle.plan, position, paused) }
     }
 
-    private fun nextEpisode(handle: PlaybackHandle): EmbyItem? {
-        val queue = _state.value.episodeQueue
-        val index = queue.indexOfFirst { it.id == handle.plan.itemId }
-        return if (index >= 0) queue.getOrNull(index + 1) else null
-    }
-
     private fun advanceIfEnded() {
         val player = _state.value.player ?: return
         val handle = _state.value.handle ?: return
         if (player.playbackState != Player.STATE_ENDED || !player.playWhenReady || handle.isFinished) return
         // long：锁屏时 Compose 可能停止收集状态，仍由同一播放会话推进到下一集。
-        viewModelScope.launch {
-            yield()
-            if (_state.value.handle === handle && player.playbackState == Player.STATE_ENDED && player.playWhenReady) {
-                nextEpisode(handle)?.let(::playEpisode)
+        moveEpisode(forward = true, ended = true)
+    }
+
+    fun moveEpisode(forward: Boolean, ended: Boolean = false) {
+        val queue = episodeQueue ?: return
+        val handle = _state.value.handle ?: return
+        val player = _state.value.player ?: return
+        val current = item?.takeIf { it.id == handle.plan.itemId } ?: return
+        if (stopped || switchingEpisode || episodeMoveJob?.isActive == true) return
+        episodeMoveJob = viewModelScope.launch {
+            try {
+                // long：自然结束的调用来自播放器回调，等当前事件派发完成再替换播放会话。
+                yield()
+                val neighbor = queue.adjacent(current, forward)
+                if (_state.value.handle !== handle || handle.isFinished || !samePlaybackIdentity(handle.session, repository.session.value)) return@launch
+                if (ended && (player.playbackState != Player.STATE_ENDED || !player.playWhenReady)) return@launch
+                neighbor?.let(::playEpisode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (_state.value.handle === handle && !stopped) _state.value = _state.value.copy(notice = "无法获取相邻分集 · ${failure.userMessage()}")
             }
         }
     }
@@ -427,12 +455,14 @@ internal class PlayerViewModel(
         ) return
         val remaining = player.duration - player.currentPosition
         if (remaining !in 3_000L..45_000L || player.totalBufferedDuration < minOf(remaining, 6_000L)) return
-        val next = nextEpisode(handle) ?: return
+        val queue = episodeQueue ?: return
+        val current = item?.takeIf { it.id == handle.plan.itemId } ?: return
         preloadAttempted = true
         preloadJob = viewModelScope.launch {
             var candidate: PlaybackHandle? = null
             var cached: PrefetchedEpisode? = null
             try {
+                val next = queue.adjacent(current, forward = true) ?: return@launch
                 val detail = repository.item(next.id, handle.session)
                 val plan = repository.resolvePlayback(detail, forceTranscode = false, session = handle.session, prefs = prefs)
                 val target = makeHandle(++nextPreparedId, handle.session, plan).also { candidate = it }
@@ -448,7 +478,7 @@ internal class PlayerViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                diagnostics.record("下一集预加载失败 item=${next.id} ${error.javaClass.simpleName}")
+                diagnostics.record("下一集预加载失败 ${error.javaClass.simpleName}")
             } finally {
                 candidate?.discard()
                 cached?.discard()
@@ -480,6 +510,9 @@ internal class PlayerViewModel(
         stopped = true
         resolveRequestId += 1
         resolveJob?.cancel()
+        episodeQueueJob?.cancel()
+        playlistJob?.cancel()
+        episodeMoveJob?.cancel()
         pending?.discard()
         pending = null
         closeActivePlayback()

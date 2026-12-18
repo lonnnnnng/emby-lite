@@ -1,5 +1,6 @@
 package com.yellowgm.emby.ui.browse
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -40,6 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
@@ -52,6 +57,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.libraryItemTypes
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.LibraryFacet
+import com.yellowgm.emby.data.LibraryFacets
 import com.yellowgm.emby.data.LibraryViewPreference
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
@@ -68,9 +75,14 @@ data class LibraryLevel(
     val sortBy: String? = "SortName",
     val sortOrder: String = "Ascending",
     val recursive: Boolean = false,
-    /** Emby `Filters` value: IsUnplayed / IsPlayed / IsFavorite. */
     val filters: String? = null,
-)
+    val favoriteOnly: Boolean = false,
+    val facets: LibraryFacets = LibraryFacets(),
+) {
+    val hasFilters: Boolean get() = filters != null || favoriteOnly || facets.count > 0
+    val requestFilters: String? get() = listOfNotNull(filters, "IsFavorite".takeIf { favoriteOnly })
+        .joinToString(",").takeIf { it.isNotEmpty() }
+}
 
 class LibraryViewModel(
     private val repository: EmbyRepository,
@@ -130,7 +142,14 @@ class LibraryViewModel(
             }
             if (saved != null) {
                 stack.removeLast()
-                stack.addLast(rootWithFilter(root.copy(sortBy = saved.sortBy, sortOrder = saved.sortOrder), saved.filter, saved.folders))
+                // long：旧版把收藏存成单选状态，读取时迁移为独立条件。
+                val restored = root.copy(
+                    sortBy = saved.sortBy,
+                    sortOrder = saved.sortOrder,
+                    favoriteOnly = saved.favoriteOnly || saved.filter == "IsFavorite",
+                    facets = saved.facets,
+                )
+                stack.addLast(rootWithFilter(restored, saved.filter?.takeUnless { it == "IsFavorite" }, saved.folders))
             }
             restoring = false
             load(reset = true)
@@ -140,7 +159,7 @@ class LibraryViewModel(
     fun load(reset: Boolean, forceRefresh: Boolean = false) {
         if (restoring) return
         val level = stack.last()
-        if (!reset && (_state.value.loadingMore || !_state.value.canLoadMore)) return
+        if (!reset && (_state.value.refreshing || _state.value.loadingMore || !_state.value.canLoadMore)) return
         val currentRequestId = ++requestId
         job?.cancel()
         // long：同一目录下拉刷新时保留已显示页面，筛选/排序换层则不让旧条件内容闪现。
@@ -170,7 +189,7 @@ class LibraryViewModel(
                 }
                 return
             }
-            startIndex = 0
+            if (!keepVisibleItems) startIndex = 0
             _state.value = _state.value.copy(
                 loading = !keepVisibleItems,
                 refreshing = keepVisibleItems,
@@ -196,13 +215,14 @@ class LibraryViewModel(
                 val result = repository.items(
                     parentId = level.id,
                     includeItemTypes = level.includeItemTypes,
-                    startIndex = startIndex,
+                    startIndex = if (reset) 0 else startIndex,
                     limit = EmbyRepository.PAGE_SIZE,
                     sortBy = level.sortBy,
                     sortOrder = level.sortOrder,
                     recursive = level.recursive,
                     forceRefresh = forceRefresh,
-                    filters = level.filters,
+                    filters = level.requestFilters,
+                    facets = level.facets,
                 )
                 if (currentRequestId != requestId) return@launch
                 // long：同层刷新保留未变化的已加载尾页，避免刷新中断用户停留位置。
@@ -214,16 +234,20 @@ class LibraryViewModel(
                         refreshedItems = result.items,
                         refreshedTotal = result.totalRecordCount,
                         preserveLoadedPages = true,
-                    ).items
+                    )
                 } else {
-                    emptyList()
+                    null
                 }
                 val merged = if (reset) {
-                    if (keepVisibleItems) refreshedItems else result.items
+                    refreshedItems?.items ?: result.items
                 } else {
                     currentItems + result.items
                 }.distinctBy { it.id }
-                startIndex = if (reset) merged.size else startIndex + result.items.size
+                startIndex = when {
+                    refreshedItems?.keptExistingTail == true -> startIndex
+                    reset -> result.items.size
+                    else -> startIndex + result.items.size
+                }
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -271,7 +295,8 @@ class LibraryViewModel(
                     sortBy = level.sortBy,
                     sortOrder = level.sortOrder,
                     recursive = level.recursive,
-                    filters = level.filters,
+                    filters = level.requestFilters,
+                    facets = level.facets,
                 )
             }.getOrNull() ?: return@launch
             if (currentRequestId != requestId || stack.last() != level) return@launch
@@ -306,8 +331,41 @@ class LibraryViewModel(
     fun selectFilter(filter: String?, folders: Boolean = false) {
         if (restoring) return
         val level = stack.last()
-        val next = if (stack.size > 1) level.copy(filters = filter) else rootWithFilter(level, filter, folders)
-        if (level == next) return
+        val isFavorite = filter == "IsFavorite"
+        val updated = level.copy(
+            favoriteOnly = if (isFavorite) !level.favoriteOnly else if (filter == null) false else level.favoriteOnly,
+            facets = if (filter == null) LibraryFacets() else level.facets,
+        )
+        val watchFilter = if (isFavorite) level.filters else filter
+        val next = if (stack.size > 1) updated.copy(filters = watchFilter) else rootWithFilter(updated, watchFilter, folders)
+        replaceLevel(next)
+    }
+
+    fun setFavoriteOnly(checked: Boolean) {
+        if (!restoring) replaceLevel(stack.last().copy(favoriteOnly = checked))
+    }
+
+    fun setWatchFilter(filter: String?) {
+        if (!restoring) replaceLevel(rootWithFilter(stack.last(), filter, folders = false))
+    }
+
+    fun setFacet(facet: LibraryFacet, values: Set<String>) {
+        if (restoring) return
+        val level = stack.last()
+        if (stack.size == 1 && level.recursive) replaceLevel(level.copy(facets = level.facets.with(facet, values)))
+    }
+
+    suspend fun facetOptions(facet: LibraryFacet): List<EmbyItem> =
+        repository.libraryFacet(root.id, root.includeItemTypes, facet)
+
+    fun clearFilters() {
+        if (restoring) return
+        val cleared = stack.last().copy(filters = null, favoriteOnly = false, facets = LibraryFacets())
+        replaceLevel(if (stack.size == 1) rootWithFilter(cleared, null, !cleared.recursive) else cleared)
+    }
+
+    private fun replaceLevel(next: LibraryLevel) {
+        if (stack.last() == next) return
         stack.removeLast()
         stack.addLast(next)
         saveRootView()
@@ -316,7 +374,8 @@ class LibraryViewModel(
 
     private fun rootWithFilter(level: LibraryLevel, filter: String?, folders: Boolean): LibraryLevel =
         when {
-            folders -> level.copy(includeItemTypes = null, recursive = false, filters = null)
+            folders -> level.copy(includeItemTypes = null, recursive = false, filters = null,
+                favoriteOnly = false, facets = LibraryFacets())
             else -> level.copy(
                 includeItemTypes = if (filter == "IsResumable") "Movie,Episode,Video,MusicVideo,Audio" else root.includeItemTypes,
                 recursive = true,
@@ -329,6 +388,7 @@ class LibraryViewModel(
         val level = stack.last()
         repository.saveLibraryView(accountId, root.id, LibraryViewPreference(
             level.sortBy, level.sortOrder, level.filters, folders = !level.recursive,
+            favoriteOnly = level.favoriteOnly, facets = level.facets,
         ))
     }
 
@@ -390,6 +450,10 @@ fun LibraryScreen(
     )
     val state by vm.state
     var sortExpanded by remember { mutableStateOf(false) }
+    var filtersExpanded by remember(vm) { mutableStateOf(false) }
+    val canOpenFilters = !state.canGoUp && state.level.recursive &&
+        collectionType.lowercase() in setOf("", "movies", "tvshows", "mixed")
+    if (filtersExpanded && canOpenFilters) LibraryFacetSheet(vm, state.level) { filtersExpanded = false }
 
     BackHandler {
         if (!vm.back()) onBack()
@@ -440,7 +504,11 @@ fun LibraryScreen(
                 ) {
                     items(filters) { (value, label) ->
                         FilterChip(
-                            selected = !folderView && state.level.filters == value,
+                            selected = !folderView && when (value) {
+                                "IsFavorite" -> state.level.favoriteOnly
+                                null -> !state.level.hasFilters
+                                else -> state.level.filters == value
+                            },
                             onClick = { vm.selectFilter(value) },
                             label = { Text(label) },
                             shape = androidx.compose.foundation.shape.CircleShape,
@@ -490,8 +558,38 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    if (!state.loading) {
-                        Text("${state.total} 项", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        if (canOpenFilters) {
+                            IconButton(onClick = { filtersExpanded = true }) {
+                                val count = state.level.facets.count
+                                val description = if (count > 0) "筛选，已选 $count 项" else "筛选"
+                                val tint = if (state.level.hasFilters) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                Canvas(Modifier.size(20.dp).semantics { contentDescription = description }) {
+                                    drawPath(Path().apply {
+                                        moveTo(size.width * .12f, size.height * .18f)
+                                        lineTo(size.width * .88f, size.height * .18f)
+                                        lineTo(size.width * .59f, size.height * .54f)
+                                        lineTo(size.width * .59f, size.height * .84f)
+                                        lineTo(size.width * .41f, size.height * .74f)
+                                        lineTo(size.width * .41f, size.height * .54f)
+                                        close()
+                                    }, tint)
+                                }
+                            }
+                        }
+                        if (!state.loading) {
+                            Text("${state.total} 项", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (canOpenFilters && state.level.facets.count > 0) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(LibraryFacet.entries.filter { state.level.facets[it].isNotEmpty() }.joinToString(" · ") {
+                            "${it.title} ${state.level.facets[it].size} 项"
+                        }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = vm::clearFilters) { Text("清空筛选") }
                     }
                 }
                 PullToRefreshBox(
@@ -506,13 +604,11 @@ fun LibraryScreen(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         ) {
                             when {
-                                state.level.filters != null -> {
-                                    val filterName = filters.firstOrNull { it.first == state.level.filters }?.second
-                                        ?: "当前筛选"
-                                    com.yellowgm.emby.ui.common.EmptyState("没有符合“$filterName”的内容")
+                                state.level.hasFilters -> {
+                                    com.yellowgm.emby.ui.common.EmptyState("没有符合当前筛选的内容")
                                     TextButton(
                                         modifier = Modifier.fillMaxWidth(),
-                                        onClick = { vm.selectFilter(null) },
+                                        onClick = vm::clearFilters,
                                     ) { Text("清除筛选 · 查看全部") }
                                 }
                                 folderView -> com.yellowgm.emby.ui.common.EmptyState("这个文件夹里还没有内容")

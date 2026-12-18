@@ -288,6 +288,9 @@ fun PlayerScreen(
                         notice = state.notice,
                         episodeQueue = state.episodeQueue,
                         episodeQueueLoading = state.episodeQueueLoading,
+                        episodeQueueError = state.episodeQueueError,
+                        canPlayPreviousEpisode = state.canPlayPreviousEpisode,
+                        canPlayNextEpisode = state.canPlayNextEpisode,
                         prefs = prefs,
                         onBack = exitPlayback,
                         onPlayEpisode = vm::playEpisode,
@@ -316,6 +319,9 @@ private fun PlayerStage(
     notice: String?,
     episodeQueue: List<EmbyItem>,
     episodeQueueLoading: Boolean,
+    episodeQueueError: String?,
+    canPlayPreviousEpisode: Boolean,
+    canPlayNextEpisode: Boolean,
     prefs: PlaybackPrefs,
     onBack: () -> Unit,
     onPlayEpisode: (EmbyItem) -> Unit,
@@ -325,8 +331,6 @@ private fun PlayerStage(
     val activity = context as? Activity
     val currentEpisodeIndex = episodeQueue.indexOfFirst { it.id == plan.itemId }
     val currentEpisode = episodeQueue.getOrNull(currentEpisodeIndex)
-    val previousEpisode = episodeQueue.getOrNull(currentEpisodeIndex - 1).takeIf { currentEpisodeIndex > 0 }
-    val nextEpisode = episodeQueue.getOrNull(currentEpisodeIndex + 1).takeIf { currentEpisodeIndex >= 0 }
     val playbackTitle = currentEpisode?.let { episode ->
         val episodeNumber = if (episode.parentIndexNumber != null && episode.indexNumber != null) {
             "S${episode.parentIndexNumber}:E${episode.indexNumber} · "
@@ -1266,7 +1270,7 @@ private fun PlayerStage(
 
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     // long：窄屏缩减单个按钮宽度，七个入口共用同一高度，左右操作组仍然贴边。
-                    val hasPlaylist = episodeQueue.size > 1
+                    val hasPlaylist = episodeQueue.size > 1 || canPlayPreviousEpisode || canPlayNextEpisode || episodeQueueError != null
                     val actionCount = if (hasPlaylist) 7 else 6
                     val buttonWidth = minOf(PlayerHudButtonHeight, (maxWidth - 8.dp) / actionCount)
                     val canSeek = durationMs > 0
@@ -1281,8 +1285,8 @@ private fun PlayerStage(
                                     onClick = { stepSeek(backward = true) },
                                 ) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = true, seconds = controls.rewindSeconds) }
                             } else {
-                                PlayerHudButton("上一集", enabled = previousEpisode != null, width = buttonWidth, onClick = {
-                                    previousEpisode?.let(onPlayEpisode)
+                                PlayerHudButton("上一集", enabled = canPlayPreviousEpisode, width = buttonWidth, onClick = {
+                                    vm.moveEpisode(forward = false)
                                 }) { tint -> EpisodeNavigationGlyph(Modifier.size(18.dp), tint, backward = true) }
                             }
                             val pauseAction = !playbackEnded && (playing || (buffering && player.playWhenReady))
@@ -1299,8 +1303,8 @@ private fun PlayerStage(
                                     onClick = { stepSeek(backward = false) },
                                 ) { tint -> StepSeekGlyph(Modifier.size(20.dp), tint, backward = false, seconds = controls.forwardSeconds) }
                             } else {
-                                PlayerHudButton("下一集", enabled = nextEpisode != null, width = buttonWidth, onClick = {
-                                    nextEpisode?.let(onPlayEpisode)
+                                PlayerHudButton("下一集", enabled = canPlayNextEpisode, width = buttonWidth, onClick = {
+                                    vm.moveEpisode(forward = true)
                                 }) { tint -> EpisodeNavigationGlyph(Modifier.size(18.dp), tint, backward = false) }
                             }
                         }
@@ -1332,8 +1336,11 @@ private fun PlayerStage(
                             ) { tint -> SubtitleGlyph(Modifier.size(18.dp), tint) }
                             if (hasPlaylist) {
                                 PlayerHudButton(
-                                    "播放列表，${episodeQueue.size} 集", active = trackPanel == TrackPanel.PLAYLIST,
-                                    width = buttonWidth, onClick = { togglePanel(TrackPanel.PLAYLIST) },
+                                    "播放列表", active = trackPanel == TrackPanel.PLAYLIST,
+                                    width = buttonWidth, onClick = {
+                                        togglePanel(TrackPanel.PLAYLIST)
+                                        if (trackPanel == TrackPanel.PLAYLIST) vm.loadPlaylist()
+                                    },
                                 ) { tint -> PlaylistGlyph(Modifier.size(18.dp), tint) }
                             }
                         }
@@ -1431,6 +1438,8 @@ private fun PlayerStage(
                         episodes = episodeQueue,
                         currentEpisodeId = plan.itemId,
                         loading = episodeQueueLoading,
+                        error = episodeQueueError,
+                        onRetry = vm::loadPlaylist,
                         modifier = panelModifier,
                         onSelect = { episode ->
                             trackPanel = TrackPanel.NONE

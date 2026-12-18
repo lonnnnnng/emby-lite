@@ -627,13 +627,15 @@ fun EpisodeQueuePanel(
     episodes: List<EmbyItem>,
     currentEpisodeId: String,
     loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     onSelect: (EmbyItem) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val currentEpisodeIndex = episodes.indexOfFirst { it.id == currentEpisodeId }
-    LaunchedEffect(currentEpisodeId, episodes) {
-        if (currentEpisodeIndex >= 0) {
+    LaunchedEffect(currentEpisodeId, episodes, loading, error) {
+        if (currentEpisodeIndex >= 0 && !loading && error == null) {
             // long：长剧集打开选集面板时将正在播放的一集移入视野，避免用户从头翻找当前位置。
             listState.animateScrollToItem(currentEpisodeIndex + 1)
         }
@@ -658,6 +660,10 @@ fun EpisodeQueuePanel(
         }
         when {
             loading -> item(key = "loading") { PlayerQueueMessage("正在加载剧集…") }
+            error != null -> item(key = "error") {
+                PlayerQueueMessage("播放列表读取失败")
+                androidx.compose.material3.TextButton(onClick = onRetry) { Text("重试", color = PlayerHudColors.primary) }
+            }
             episodes.isEmpty() -> item(key = "empty") { PlayerQueueMessage("当前剧集列表暂不可用") }
             else -> items(episodes, key = { it.id }) { episode ->
                 val selected = episode.id == currentEpisodeId

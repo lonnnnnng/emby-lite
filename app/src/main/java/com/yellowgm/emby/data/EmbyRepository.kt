@@ -9,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.io.InterruptedIOException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +38,7 @@ internal data class ItemsCacheKey(
     val sortOrder: String,
     val recursive: Boolean,
     val filters: String?,
+    val facets: LibraryFacets = LibraryFacets(),
 )
 
 internal fun imageSessionFor(accountId: String?, active: Session?, accounts: List<StoredAccount>): Session? {
@@ -80,6 +83,9 @@ class EmbyRepository(
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
+    private val _startupFallbackAccount = MutableStateFlow<String?>(null)
+    val startupFallbackAccount: StateFlow<String?> = _startupFallbackAccount.asStateFlow()
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
@@ -100,6 +106,7 @@ class EmbyRepository(
     private val _mediaPreferences = MutableStateFlow(MediaPreferences())
     val mediaPreferences: StateFlow<MediaPreferences> = _mediaPreferences.asStateFlow()
     private val preferenceWrites = Mutex()
+    private val accountWrites = Mutex()
 
     init {
         scope.launch {
@@ -122,8 +129,25 @@ class EmbyRepository(
             val active = stored.accounts.firstOrNull { it.id == stored.activeId }
                 ?: stored.accounts.firstOrNull()
             if (active != null) {
-                publish(active.toSession())
-                scope.launch { restoreSession(active) }
+                if (active.routes.isNotEmpty() || active.routeFailoverEnabled) {
+                    // long：有备用线路时先选出可用地址，避免首页在回退完成前向旧地址发出一批请求。
+                    try {
+                        val restored = restoreRouteAccount(active)
+                        upsert(restored, active = true)
+                        publish(restored.toSession())
+                        if (restored.routeFailoverEnabled && restored.activeRouteId != null) {
+                            _startupFallbackAccount.value = restored.id
+                        }
+                        scope.launch { ensureCapabilities(restored.toSession()) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        _authError.value = failure.message ?: "启动时无法连接服务器，请重试或手动选择线路"
+                    }
+                } else {
+                    publish(active.toSession())
+                    scope.launch { restoreSession(active) }
+                }
             }
             _ready.value = true
         }
@@ -139,32 +163,49 @@ class EmbyRepository(
         runCatching { api.currentUser(session) }
             .onSuccess { user ->
                 val info = runCatching { api.publicInfo(session.serverUrl) }.getOrNull()
-                val refreshed = account.copy(
-                    userName = user.name ?: account.userName,
-                    serverName = info?.serverName ?: account.serverName,
-                    serverVersion = info?.version ?: account.serverVersion,
-                    serverId = info?.id ?: account.serverId,
-                    lastUsedAt = System.currentTimeMillis(),
-                )
-                upsert(refreshed, active = true)
-                publish(refreshed.toSession())
-                ensureCapabilities(refreshed.toSession())
+                if (_session.value != session) return@onSuccess
+                val restored = accountWrites.withLock {
+                    // long：启动验证可能晚于手动选线。提交时锁定账号快照，防止慢响应切回旧地址。
+                    if (_session.value != session) return@withLock null
+                    val latest = _accounts.value.firstOrNull { it.id == account.id } ?: return@withLock null
+                    val refreshed = latest.copy(
+                        userName = user.name ?: latest.userName,
+                        serverName = info?.serverName ?: latest.serverName,
+                        serverVersion = info?.version ?: latest.serverVersion,
+                        serverId = latest.routeServerId ?: info?.id ?: latest.serverId,
+                        lastUsedAt = System.currentTimeMillis(),
+                    )
+                    saveAccountSnapshot(refreshed, active = true)
+                    refreshed.toSession().also(::publish)
+                }
+                restored?.let { ensureCapabilities(it) }
             }
             .onFailure { error ->
                 // A slow request from an older session must not tear down a newer one that
                 // the user just established (e.g. after re-login or switching accounts).
-                if (_session.value?.token != session.token) return@onFailure
+                if (error is CancellationException) throw error
+                if (_session.value != session) return@onFailure
                 if (error is EmbyException && (error.code == 401 || error.code == 403)) {
                     if (account.password.isNotBlank()) {
                         runCatching { api.authenticate(account.serverUrl, account.userName, account.password, account.deviceId) }
                             .onSuccess { auth ->
-                                if (auth.accessToken.isBlank()) {
-                                    signOutIfCurrent(account.id, "登录响应缺少 AccessToken")
-                                } else {
-                                    persistLogin(account, auth)
+                                accountWrites.withLock {
+                                    if (_session.value != session) return@withLock
+                                    val latest = _accounts.value.firstOrNull { it.id == account.id } ?: return@withLock
+                                    if (auth.accessToken.isBlank() || auth.user?.id != latest.userId) {
+                                        signOutIfCurrent(account.id, "登录响应缺少有效的账号信息")
+                                    } else {
+                                        val refreshed = latest.copy(token = auth.accessToken,
+                                            userName = auth.user.name ?: latest.userName, lastUsedAt = System.currentTimeMillis())
+                                        saveAccountSnapshot(refreshed, active = true)
+                                        publish(refreshed.toSession())
+                                    }
                                 }
                             }
-                            .onFailure { signOutIfCurrent(account.id, "登录已过期，请重新输入密码") }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                if (_session.value == session) signOutIfCurrent(account.id, "登录已过期，请重新输入密码")
+                            }
                     } else {
                         signOutIfCurrent(account.id, "登录已过期，请重新输入密码")
                     }
@@ -219,8 +260,9 @@ class EmbyRepository(
         try {
             val (base, info) = probe()
             val editing = editAccountId?.let(::savedAccount)
-            if (editing != null && editing.serverId != null && info.id != null) {
-                require(editing.serverId == info.id) { "该地址对应另一台服务器，请通过新增服务器连接" }
+            val savedServerId = editing?.routeServerId ?: editing?.serverId
+            if (savedServerId != null && info.id != null) {
+                require(savedServerId == info.id) { "该地址对应另一台服务器，请通过新增服务器连接" }
             }
             val deviceId = editing?.deviceId?.takeIf(String::isNotBlank) ?: store.deviceId()
             val auth = api.authenticate(base, username.trim(), password, deviceId)
@@ -253,6 +295,8 @@ class EmbyRepository(
                 hiddenFromAggregate = existing?.hiddenFromAggregate == true,
                 allowStrmDirectLink = existing?.allowStrmDirectLink != false,
                 disableEpisodePreload = existing?.disableEpisodePreload == true,
+                routeServerId = info.id?.takeIf(String::isNotBlank) ?: existing?.routeServerId,
+                routeFailoverEnabled = existing?.routeFailoverEnabled == true,
             )
             upsert(merged, active = activate)
             val session = merged.toSession()
@@ -271,7 +315,7 @@ class EmbyRepository(
         checkNotNull(_accounts.value.firstOrNull { it.id == accountId }) { "此账号已移除" }
 
     internal suspend fun updateServerPreferences(accountId: String, transform: (StoredAccount) -> StoredAccount) {
-        upsert(transform(savedAccount(accountId)), active = false)
+        accountWrites.withLock { saveAccountSnapshot(transform(savedAccount(accountId)), active = false) }
     }
 
     internal suspend fun serverLibraryCounts(accountId: String): LibraryCounts =
@@ -345,6 +389,12 @@ class EmbyRepository(
         _busy.value = true
         _authError.value = null
         try {
+            if (account.routes.isNotEmpty() || account.routeFailoverEnabled) {
+                val restored = restoreRouteAccount(account)
+                upsert(restored, active = true)
+                publish(restored.toSession())
+                return
+            }
             var current = account
             if (current.token.isNotBlank()) {
                 val session = current.toSession()
@@ -373,6 +423,7 @@ class EmbyRepository(
             upsert(current, active = true)
             publish(current.toSession())
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             _authError.value = t.message
         } finally {
             _busy.value = false
@@ -435,25 +486,20 @@ class EmbyRepository(
 
     /** Adds an alternative route only after reachability and authentication have both succeeded. */
     suspend fun addRoute(accountId: String, name: String, url: String) {
-        val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
-        val normalized = EmbyApi.normalizeBase(url)
-        require(normalized.isNotBlank()) { "请填写有效的线路地址" }
+        val input = EmbyApi.normalizeBase(url).toHttpUrlOrNull()
+        require(input != null && input.username.isEmpty() && input.password.isEmpty() &&
+            input.query == null && input.fragment == null) { "请填写有效的线路地址" }
+        val account = savedAccount(accountId)
         _busy.value = true
         try {
-            val (effectiveUrl, info) = publicInfoWithLegacyFallback(normalized)
+            val (effectiveUrl, info) = publicInfoWithLegacyFallback(input.toString().trimEnd('/'), forRoute = true)
+            require(effectiveUrl != account.serverUrl && account.routes.none { it.url == effectiveUrl }) { "此线路地址已保存" }
             val route = ServerRoute(
                 id = UUID.randomUUID().toString(),
                 name = name.ifBlank { "线路 ${account.routes.size + 1}" },
                 url = effectiveUrl,
             )
-            val candidate = account.copy(
-                routes = account.routes + route,
-                activeRouteId = route.id,
-                serverName = info.serverName ?: account.serverName,
-                serverVersion = info.version ?: account.serverVersion,
-                serverId = info.id ?: account.serverId,
-            )
-            val validated = validateRoute(candidate)
+            val validated = validateRoute(account.copy(routes = account.routes + route), route.id, info)
             upsert(validated, active = true)
             publish(validated.toSession())
         } finally {
@@ -464,8 +510,11 @@ class EmbyRepository(
     suspend fun removeRoute(accountId: String, routeId: String) {
         val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
         val isCurrentAccount = currentAccountId() == account.id
-        val updated = account.copy(
-            routes = account.routes.filterNot { it.id == routeId },
+        val current = if (isCurrentAccount && account.effectiveUrl == account.routes.firstOrNull { it.id == routeId }?.url) {
+            validateRoute(account, null)
+        } else account
+        val updated = current.copy(
+            routes = current.routes.filterNot { it.id == routeId },
             activeRouteId = account.activeRouteId?.takeIf { it != routeId },
         )
         upsert(updated, active = isCurrentAccount)
@@ -477,12 +526,13 @@ class EmbyRepository(
     /** Switches the active account between its configured routes and re-authenticates. */
     suspend fun selectRoute(accountId: String, routeId: String?) {
         val account = _accounts.value.firstOrNull { it.id == accountId } ?: return
-        val updated = account.copy(activeRouteId = routeId)
         _busy.value = true
+        _authError.value = null
         try {
-            val validated = validateRoute(updated)
+            val validated = validateRoute(account, routeId)
             upsert(validated, active = true)
             publish(validated.toSession())
+            _startupFallbackAccount.value = null
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             _authError.value = error.message ?: "线路验证失败"
@@ -491,43 +541,119 @@ class EmbyRepository(
         }
     }
 
-    private suspend fun validateRoute(account: StoredAccount): StoredAccount {
-        val target = account.toSession()
-        val info = api.publicInfo(target.serverUrl)
-        val user = try {
-            api.currentUser(target)
+    suspend fun setRouteFailover(accountId: String, enabled: Boolean) {
+        updateServerPreferences(accountId) { it.copy(routeFailoverEnabled = enabled) }
+    }
+
+    suspend fun moveRoute(accountId: String, routeId: String, step: Int) {
+        updateServerPreferences(accountId) { account ->
+            val routes = account.routes.toMutableList()
+            val from = routes.indexOfFirst { it.id == routeId }
+            val to = from + step
+            if (from >= 0 && to in routes.indices) routes.add(to, routes.removeAt(from))
+            account.copy(routes = routes)
+        }
+    }
+
+    data class RouteProbe(val latencyMs: Long? = null, val message: String? = null)
+
+    suspend fun testRoute(accountId: String, routeId: String?): RouteProbe {
+        val started = System.nanoTime()
+        return try {
+            val account = savedAccount(accountId)
+            val route = routeId?.let { id -> account.routes.first { it.id == id } }
+            val info = api.publicInfo(route?.url ?: account.serverUrl, forRoute = true)
+            val latency = (System.nanoTime() - started) / 1_000_000L
+            verifyRouteIdentity(account, route, info)
+            RouteProbe(latency)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
-            check(account.password.isNotBlank()) { "线路可达，但该账号无法在此线路认证" }
-            val auth = api.authenticate(target.serverUrl, account.userName, account.password, account.deviceId)
-            check(auth.accessToken.isNotBlank()) { "线路认证响应缺少 AccessToken" }
-            return account.copy(
-                token = auth.accessToken,
-                userName = auth.user?.name ?: account.userName,
-                serverName = info.serverName ?: account.serverName,
-                serverVersion = info.version ?: account.serverVersion,
-                serverId = info.id ?: account.serverId,
-                lastUsedAt = System.currentTimeMillis(),
-            )
+        } catch (_: InterruptedIOException) {
+            RouteProbe(message = "连接超时")
+        } catch (failure: IllegalStateException) {
+            RouteProbe(message = failure.message ?: "无法确认线路身份")
+        } catch (_: Exception) {
+            RouteProbe(message = "线路不可达")
         }
+    }
+
+    private suspend fun restoreRouteAccount(account: StoredAccount): StoredAccount {
+        val routeIds = if (account.routeFailoverEnabled) listOf(null) + account.routes.map { it.id }
+            else listOf(account.activeRouteId)
+        var current = account
+        var lastFailure: Exception? = null
+        for (routeId in routeIds) {
+            try {
+                val route = routeId?.let { id -> current.routes.first { it.id == id } }
+                val info = api.publicInfo(route?.url ?: current.serverUrl, forRoute = true)
+                if (route == null) {
+                    // long：旧账号的备用线路可能覆盖过 serverId。只有主地址的公开身份能建立迁移基线。
+                    val id = verifyRouteIdentity(current, null, info)
+                    current = current.copy(routeServerId = id)
+                }
+                return validateRoute(current, routeId, info)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                lastFailure = failure
+            }
+        }
+        val message = if (account.routeFailoverEnabled) "没有可用线路，请重试或手动选择线路"
+            else "无法连接当前线路，请重试或手动选择线路"
+        error(if (lastFailure is IllegalStateException) "$message · ${lastFailure.message}" else message)
+    }
+
+    private suspend fun verifyRouteIdentity(account: StoredAccount, route: ServerRoute?, info: PublicSystemInfo): String {
+        val observed = checkNotNull(info.id?.takeIf(String::isNotBlank)) { "无法确认此地址的 Emby Server ID" }
+        val expected = account.routeServerId ?: if (route == null) observed
+        else checkNotNull(api.publicInfo(account.serverUrl, forRoute = true).id?.takeIf(String::isNotBlank)) {
+            "无法确认主线路身份，请先连接主线路"
+        }
+        check(expected == observed) { "此地址对应另一台 Emby，请通过新增服务器连接" }
+        return expected
+    }
+
+    private suspend fun validateRoute(account: StoredAccount, routeId: String?, probed: PublicSystemInfo? = null): StoredAccount {
+        val route = routeId?.let { id -> account.routes.first { it.id == id } }
+        val address = route?.url ?: account.serverUrl
+        val info = probed ?: api.publicInfo(address, forRoute = true)
+        val serverId = verifyRouteIdentity(account, route, info)
+        val target = account.toSession().copy(serverUrl = address, serverId = serverId)
+        // long：地址确认属于原服务器后才发送账号凭据。普通网络故障只回退线路，不重复发送密码。
+        val user = if (target.token.isEmpty()) null else try {
+            api.currentUser(target, forRoute = true)
+        } catch (error: EmbyException) {
+            if (error.code !in setOf(401, 403)) throw error
+            null
+        }
+        val (verifiedUser, token) = if (user != null) user to target.token else {
+            check(account.password.isNotBlank()) { "线路可达，但该账号无法在此线路认证" }
+            val auth = api.authenticate(address, account.userName, account.password, account.deviceId, forRoute = true)
+            check(auth.accessToken.isNotBlank() && (auth.serverId == null || auth.serverId == serverId)) { "线路认证响应无效" }
+            checkNotNull(auth.user) { "线路认证响应缺少用户信息" } to auth.accessToken
+        }
+        check(verifiedUser.id == account.userId) { "此线路返回了不同的账号身份" }
         return account.copy(
-            userName = user.name ?: account.userName,
+            activeRouteId = routeId,
+            routes = account.routes.map { if (it.id == routeId) it.copy(verifiedServerId = serverId) else it },
+            routeServerId = serverId,
+            token = token,
+            userName = verifiedUser.name ?: account.userName,
             serverName = info.serverName ?: account.serverName,
             serverVersion = info.version ?: account.serverVersion,
-            serverId = info.id ?: account.serverId,
+            serverId = serverId,
             lastUsedAt = System.currentTimeMillis(),
         )
     }
 
-    private suspend fun publicInfoWithLegacyFallback(base: String): Pair<String, PublicSystemInfo> {
+    private suspend fun publicInfoWithLegacyFallback(base: String, forRoute: Boolean = false): Pair<String, PublicSystemInfo> {
         return try {
-            base to api.publicInfo(base)
+            base to api.publicInfo(base, forRoute)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             val prefixed = legacyEndpointFallback(base, error) ?: throw error
-            prefixed to api.publicInfo(prefixed)
+            prefixed to api.publicInfo(prefixed, forRoute)
         }
     }
 
@@ -581,6 +707,10 @@ class EmbyRepository(
     }
 
     private suspend fun upsert(account: StoredAccount, active: Boolean) {
+        accountWrites.withLock { saveAccountSnapshot(account, active) }
+    }
+
+    private suspend fun saveAccountSnapshot(account: StoredAccount, active: Boolean) {
         // 更新非当前账号线路时仍保留当前会话对应的 ID，避免重启后恢复到错误账号。
         val currentId = currentAccountId()
         val list = _accounts.value.filterNot { it.id == account.id } + account
@@ -588,16 +718,6 @@ class EmbyRepository(
         store.saveAccounts(sorted, if (active) account.id else currentId)
         // long：磁盘事务成功后再发布新账号列表，解密/加密失败时界面保留原状态。
         _accounts.value = sorted
-    }
-
-    private suspend fun persistLogin(account: StoredAccount, auth: AuthResult) {
-        val refreshed = account.copy(
-            token = auth.accessToken,
-            userName = auth.user?.name ?: account.userName,
-            lastUsedAt = System.currentTimeMillis(),
-        )
-        upsert(refreshed, active = true)
-        publish(refreshed.toSession())
     }
 
     suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
@@ -629,6 +749,7 @@ class EmbyRepository(
         recursive: Boolean = false,
         forceRefresh: Boolean = false,
         filters: String? = null,
+        facets: LibraryFacets = LibraryFacets(),
     ): QueryResult {
         val session = requireSession()
         // long：不同账号可能拥有相同媒体库 ID；分页、排序、筛选不同的结果也不能共用缓存。
@@ -643,6 +764,7 @@ class EmbyRepository(
             sortOrder = sortOrder,
             recursive = recursive,
             filters = filters,
+            facets = facets,
         )
         if (!forceRefresh) {
             itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
@@ -659,10 +781,14 @@ class EmbyRepository(
             sortOrder = sortOrder,
             recursive = recursive,
             filters = filters,
+            facets = facets,
         )
         itemsCache[key] = ItemsCacheEntry(result)
         return result
     }
+
+    suspend fun libraryFacet(libraryId: String, includeItemTypes: String?, facet: LibraryFacet): List<EmbyItem> =
+        api.libraryFacet(requireSession(), libraryId, includeItemTypes, facet)
 
     /** Drops cached lists, e.g. after marking something played or favourited. */
     fun invalidateItemsCache() = itemsCache.clear()
@@ -808,13 +934,23 @@ class EmbyRepository(
         invalidateItemsCache()
     }
 
-    suspend fun episodes(seriesId: String): List<EmbyItem> {
-        val session = requireSession()
-        // long：按季选集需要整剧数据。分页期间固定账号，并防止旧服务器忽略偏移量导致重复读取。
+    suspend fun seasons(seriesId: String, session: Session = requireSession()): List<EmbyItem> =
+        api.seasons(session, seriesId)
+
+    suspend fun resumableEpisode(seriesId: String, session: Session = requireSession()): EmbyItem? =
+        api.items(session, parentId = seriesId, includeItemTypes = "Episode", recursive = true,
+            sortBy = "ParentIndexNumber,IndexNumber", filters = "IsResumable", limit = 1,
+            fields = "SeriesInfo", enableImages = false).items.firstOrNull()
+
+    suspend fun nextSeriesEpisode(seriesId: String, session: Session = requireSession()): EmbyItem? =
+        api.nextUp(session, limit = 1, seriesId = seriesId).items.firstOrNull()
+
+    suspend fun episodes(seriesId: String, seasonId: String? = null, session: Session = requireSession()): List<EmbyItem> {
+        // long：分页期间固定账号和季 ID，旧服务器忽略偏移量时也能结束读取。
         val episodes = linkedMapOf<String, EmbyItem>()
         var offset = 0
         do {
-            val page = api.episodes(session, seriesId, startIndex = offset)
+            val page = api.episodes(session, seriesId, startIndex = offset, seasonId = seasonId)
             val previousSize = episodes.size
             page.items.forEach { episodes[it.id] = it }
             if (episodes.size == previousSize) break
@@ -1124,11 +1260,14 @@ class EmbyRepository(
         val started = System.currentTimeMillis()
         val info = runCatching { api.publicInfo(session.serverUrl) }.getOrNull()
             ?: return ServerStatus(false)
+        if (_session.value != session || (session.serverId != null && info.id != null && session.serverId != info.id)) {
+            return ServerStatus(false)
+        }
         val latency = System.currentTimeMillis() - started
         publish(session.copy(
             serverName = info.serverName,
             serverVersion = info.version,
-            serverId = info.id,
+            serverId = info.id ?: session.serverId,
         ))
         val accountId = accountIdForSession(session)
         _accounts.value.firstOrNull { it.id == accountId }?.let { account ->
@@ -1136,7 +1275,7 @@ class EmbyRepository(
                 account.copy(
                     serverName = info.serverName,
                     serverVersion = info.version,
-                    serverId = info.id,
+                    serverId = info.id ?: account.serverId,
                 ),
                 active = true,
             )

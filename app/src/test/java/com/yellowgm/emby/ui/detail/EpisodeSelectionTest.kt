@@ -42,4 +42,14 @@ class EpisodeSelectionTest {
         assertEquals("detail/movie", Routes.detail(EmbyItem(id = "movie", type = "Movie")))
         assertEquals("detail/single", Routes.detail(EmbyItem(id = "single", type = "Episode")))
     }
+
+    @Test
+    fun seasonIdDisambiguatesDuplicateSeasonNumbers() {
+        val first = DetailSeason("first-season", 1, "第一季", 10)
+        val duplicate = DetailSeason("same-number", 1, "另一季", 6)
+        val current = episode("target", 1, 2).copy(seasonId = duplicate.id)
+
+        assertEquals(duplicate, seasonForEpisode(listOf(first, duplicate), current))
+        assertNull(seasonForEpisode(listOf(first, duplicate), current.copy(seasonId = null)))
+    }
 }

@@ -52,6 +52,7 @@ fun LoginScreen(repository: EmbyRepository) {
     var discoveryMessage by remember { mutableStateOf<String?>(null) }
     var discovering by remember { mutableStateOf(false) }
     var confirmRecovery by remember { mutableStateOf(false) }
+    var routeAccount by remember { mutableStateOf<StoredAccount?>(null) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val connecting = busy || submitting
@@ -106,6 +107,7 @@ fun LoginScreen(repository: EmbyRepository) {
                 AccountPicker(accounts, connecting, authError, accountRecoveryAvailable,
                     onRecoverAccounts = { confirmRecovery = true },
                     onPick = { scope.launch { repository.switchTo(it.id) } },
+                    onPickRoute = { routeAccount = it },
                     onAddAnother = {
                         clearError()
                         server = ""
@@ -115,6 +117,23 @@ fun LoginScreen(repository: EmbyRepository) {
                         fields = ConnectionErrors()
                         showForm = true
                     })
+                routeAccount?.let { account ->
+                    AlertDialog(
+                        onDismissRequest = { routeAccount = null },
+                        title = { Text("选择线路 · ${account.displayName}") },
+                        text = {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                (listOf(null to "主线路") + account.routes.map { it.id to it.name }).forEach { (id, label) ->
+                                    TextButton(enabled = !connecting, onClick = {
+                                        routeAccount = null
+                                        scope.launch { repository.selectRoute(account.id, id) }
+                                    }) { Text(label) }
+                                }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { routeAccount = null }) { Text("关闭") } },
+                    )
+                }
             } else {
                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.padding(20.dp)) {
@@ -227,6 +246,7 @@ private fun AccountPicker(
     accountRecoveryAvailable: Boolean,
     onRecoverAccounts: () -> Unit,
     onPick: (StoredAccount) -> Unit,
+    onPickRoute: (StoredAccount) -> Unit,
     onAddAnother: () -> Unit,
 ) {
     Text(
@@ -295,6 +315,9 @@ private fun AccountPicker(
                 }
                 if (busy) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else if (account.routes.isNotEmpty()) {
+                    // long：启动线路全部失败时仍能在账号选择页切换已保存线路。
+                    TextButton(onClick = { onPickRoute(account) }) { Text("选线") }
                 } else {
                     Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
                 }
