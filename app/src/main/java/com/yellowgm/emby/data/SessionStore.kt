@@ -291,6 +291,20 @@ class SessionStore internal constructor(
         dataStore.edit { it[Keys.MEDIA_PREFS] = json.encodeToString(value) }
     }
 
+    internal fun homeLibraryLayout(accountId: String): Flow<HomeLibraryLayout> = flow
+        .map { decode(it[homeLibraryKey(accountId)], HomeLibraryLayout()) }
+        .distinctUntilChanged()
+
+    internal suspend fun saveHomeLibraryLayout(accountId: String, layout: HomeLibraryLayout) {
+        dataStore.edit { prefs ->
+            val key = homeLibraryKey(accountId)
+            if (layout == HomeLibraryLayout()) prefs.remove(key)
+            else prefs[key] = json.encodeToString(layout)
+        }
+    }
+
+    private fun homeLibraryKey(accountId: String) = stringPreferencesKey("home_library_layout_$accountId")
+
     suspend fun libraryView(accountId: String, libraryId: String): LibraryViewPreference? {
         val raw = flow.first()[libraryViewKey(accountId, libraryId)] ?: return null
         return decode<LibraryViewPreference?>(raw, null)

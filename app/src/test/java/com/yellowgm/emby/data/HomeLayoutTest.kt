@@ -30,6 +30,17 @@ class HomeLayoutTest {
     }
 
     @Test
+    fun libraryOrderUsesIdsAndAppendsNewLibraries() {
+        val libraries = listOf(
+            EmbyItem(id = "a", name = "原名称"),
+            EmbyItem(id = "b", name = "新媒体库"),
+            EmbyItem(id = "c", name = "改名后的媒体库"),
+        )
+        val layout = HomeLibraryLayout(listOf("c", "removed", "a"), hidden = setOf("a"))
+        assertEquals(listOf("c", "a", "b"), layout.arrange(libraries).map(EmbyItem::id))
+    }
+
+    @Test
     fun recommendationCardsPreferArtworkAndKeepServerOrder() {
         val candidates = listOf(
             movie("poster-first"),

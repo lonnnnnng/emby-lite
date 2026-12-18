@@ -400,8 +400,8 @@ class EmbyRepository(
                 val session = current.toSession()
                 val valid = runCatching { api.currentUser(session) }
                 if (valid.isSuccess) {
-                    publish(session)
                     upsert(current.copy(lastUsedAt = System.currentTimeMillis()), active = true)
+                    publish(session)
                     return
                 }
             }
@@ -461,6 +461,11 @@ class EmbyRepository(
 
     fun currentAccountId(): String? = _session.value?.let(::accountIdForSession)
 
+    internal fun homeLibraryLayout(accountId: String) = store.homeLibraryLayout(accountId)
+
+    internal suspend fun saveHomeLibraryLayout(accountId: String, layout: HomeLibraryLayout) =
+        store.saveHomeLibraryLayout(accountId, layout)
+
     /** Mirrors the active session into the API layer so identity headers can be injected. */
     private fun publish(session: Session?) {
         _session.value = session
@@ -482,6 +487,51 @@ class EmbyRepository(
     internal suspend fun activateForOpen(accountId: String): Boolean {
         if (currentAccountId() != accountId) switchTo(accountId)
         return currentAccountId() == accountId
+    }
+
+    internal suspend fun restoreDetailAccount(accountId: String): Boolean {
+        if (currentAccountId() == accountId) return true
+        val account = _accounts.value.firstOrNull { it.id == accountId && it.token.isNotBlank() } ?: return false
+        // long：返回原详情只恢复原账号的已保存会话，即使原服务器暂时断线也不能沿用另一服的身份。
+        store.setActiveId(accountId)
+        publish(account.toSession())
+        return true
+    }
+
+    internal suspend fun crossServerMovies(originId: String, sourceId: String, item: EmbyItem): List<CrossServerMovie> {
+        val origin = savedAccount(originId)
+        val source = savedAccount(sourceId)
+        if (!source.isCrossServerSource(origin)) return emptyList()
+        check(source.token.isNotBlank()) { "请重新登录此服务器" }
+        val sourceSession = source.toSession()
+        val ids = movieProviderIds(item)
+        val exact = if (ids.isEmpty()) emptyList() else {
+            api.movieLookup(sourceSession, providerIds = ids).filter { crossServerMovieMatch(item, it) == true }
+        }
+        val matches = exact.ifEmpty {
+            item.name.trim().takeIf(String::isNotEmpty)?.let { api.movieLookup(sourceSession, title = it) }.orEmpty()
+        }
+        return coroutineScope {
+            matches.distinctBy(EmbyItem::id).mapNotNull { movie ->
+                crossServerMovieMatch(item, movie)?.let { verified -> movie to verified }
+            }.sortedByDescending { it.second }.take(4).map { (movie, verified) ->
+                async {
+                    val detailed = try {
+                        // long：条目列表可能只带一个版本，用详情里的媒体源补齐同一条目的可用分辨率。
+                        api.item(sourceSession, movie.id, "MediaSources,MediaStreams", bounded = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        movie
+                    }
+                    val streams = detailed.mediaSources.mapNotNull { it.video }
+                        .ifEmpty { detailed.mediaStreams.filter { it.type == "Video" } }
+                    val qualities = streams.mapNotNull { stream -> stream.height?.takeIf { it > 0 } }
+                        .distinct().sortedDescending().map { if (it >= 2160 && it < 4320) "4K" else "${it}p" }.distinct()
+                    CrossServerMovie(movie, verified, qualities)
+                }
+            }.awaitAll()
+        }
     }
 
     /** Adds an alternative route only after reachability and authentication have both succeeded. */
@@ -720,7 +770,7 @@ class EmbyRepository(
         _accounts.value = sorted
     }
 
-    suspend fun views(): List<EmbyItem> = api.views(requireSession()).items
+    suspend fun views(session: Session = requireSession()): List<EmbyItem> = api.views(session).items
 
     private val dailyRecommendationCache = DailyRecommendationCache()
 
@@ -1039,6 +1089,7 @@ class EmbyRepository(
                 canDirectPlay || transcodeUrl == null -> directUrl
                 else -> transcodeUrl
             }
+            val isHls = url.contains(".m3u8", ignoreCase = true)
             val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
             val videoLabel = video?.let { stream ->
                 buildString {
@@ -1063,6 +1114,16 @@ class EmbyRepository(
                     val format = if (stream.codec?.lowercase() in setOf("webvtt", "vtt")) "vtt" else "srt"
                     stream.index to api.subtitleUrl(session, item.id, source.id, stream.index, format)
                 }
+            // long：PGS 只从可直连的 MKV 内嵌轨读取。转码和外挂文本仍沿用服务器字幕文件。
+            val selectableSubtitles = subtitleTracks.filter {
+                it.index in subtitleUrls || it.isEmbeddedPgs(source.container, transcode, isHls)
+            }
+            val defaultSubtitle = if (subtitleStreamIndex != null) {
+                selectableSubtitles.firstOrNull { it.index == subtitleStreamIndex }?.index
+            } else {
+                preferredLanguageTrack(selectableSubtitles, prefs.subtitleLanguage, TrackOption::language)?.index
+                    ?: selectableSubtitles.firstOrNull { it.index == source.defaultSubtitleStreamIndex }?.index
+            }
 
             val itemChapters = item.chapters.takeIf { item.mediaSources.isEmpty() || item.mediaSources.first().id == source.id }
                 .orEmpty()
@@ -1080,7 +1141,7 @@ class EmbyRepository(
                 seriesId = item.seriesId,
                 title = item.name,
                 url = url,
-                isHls = url.contains(".m3u8", ignoreCase = true),
+                isHls = isHls,
                 transcode = transcode,
                 mediaSourceId = source.id,
                 playSessionId = playback.playSessionId,
@@ -1094,9 +1155,7 @@ class EmbyRepository(
                 subtitleTracks = subtitleTracks,
                 initialAudioIndex = if (transcode) source.defaultAudioStreamIndex ?: requestedAudio else requestedAudio
                     ?: source.defaultAudioStreamIndex,
-                defaultSubtitleIndex = if (subtitleStreamIndex != null) subtitleStreamIndex.takeIf { it >= 0 } else preferredLanguageTrack(
-                    subtitleTracks.filter(TrackOption::isText), prefs.subtitleLanguage, TrackOption::language,
-                )?.index ?: source.defaultSubtitleStreamIndex?.takeIf { it >= 0 },
+                defaultSubtitleIndex = defaultSubtitle,
                 subtitleUrls = subtitleUrls,
                 chapters = chapters,
                 container = source.container,
@@ -1341,6 +1400,7 @@ class EmbyRepository(
             codec = codec,
             isDefault = isDefault,
             isText = isTextSubtitleStream,
+            title = this.title,
             isExternal = isExternal,
         )
     }

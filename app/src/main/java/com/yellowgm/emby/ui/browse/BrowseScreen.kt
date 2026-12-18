@@ -53,12 +53,14 @@ import kotlinx.coroutines.launch
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.HomeCarouselSource
+import com.yellowgm.emby.data.HomeLibraryLayout
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -188,6 +190,13 @@ fun BrowseScreen(
             key = "browse-${server?.serverId}-${server?.serverUrl}-${server?.userId}",
         ) { BrowseViewModel() }
         val state = vm.state
+        val accountId = repository.currentAccountId()
+        val layoutFlow = remember(accountId) {
+            accountId?.let(repository::homeLibraryLayout) ?: flowOf(HomeLibraryLayout())
+        }
+        val libraryLayout by layoutFlow.collectAsStateWithLifecycle(initialValue = HomeLibraryLayout())
+        // long：首页快捷卡和分库预览应用同一份顺序与显隐，其他入口仍可访问全部媒体库。
+        val homeLibraries = libraryLayout.arrange(state.libraries).filterNot { it.id in libraryLayout.hidden }
         val refresh = vm.refresh
         var recommendationRetry by remember { mutableIntStateOf(0) }
         val listState = rememberLazyListState()
@@ -245,7 +254,7 @@ fun BrowseScreen(
             vm.state = vm.state.copy(loading = true, error = null)
             try {
                 val home = coroutineScope {
-                    val libraries = async { repository.views() }
+                    val libraries = async { repository.views(server) }
                     val resume = async { optionalMedia { repository.resume(limit = 16).items } }
                     val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
                     val layout = repository.homeLayout()
@@ -347,12 +356,14 @@ fun BrowseScreen(
                                     HomeHeading("媒体库")
                                     if (state.libraries.isEmpty() && error == null) {
                                         EmptyState("这个账号下还没有媒体库")
+                                    } else if (homeLibraries.isEmpty()) {
+                                        EmptyState("所有媒体库已在首页隐藏")
                                     } else {
                                         LazyRow(
                                             contentPadding = PaddingValues(horizontal = 16.dp),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            items(state.libraries, key = { it.id }) { library ->
+                                            items(homeLibraries, key = { it.id }) { library ->
                                                 val cover = repository.posterUrl(library, maxHeight = 300)
                                                 val preview = vm.previewItems(library.id)
                                                 if (cover == null) {
@@ -376,7 +387,7 @@ fun BrowseScreen(
                             }
                         }
                         if (state.layout.showLatest) {
-                            items(state.libraries, key = { "preview-${it.id}" }) { library ->
+                            items(homeLibraries, key = { "preview-${it.id}" }) { library ->
                                 LibraryPreview(
                                     library, repository, vm,
                                     onOpenLibrary = {
@@ -387,7 +398,7 @@ fun BrowseScreen(
                             }
                         }
                         if (error == null && featured.isEmpty() && !hasResume && !hasNext && !state.layout.showLibraries &&
-                            (!state.layout.showLatest || state.libraries.all { vm.previewItems(it.id)?.isEmpty() == true })
+                            (!state.layout.showLatest || homeLibraries.all { vm.previewItems(it.id)?.isEmpty() == true })
                         ) {
                             item { EmptyState("首页暂无可显示的内容") }
                         }

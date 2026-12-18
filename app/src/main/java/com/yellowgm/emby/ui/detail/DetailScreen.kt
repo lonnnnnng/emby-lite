@@ -434,12 +434,14 @@ fun DetailScreen(
     onOpenDetail: (EmbyItem) -> Unit,
     onPlay: (id: String, title: String, sourceId: String?) -> Unit,
     onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
+    onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
 ) {
     val vm: DetailViewModel = viewModel(
         key = "detail-$itemId-$preferredEpisodeId",
         factory = viewModelFactory { initializer { DetailViewModel(repository, itemId, preferredEpisodeId) } },
     )
     val state by vm.uiState
+    var showCrossServer by remember(itemId) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -481,10 +483,16 @@ fun DetailScreen(
                     onToggleFavorite = { vm.toggleFavorite() },
                     onTogglePlayed = { vm.togglePlayed() },
                     onHideFromResume = vm::hideFromResume,
+                    onFindCrossServer = if (item.type == "Movie" && onOpenCrossServer != null) {
+                        { showCrossServer = true }
+                    } else null,
                     onOpenPerson = onOpenPerson,
                     savedArtworkTone = vm.artworkTone,
                     onArtworkTone = vm::updateArtworkTone,
                 )
+                if (showCrossServer && onOpenCrossServer != null) {
+                    CrossServerMoviesDialog(repository, item, onOpenCrossServer) { showCrossServer = false }
+                }
             }
         }
         SnackbarHost(
@@ -516,6 +524,7 @@ private fun DetailContent(
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
     onHideFromResume: (String) -> Unit,
+    onFindCrossServer: (() -> Unit)?,
     onOpenPerson: (String, String) -> Unit,
     savedArtworkTone: Pair<String, Color?>?,
     onArtworkTone: (String, Color?) -> Unit,
@@ -610,6 +619,7 @@ private fun DetailContent(
                 resumeHidden = actionTarget?.id?.let { it in hiddenResumeItemIds } == true,
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
+                onFindCrossServer = onFindCrossServer,
             )
         }
         if (episodic) {
@@ -831,6 +841,7 @@ private fun DetailActions(
     resumeHidden: Boolean,
     episodesLoading: Boolean,
     episodesFailed: Boolean,
+    onFindCrossServer: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     val metadata = buildList {
@@ -916,6 +927,15 @@ private fun DetailActions(
                     Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
                 }
                 DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                    if (onFindCrossServer != null) {
+                        DropdownMenuItem(
+                            text = { Text("查找其他服务器片源") },
+                            onClick = {
+                                moreExpanded = false
+                                onFindCrossServer()
+                            },
+                        )
+                    }
                     val hasResume = (target?.userData?.playbackPositionTicks ?: 0L) > 0L && !resumeHidden
                     DropdownMenuItem(
                         text = { Text("从继续观看移除") },

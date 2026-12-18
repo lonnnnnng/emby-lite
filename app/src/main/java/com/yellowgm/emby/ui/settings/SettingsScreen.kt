@@ -171,6 +171,16 @@ private fun HomeOptions(repository: EmbyRepository) {
         HillsToggleRow("我的媒体库", current.showLibraries) { update(current.copy(showLibraries = it)) }
         HillsDivider()
         HillsToggleRow("分库预览", current.showLatest) { update(current.copy(showLatest = it)) }
+        if (session != null) {
+            var showLibraries by remember(session) { mutableStateOf(false) }
+            HillsDivider()
+            SettingsLink(Icons.Outlined.List, "首页媒体库", "调整快捷入口和分库预览的顺序与显隐") { showLibraries = true }
+            if (showLibraries) {
+                val active = session ?: return@HillsGroup
+                val accountId = repository.currentAccountId() ?: return@HillsGroup
+                HomeLibraryDialog(repository, active, accountId) { showLibraries = false }
+            }
+        }
     }
 }
 

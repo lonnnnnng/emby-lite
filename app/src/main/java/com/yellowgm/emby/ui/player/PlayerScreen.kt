@@ -147,6 +147,7 @@ import com.yellowgm.emby.data.PlayerControlPreferences
 import com.yellowgm.emby.data.ThumbnailFrame
 import com.yellowgm.emby.data.ThumbnailSet
 import com.yellowgm.emby.data.TrackOption
+import com.yellowgm.emby.data.isPgs
 import com.yellowgm.emby.data.languageMatch
 import com.yellowgm.emby.data.preferredLanguageTrack
 import com.yellowgm.emby.data.ChapterVisibility
@@ -347,6 +348,9 @@ private fun PlayerStage(
         )
     }
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
+    var availableTextTracks by remember(handle.id, player) { mutableStateOf(player.currentTracks.supportedTextTracks()) }
+    val pgsTracks = remember(plan, availableTextTracks) { embeddedPgsTracks(plan, availableTextTracks) }
+    val availableSubtitleIndex = selectedSubtitle?.takeIf { it in plan.subtitleUrls || it in pgsTracks }
     var localSubtitle by remember(handle.id) { mutableStateOf<MediaItem.SubtitleConfiguration?>(null) }
     var resumeAfterSubtitlePicker by remember { mutableStateOf(false) }
     var subtitlePickerOpen by remember { mutableStateOf(false) }
@@ -596,6 +600,7 @@ private fun PlayerStage(
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                availableTextTracks = tracks.supportedTextTracks()
                 applyCurrentTrackSelection()
                 tracks.groups.forEach { g ->
                     val formats = (0 until g.length).map { i ->
@@ -1329,7 +1334,7 @@ private fun PlayerStage(
                                 onClick = { togglePanel(TrackPanel.AUDIO) },
                             ) { tint -> AudioTrackGlyph(Modifier.size(18.dp), tint) }
                             PlayerHudButton(
-                                description = if (selectedSubtitle == null && localSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
+                                description = if (availableSubtitleIndex == null && localSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
                                 active = trackPanel == TrackPanel.SUBTITLE || trackPanel == TrackPanel.SUBTITLE_SETTINGS,
                                 width = buttonWidth,
                                 onClick = { togglePanel(TrackPanel.SUBTITLE) },
@@ -1453,7 +1458,8 @@ private fun PlayerStage(
                     panel = trackPanel,
                     plan = plan,
                     selectedAudio = selectedAudio,
-                    selectedSubtitle = selectedSubtitle,
+                    selectedSubtitle = availableSubtitleIndex,
+                    availablePgs = pgsTracks.keys,
                     localSubtitleSelected = localSubtitle != null,
                     selectedSubtitleLanguage = prefs.subtitleLanguage,
                     speedTenths = speedTenths,
@@ -1466,21 +1472,17 @@ private fun PlayerStage(
                         val hadLocalSubtitle = localSubtitle != null
                         val hadAttachedSubtitle = player.currentMediaItem
                             ?.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true
-                        val textGroup = player.currentTracks.groups
-                            .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
-                        val embedded = plan.subtitleTracks.filterNot(TrackOption::isExternal)
-                        val position = embedded.indexOfFirst { it.index == idx }
-                        val needsServerSubtitleFile = idx != null &&
-                            (plan.transcode || textGroup == null || position !in embedded.indices)
+                        val file = idx?.takeIf { it in plan.subtitleUrls && embeddedTextTrack(plan, availableTextTracks, it) == null }
+                            ?.let { serverSubtitleConfiguration(plan, it) }
                         selectedSubtitle = idx
                         localSubtitle = null
                         trackPanel = TrackPanel.NONE
-                        if (hadLocalSubtitle || hadAttachedSubtitle || needsServerSubtitleFile) {
+                        if (hadLocalSubtitle || hadAttachedSubtitle || file != null) {
                             // long：内嵌轨直接切换选择，外挂轨或本地轨则重载源并保留当前位置。
                             reloadSubtitleSource(
                                 player,
                                 plan,
-                                if (needsServerSubtitleFile) serverSubtitleConfiguration(plan, idx) else null,
+                                file,
                             )
                         } else {
                             applyTrackSelection()
@@ -1522,6 +1524,7 @@ private fun TrackPanelContent(
     plan: PlaybackPlan,
     selectedAudio: Int?,
     selectedSubtitle: Int?,
+    availablePgs: Set<Int>,
     localSubtitleSelected: Boolean,
     selectedSubtitleLanguage: String,
     speedTenths: Int,
@@ -1589,9 +1592,14 @@ private fun TrackPanelContent(
                     PanelEmpty("这个媒体没有内嵌或外挂字幕")
                 } else {
                     plan.subtitleTracks.forEach { track ->
-                        val supported = plan.subtitleUrls.containsKey(track.index)
+                        val supported = track.index in plan.subtitleUrls || track.index in availablePgs
+                        val label = when {
+                            supported -> track.label
+                            track.isPgs -> "${track.label}（需 MKV 直连且可解码）"
+                            else -> "${track.label}（暂不支持）"
+                        }
                         OptionRow(
-                            label = if (supported) track.label else "${track.label}（图形字幕，暂不支持）",
+                            label = label,
                             selected = track.index == selectedSubtitle,
                             enabled = supported,
                             onClick = { if (supported) onSubtitle(track.index) },
@@ -1830,11 +1838,8 @@ internal fun applyPlayerTrackSelection(
     val audioFlattened = groups
         .filter { it.type == C.TRACK_TYPE_AUDIO }
         .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
-    val textFlattened = groups
-        .filter { it.type == C.TRACK_TYPE_TEXT }
-        .flatMap { g -> (0 until g.length).map { g.mediaTrackGroup to it } }
+    val textTracks = player.currentTracks.supportedTextTracks()
     val audioPos = plan.audioTracks.indexOfFirst { it.index == selectedAudio }
-    val subtitlePos = plan.subtitleTracks.filterNot(TrackOption::isExternal).indexOfFirst { it.index == selectedSubtitle }
     val params = player.trackSelectionParameters.buildUpon()
         .clearOverridesOfType(C.TRACK_TYPE_TEXT)
     if (!plan.transcode || audioFlattened.size > 1) {
@@ -1848,13 +1853,16 @@ internal fun applyPlayerTrackSelection(
                 ?: trackAtPosition
         chosen?.let { (group, index) -> params.setOverrideForType(TrackSelectionOverride(group, index)) }
     }
-    val subtitleId = if (hasLocalSubtitle) LOCAL_SUBTITLE_TRACK_ID else "emby-subtitle-$selectedSubtitle"
-    val textTrack = textFlattened.firstOrNull { (group, index) ->
-        group.getFormat(index).id?.endsWith(subtitleId) == true
-    } ?: textFlattened.getOrNull(subtitlePos)
-    params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null && !hasLocalSubtitle)
-    textTrack?.let { (group, trackIndex) ->
-        params.setOverrideForType(TrackSelectionOverride(group, trackIndex))
+    val textTrack = if (hasLocalSubtitle) {
+        textTracks.firstOrNull { it.format.id?.endsWith(LOCAL_SUBTITLE_TRACK_ID) == true }
+    } else selectedSubtitle?.let { index ->
+        textTracks.firstOrNull { it.format.id?.endsWith("emby-subtitle-$index") == true }
+            ?: embeddedPgsTracks(plan, textTracks)[index]
+            ?: embeddedTextTrack(plan, textTracks, index)
+    }
+    params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, textTrack == null)
+    textTrack?.let {
+        params.setOverrideForType(TrackSelectionOverride(it.group, it.index))
     }
     player.trackSelectionParameters = params.build()
 }

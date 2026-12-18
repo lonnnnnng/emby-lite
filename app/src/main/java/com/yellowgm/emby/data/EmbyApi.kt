@@ -199,6 +199,7 @@ class EmbyApi(
                     "api_key" to session.token,
                 ),
             )
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
@@ -320,6 +321,26 @@ class EmbyApi(
             .header("X-Emby-Token", session.token)
             .get()
             .build()
+
+    internal suspend fun movieLookup(
+        session: Session,
+        providerIds: Map<String, String> = emptyMap(),
+        title: String? = null,
+    ): List<EmbyItem> {
+        val request = itemsRequest(
+            session,
+            "IncludeItemTypes" to "Movie",
+            "Recursive" to "true",
+            "Limit" to "24",
+            "AnyProviderIdEquals" to providerIds.entries.joinToString(",") { (key, id) -> "$key.$id" }
+                .takeIf(String::isNotEmpty),
+            "SearchTerm" to title,
+            "Fields" to "ProviderIds,ProductionYear,MediaStreams,MediaSources",
+            "EnableImages" to "false",
+        )
+        // long：片源查找按服限时，离线的服务器不会拖住其他来源。
+        return decode(request, QueryResult.serializer(), bounded = true).items
+    }
 
     suspend fun search(
         session: Session,
@@ -656,6 +677,7 @@ class EmbyApi(
         itemId: String,
         // long：详情页一次读取所需字段，多版本统计可只请求媒体源。
         fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated",
+        bounded: Boolean = false,
     ): EmbyItem {
         val request = Request.Builder()
             .url(
@@ -670,7 +692,7 @@ class EmbyApi(
             .header("X-Emby-Token", session.token)
             .get()
             .build()
-        return decode(request, EmbyItem.serializer())
+        return decode(request, EmbyItem.serializer(), bounded)
     }
 
     suspend fun playbackInfo(
@@ -939,6 +961,13 @@ class EmbyApi(
                         put("Protocol", "File")
                     }
                 }
+                // long：PGS 可从直连 MKV 解码，服务器无需为此把字幕烧录到视频。
+                pgsCodecs.forEach { format ->
+                    addJsonObject {
+                        put("Format", format)
+                        put("Method", "Embed")
+                    }
+                }
             }
             putJsonArray("CodecProfiles") {
                 addJsonObject {
@@ -980,8 +1009,8 @@ class EmbyApi(
         return builder.build()
     }
 
-    private suspend fun <T> decode(request: Request, serializer: KSerializer<T>): T {
-        val text = execute(request)
+    private suspend fun <T> decode(request: Request, serializer: KSerializer<T>, bounded: Boolean = false): T {
+        val text = execute(request, forRoute = bounded)
         return json.decodeFromString(serializer, text)
     }
 

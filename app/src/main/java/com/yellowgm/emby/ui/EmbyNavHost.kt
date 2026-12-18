@@ -1,10 +1,13 @@
 package com.yellowgm.emby.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.background
@@ -30,11 +33,13 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -58,6 +63,7 @@ import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StartupPage
+import com.yellowgm.emby.data.isCrossServerSource
 import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
 import com.yellowgm.emby.ui.browse.LibraryScreen
@@ -74,13 +80,16 @@ import com.yellowgm.emby.ui.settings.SettingsScreen
 import com.yellowgm.emby.ui.settings.SettingsPage
 import com.yellowgm.emby.ui.settings.ServersScreen
 import com.yellowgm.emby.ui.settings.ServerHistoryScreen
+import com.yellowgm.emby.ui.common.LoadingState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.net.URLEncoder
 
 object Routes {
     const val LOGIN = "login"
     const val BROWSE = "browse"
     const val LIBRARY = "library/{libraryId}?title={title}&type={type}"
-    const val DETAIL = "detail/{itemId}?episodeId={episodeId}"
+    const val DETAIL = "detail/{itemId}?episodeId={episodeId}&accountId={accountId}&returnAccountId={returnAccountId}"
     const val PLAYER = "player/{itemId}?title={title}&sourceId={sourceId}"
     const val SETTINGS = "settings"
     const val SERVERS = "servers"
@@ -99,13 +108,23 @@ object Routes {
         return "library/$libraryId?title=$encodedTitle&type=$encodedType"
     }
 
-    fun detail(itemId: String): String = "detail/$itemId"
-
-    fun detail(item: EmbyItem, destination: EpisodeDestination = EpisodeDestination.SERIES): String {
+    fun detail(
+        item: EmbyItem,
+        destination: EpisodeDestination = EpisodeDestination.SERIES,
+        accountId: String? = null,
+        returnAccountId: String? = null,
+    ): String {
         // long：打开整剧时保留目标集，详情页可以恢复到该季和该集。
         val seriesId = item.seriesId?.takeIf { it.isNotBlank() && item.type == "Episode" }
-        return if (seriesId == null || destination == EpisodeDestination.EPISODE) detail(item.id)
-        else "${detail(seriesId)}?episodeId=${item.id}"
+        val openSeries = seriesId != null && destination == EpisodeDestination.SERIES
+        val targetId = if (openSeries) requireNotNull(seriesId) else item.id
+        val args = listOfNotNull(
+            if (openSeries) "episodeId=${encodeArgument(item.id)}" else null,
+            accountId?.let { "accountId=${encodeArgument(it)}" },
+            returnAccountId?.let { "returnAccountId=${encodeArgument(it)}" },
+        )
+        val query = args.joinToString("&", prefix = "?").takeIf { args.isNotEmpty() }.orEmpty()
+        return "detail/${encodeArgument(targetId)}$query"
     }
 
     fun person(personId: String, name: String): String {
@@ -167,7 +186,7 @@ private fun AppDestinations(
 ) {
     val transition = LocalAppearance.current.transition
     val openDetail: (EmbyItem) -> Unit = { item ->
-        navController.navigate(Routes.detail(item, repository.mediaPreferences.value.episodeDestination))
+        navController.navigate(Routes.detail(item, repository.mediaPreferences.value.episodeDestination, repository.currentAccountId()))
     }
     NavHost(
         navController = navController,
@@ -234,17 +253,68 @@ private fun AppDestinations(
             arguments = listOf(
                 navArgument("itemId") { type = NavType.StringType },
                 navArgument("episodeId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("accountId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("returnAccountId") { type = NavType.StringType; nullable = true; defaultValue = null },
             ),
         ) { entry ->
             val itemId = entry.arguments?.getString("itemId").orEmpty()
-            DetailScreen(
+            val accountId = entry.arguments?.getString("accountId")
+            val returnAccountId = entry.arguments?.getString("returnAccountId")
+            val activeSession by repository.session.collectAsStateWithLifecycle()
+            val activeId = activeSession?.let { repository.currentAccountId() }
+            val currentEntry by navController.currentBackStackEntryAsState()
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            var returning by remember { mutableStateOf(false) }
+            val goBack: () -> Unit = {
+                if (!returning && currentEntry?.id == entry.id) {
+                    if (returnAccountId == null) navController.popBackStack()
+                    else {
+                        returning = true
+                        scope.launch {
+                            try {
+                                if (repository.restoreDetailAccount(returnAccountId)) navController.popBackStack()
+                                else Toast.makeText(context, "原账号不可用", Toast.LENGTH_SHORT).show()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "无法返回原账号，请重试", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                returning = false
+                            }
+                        }
+                    }
+                }
+            }
+            // long：同一个媒体 ID 在不同服可指向不同影片。转场时仅在对应账号激活后才让详情发起请求。
+            if (returning || currentEntry?.id != entry.id && accountId != null && accountId != activeId) {
+                if (returning) {
+                    BackHandler { }
+                    LoadingState(label = "正在返回原账号…")
+                }
+            } else if (accountId != null && accountId != activeId) {
+                BackHandler { goBack() }
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("这个详情属于另一个账号")
+                    TextButton(onClick = goBack) { Text("返回") }
+                }
+            } else DetailScreen(
                 repository = repository,
                 itemId = itemId,
                 preferredEpisodeId = entry.arguments?.getString("episodeId"),
-                onBack = { navController.popBackStack() },
+                onBack = goBack,
                 onOpenDetail = openDetail,
                 onPlay = { id, title, sourceId -> navController.navigate(Routes.player(id, title, sourceId)) },
                 onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
+                onOpenCrossServer = open@{ targetId, item ->
+                    val origin = repository.currentAccountId() ?: return@open false
+                    val accounts = repository.accounts.value
+                    val sourceAccount = accounts.firstOrNull { it.id == origin } ?: return@open false
+                    if (accounts.none { it.id == targetId && it.isCrossServerSource(sourceAccount) }) return@open false
+                    if (!repository.activateForOpen(targetId)) return@open false
+                    navController.navigate(Routes.detail(item, EpisodeDestination.EPISODE, targetId, origin))
+                    true
+                },
             )
         }
         composable(

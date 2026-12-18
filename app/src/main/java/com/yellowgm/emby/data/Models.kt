@@ -257,7 +257,15 @@ data class TrackOption(
     val isDefault: Boolean = false,
     val isText: Boolean = true,
     val isExternal: Boolean = false,
+    val title: String? = null,
 )
+
+internal val pgsCodecs = setOf("pgs", "pgssub", "hdmv_pgs_subtitle")
+
+internal val TrackOption.isPgs: Boolean get() = codec?.lowercase() in pgsCodecs
+
+internal fun TrackOption.isEmbeddedPgs(container: String?, transcode: Boolean, isHls: Boolean): Boolean =
+    isPgs && !isExternal && !transcode && !isHls && container?.lowercase() in setOf("mkv", "matroska")
 
 /** A resolved playback target: either a static direct stream or a server transcode. */
 data class PlaybackPlan(
