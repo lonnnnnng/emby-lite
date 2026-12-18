@@ -33,16 +33,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -77,6 +74,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -417,10 +416,13 @@ private fun DetailContent(
     var season by rememberSaveable(item.id, preferredEpisodeId) {
         mutableStateOf(if (initialTarget != null) initialTarget.parentIndexNumber else seasons.keys.firstOrNull())
     }
+    var selectedEpisodeId by rememberSaveable(item.id, preferredEpisodeId) { mutableStateOf<String?>(null) }
     val visibleEpisodes = seasons[season].orEmpty()
+    var episodeGridExpanded by rememberSaveable(item.id) { mutableStateOf(false) }
     val target = when {
         item.isPlayable -> item
-        episodic -> selectPlayTarget(visibleEpisodes, preferredEpisodeId)
+        episodic -> visibleEpisodes.firstOrNull { it.id == selectedEpisodeId }
+            ?: selectPlayTarget(visibleEpisodes, preferredEpisodeId)
         else -> selectPlayTarget(children)
     }
     var enrichedTarget by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
@@ -452,7 +454,6 @@ private fun DetailContent(
     val playTarget: (String, String) -> Unit = { id, title ->
         onPlay(id, title, selectedSourceId?.takeIf { id == actionTarget?.id && mediaSource?.id == it })
     }
-    var showAll by rememberSaveable(item.id) { mutableStateOf(false) }
     var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }
     val playChild: (EmbyItem) -> Unit = { child ->
         if (child.isPlayable) playTarget(child.id, child.name) else onOpenDetail(child)
@@ -491,36 +492,25 @@ private fun DetailContent(
         }
         if (episodic && seasons.isNotEmpty()) {
             item {
-                SeasonSelector(seasons.keys.toList(), season, visibleEpisodes.size, { season = it }, { showAll = true })
+                SeasonSelector(
+                    seasons = seasons,
+                    selected = season,
+                    count = visibleEpisodes.size,
+                    episodeGridExpanded = episodeGridExpanded,
+                    onSelect = { selectedSeason ->
+                        season = selectedSeason
+                        selectedEpisodeId = selectPlayTarget(seasons[selectedSeason].orEmpty(), preferredEpisodeId)?.id
+                    },
+                    onToggleEpisodeGrid = { episodeGridExpanded = !episodeGridExpanded },
+                )
                 key(season) {
-                    if (visibleEpisodes.size == 1) {
-                        // long：单集季仍沿用横滑选集的标准卡宽，避免它和多集季形成两套视觉密度。
-                        EpisodeCard(
-                            visibleEpisodes.single(),
-                            repository,
-                            Modifier.padding(start = 16.dp).width(166.dp),
-                            isPlayTarget = visibleEpisodes.single().id == target?.id,
-                        ) {
-                            playChild(visibleEpisodes.single())
-                        }
-                    } else {
-                        val first = visibleEpisodes.indexOfFirst { it.id == target?.id }.coerceAtLeast(0)
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            state = rememberLazyListState(initialFirstVisibleItemIndex = first),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(visibleEpisodes, key = { it.id }) { child ->
-                                EpisodeCard(
-                                    child,
-                                    repository,
-                                    Modifier.width(166.dp),
-                                    isPlayTarget = child.id == target?.id,
-                                ) { playChild(child) }
-                            }
-                        }
-                    }
+                    EpisodeSelectorContent(
+                        episodes = visibleEpisodes,
+                        selectedEpisodeId = target?.id,
+                        gridExpanded = episodeGridExpanded,
+                        repository = repository,
+                        onSelectEpisode = { selectedEpisodeId = it.id },
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -643,19 +633,6 @@ private fun DetailContent(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(20.dp), tint = navColors.onSurface)
             }
-        }
-    }
-    if (showAll && visibleEpisodes.isNotEmpty()) {
-        EpisodeSheet(
-            seasons = seasons,
-            initialSeason = season,
-            preferredEpisodeId = target?.id ?: preferredEpisodeId,
-            repository = repository,
-            onDismiss = { showAll = false },
-            onSeasonSelected = { season = it },
-        ) { child ->
-            showAll = false
-            playChild(child)
         }
     }
     selectedGalleryIndex?.let(detailGallery::getOrNull)?.let { image ->
@@ -837,41 +814,70 @@ private fun DetailActions(
 
 @Composable
 private fun SeasonSelector(
-    seasons: List<Int?>,
+    seasons: Map<Int?, List<EmbyItem>>,
     selected: Int?,
     count: Int,
+    episodeGridExpanded: Boolean,
     onSelect: (Int?) -> Unit,
-    onShowAll: () -> Unit,
+    onToggleEpisodeGrid: () -> Unit,
 ) {
+    var seasonMenuExpanded by remember(seasons, selected) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (seasons.size == 1) {
-            Text(
-                seasonName(selected), Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground,
-            )
-        } else {
-            LazyRow(
-                state = rememberLazyListState(initialFirstVisibleItemIndex = seasons.indexOf(selected).coerceAtLeast(0)),
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(Modifier.weight(1f)) {
+            TextButton(
+                onClick = { if (seasons.size > 1) seasonMenuExpanded = true },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                enabled = seasons.size > 1,
             ) {
-                items(seasons) { number ->
-                    FilterChip(
-                        selected = selected == number,
-                        onClick = { onSelect(number) },
-                        label = { Text(seasonName(number)) },
-                        shape = CircleShape,
+                Text(
+                    seasonName(selected),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onBackground,
+                )
+                if (seasons.size > 1) {
+                    Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+            DropdownMenu(
+                expanded = seasonMenuExpanded,
+                onDismissRequest = { seasonMenuExpanded = false },
+            ) {
+                seasons.forEach { (number, episodes) ->
+                    DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(seasonName(number), Modifier.weight(1f))
+                                Text(
+                                    "${episodes.size} 集",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        onClick = {
+                            seasonMenuExpanded = false
+                            onSelect(number)
+                        },
                     )
                 }
             }
         }
-        TextButton(onClick = onShowAll, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Icon(Icons.Filled.List, null, Modifier.size(17.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("全部 $count 集", style = MaterialTheme.typography.labelMedium)
+        Text(
+            "共 $count 集",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+        )
+        IconButton(
+            onClick = onToggleEpisodeGrid,
+            modifier = Modifier.semantics {
+                contentDescription = if (episodeGridExpanded) "收起集数选择器" else "展开集数选择器"
+            },
+        ) {
+            EpisodePickerIcon(episodeGridExpanded)
         }
     }
 }
@@ -883,6 +889,164 @@ private fun seasonName(number: Int?): String = when (number) {
 }
 
 @Composable
+private fun EpisodePickerIcon(expanded: Boolean) {
+    val color = MaterialTheme.colorScheme.onSurface
+    androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+        if (expanded) {
+            val lineHeight = 2.dp.toPx()
+            val lineGap = 4.dp.toPx()
+            repeat(3) { row ->
+                drawRect(
+                    color = color,
+                    topLeft = androidx.compose.ui.geometry.Offset(1.dp.toPx(), row * lineGap + 2.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(size.width - 2.dp.toPx(), lineHeight),
+                )
+            }
+        } else {
+            val cell = 5.dp.toPx()
+            val gap = 3.dp.toPx()
+            val start = (size.width - cell * 2 - gap) / 2f
+            repeat(2) { row ->
+                repeat(2) { column ->
+                    drawRect(
+                        color = color,
+                        topLeft = androidx.compose.ui.geometry.Offset(
+                            start + column * (cell + gap),
+                            start + row * (cell + gap),
+                        ),
+                        size = androidx.compose.ui.geometry.Size(cell, cell),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeSelectorContent(
+    episodes: List<EmbyItem>,
+    selectedEpisodeId: String?,
+    gridExpanded: Boolean,
+    repository: EmbyRepository,
+    onSelectEpisode: (EmbyItem) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(episodes, selectedEpisodeId, gridExpanded) {
+        // long：从网格选集后折叠回横滑列表时，将已选分集带回视口供用户核对。
+        if (!gridExpanded) {
+            val selectedIndex = episodes.indexOfFirst { it.id == selectedEpisodeId }
+            if (selectedIndex >= 0) listState.animateScrollToItem(selectedIndex)
+        }
+    }
+    if (gridExpanded) {
+        EpisodeNumberGrid(episodes, selectedEpisodeId, onSelectEpisode)
+    } else {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(episodes, key = { it.id }) { episode ->
+                EpisodeCard(
+                    episode,
+                    repository,
+                    Modifier.width(166.dp),
+                    isPlayTarget = episode.id == selectedEpisodeId,
+                ) { onSelectEpisode(episode) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeNumberGrid(
+    episodes: List<EmbyItem>,
+    selectedEpisodeId: String?,
+    onSelectEpisode: (EmbyItem) -> Unit,
+) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val horizontalPadding = 32.dp
+        val cellWidth = 48.dp
+        val cellSpacing = 6.dp
+        val columnCount = ((maxWidth - horizontalPadding + cellSpacing) / (cellWidth + cellSpacing))
+            .toInt().coerceAtLeast(1)
+        val rowCount = (episodes.size + columnCount - 1) / columnCount
+        val rowHeight = 46.dp
+        val rowSpacing = 8.dp
+        val contentHeight = (rowHeight * rowCount + rowSpacing * (rowCount - 1)).coerceAtLeast(0.dp)
+        val colors = MaterialTheme.colorScheme
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columnCount),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(contentHeight.coerceAtMost(248.dp))
+                .padding(horizontal = 16.dp),
+            userScrollEnabled = rowCount > 4,
+            contentPadding = PaddingValues(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(cellSpacing),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+        ) {
+            items(episodes, key = { it.id }) { episode ->
+                val selected = episode.id == selectedEpisodeId
+                val background = if (selected) colors.primary else colors.surfaceVariant
+                val foreground = if (selected) colors.onPrimary else colors.onSurface
+                val seasonLabel = seasonName(episode.parentIndexNumber)
+                val numberLabel = episode.indexNumber?.toString() ?: "—"
+                val accessibilityLabel = buildString {
+                    append(seasonLabel)
+                    append(" 第 ")
+                    append(episode.indexNumber ?: "未知")
+                    append(" 集 ")
+                    append(episode.name)
+                    when {
+                        episode.userData?.played == true -> append("，已看")
+                        (episode.userData?.playbackPositionTicks ?: 0L) > 0L -> append("，有播放进度")
+                    }
+                    if (selected) append("，当前待播")
+                }
+                val tileShape = RoundedCornerShape(10.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight)
+                        .clip(tileShape)
+                        .background(background)
+                        .then(
+                            if (selected) Modifier.border(
+                                1.dp,
+                                colors.onPrimary.copy(alpha = 0.5f),
+                                tileShape,
+                            ) else Modifier,
+                        )
+                        .clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = accessibilityLabel,
+                            onClick = { onSelectEpisode(episode) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(numberLabel, style = MaterialTheme.typography.labelLarge, color = foreground)
+                    when {
+                        episode.userData?.played == true -> Text(
+                            "✓",
+                            Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = foreground.copy(alpha = 0.72f),
+                        )
+                        (episode.userData?.playbackPositionTicks ?: 0L) > 0L -> Box(
+                            Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp)
+                                .clip(CircleShape).background(colors.tertiary),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EpisodeCard(
     item: EmbyItem,
     repository: EmbyRepository,
@@ -890,7 +1054,13 @@ private fun EpisodeCard(
     isPlayTarget: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Column(modifier.clickable(onClick = onClick)) {
+    Column(
+        modifier.clickable(
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "选择分集",
+            onClick = onClick,
+        ),
+    ) {
         val cardShape = RoundedCornerShape(8.dp)
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
@@ -937,61 +1107,6 @@ private fun EpisodeCard(
             modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EpisodeSheet(
-    seasons: Map<Int?, List<EmbyItem>>,
-    initialSeason: Int?,
-    preferredEpisodeId: String?,
-    repository: EmbyRepository,
-    onDismiss: () -> Unit,
-    onSeasonSelected: (Int?) -> Unit,
-    onPlay: (EmbyItem) -> Unit,
-) {
-    var selectedSeason by remember(seasons, initialSeason) { mutableStateOf(initialSeason) }
-    val episodes = seasons[selectedSeason].orEmpty()
-    val nextEpisode = selectPlayTarget(episodes, preferredEpisodeId)
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        if (seasons.size > 1) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(seasons.keys.toList()) { seasonNumber ->
-                    FilterChip(
-                        selected = selectedSeason == seasonNumber,
-                        onClick = {
-                            selectedSeason = seasonNumber
-                            onSeasonSelected(seasonNumber)
-                        },
-                        label = { Text(seasonName(seasonNumber)) },
-                        shape = CircleShape,
-                    )
-                }
-            }
-        }
-        DetailHeading("${seasonName(selectedSeason)} · 共 ${episodes.size} 集")
-        key(selectedSeason) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 146.dp),
-                modifier = Modifier.heightIn(max = 620.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                items(episodes, key = { it.id }) { child ->
-                    EpisodeCard(
-                        child,
-                        repository,
-                        Modifier.fillMaxWidth(),
-                        isPlayTarget = child.id == nextEpisode?.id,
-                    ) { onPlay(child) }
-                }
-            }
-        }
     }
 }
 
