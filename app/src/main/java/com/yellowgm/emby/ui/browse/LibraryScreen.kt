@@ -598,7 +598,7 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     when {
-                        state.loading -> LoadingState(label = "正在加载内容…")
+                        state.loading -> LoadingState(Modifier.fillMaxSize())
                         state.error != null -> ErrorState(state.error!!, onRetry = { vm.load(reset = true, forceRefresh = true) })
                         state.items.isEmpty() -> Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),

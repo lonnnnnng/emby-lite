@@ -27,13 +27,13 @@ internal enum class ServerAction(val title: String, val icon: ImageVector) {
     ROUTES("服务器线路", Icons.Filled.Share),
     ICON("修改图标", Icons.Filled.Face),
     ALIAS("修改备注", Icons.Filled.Create),
-    PRIVACY("从聚合隐藏", Icons.Filled.Lock),
+    PRIVACY("设为私密", Icons.Filled.Lock),
     COUNTS("媒体库统计", Icons.Filled.Info),
     HISTORY("观看记录", Icons.Filled.DateRange),
     PLAYBACK("播放选项", Icons.Filled.Settings),
     PASSWORD("修改密码", Icons.Filled.Lock),
     EDIT("编辑服务器", Icons.Filled.Edit),
-    REMOVE("移除账号", Icons.Filled.Delete),
+    REMOVE("删除", Icons.Filled.Delete),
 }
 
 @Composable
@@ -69,7 +69,7 @@ private fun ServerEditActionDialog(
     var disablePreload by remember { mutableStateOf(account.disableEpisodePreload) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val title = if (action == ServerAction.PRIVACY && account.hiddenFromAggregate) "恢复聚合显示" else action.title
+    val title = if (action == ServerAction.PRIVACY && account.hiddenFromAggregate) "取消私密" else action.title
 
     fun save() {
         if (busy) return

@@ -98,7 +98,7 @@ fun PersonScreen(
                 .padding(padding),
         ) {
             when {
-                loading -> LoadingState(label = "正在读取作品…")
+                loading -> LoadingState(Modifier.fillMaxSize())
                 error != null -> ErrorState(error!!, onRetry = { retry++ })
                 items.isEmpty() -> EmptyState("没有找到相关作品")
                 else -> LazyVerticalGrid(

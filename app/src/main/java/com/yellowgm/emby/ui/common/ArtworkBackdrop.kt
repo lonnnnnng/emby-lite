@@ -57,10 +57,14 @@ internal data class ArtworkBackdrop(val top: Color, val brush: Brush)
 internal fun artworkBackdrop(tone: Color?): ArtworkBackdrop {
     val colors = MaterialTheme.colorScheme
     val base = colors.background
-    val dynamicTone = tone.takeIf { LocalAppearance.current.background == BackgroundStyle.DYNAMIC }
+    val style = LocalAppearance.current.background
     val dark = base.luminance() < 0.5f
-    val target = dynamicTone?.let { if (dark) it else lerp(it, Color.White, 0.74f) } ?: base
-    val top = readableTint(base, target, colors.onSurfaceVariant, if (dark) 0.92f else 0.54f)
+    val target = when (style) {
+        BackgroundStyle.DYNAMIC -> tone?.let { if (dark) it else lerp(it, base, 0.42f) } ?: base
+        BackgroundStyle.DEFAULT, BackgroundStyle.ARTWORK -> base
+    }
+    // long：浅色主题保留更多头图色相，随后按现有次要文字的对比度限制渐变强度。
+    val top = readableTint(base, target, colors.onSurfaceVariant, if (dark) 0.92f else 0.72f)
     val animatedTop by animateColorAsState(top, tween(320), label = "artwork-background")
     val brush = remember(animatedTop, base, dark) {
         // long：渐变固定在视口，列表滚过海报之后也能延续这张图的色调。
@@ -78,6 +82,7 @@ internal fun ArtworkPageBackground(artwork: String?) {
     if (artwork == null || LocalAppearance.current.background != BackgroundStyle.ARTWORK) return
     val context = LocalContext.current
     val base = MaterialTheme.colorScheme.background
+    val dark = base.luminance() < 0.5f
     val request = remember(context, artwork) {
         // long：背景只需要低分辨率的色块，用同一头图 URL，避免再请求不同的服务器图片规格。
         ImageRequest.Builder(context).data(artwork).size(48, 96).build()
@@ -85,7 +90,10 @@ internal fun ArtworkPageBackground(artwork: String?) {
     Box(Modifier.fillMaxSize()) {
         AsyncImage(request, null, Modifier.fillMaxSize().blur(28.dp), contentScale = ContentScale.Crop)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            0f to base.copy(alpha = .73f), .55f to base.copy(alpha = .83f), 1f to base,
+            // long：浅色画布使用较薄的底色蒙层，让背景图仍可辨认，同时保留标题和按钮的可读性。
+            0f to base.copy(alpha = if (dark) .73f else .62f),
+            .55f to base.copy(alpha = if (dark) .83f else .76f),
+            1f to base,
         )))
     }
 }

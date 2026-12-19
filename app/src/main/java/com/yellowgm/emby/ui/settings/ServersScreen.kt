@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -19,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +101,7 @@ internal fun ServersScreen(
         snackbarHost = { SnackbarHost(messages, Modifier.padding(bottom = 80.dp)) },
     ) { padding ->
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(144.dp),
+            columns = GridCells.Adaptive(160.dp),
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -377,54 +377,46 @@ private fun ServerTile(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+    Box(
+        Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(14.dp))
             .background(if (active) colors.surfaceContainerHigh else colors.surface)
             .combinedClickable(
                 enabled = !busy, role = Role.Button, onClickLabel = if (active) "连接详情" else "切换账号",
                 onLongClickLabel = "服务器操作", onLongClick = { expanded = true }, onClick = onOpen,
             )
-            .padding(start = 12.dp, end = 4.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceVariant),
-                contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), colors.onSurfaceVariant)
-                account.iconUrl?.let { LoadingArtwork(it, null, Modifier.fillMaxSize()) }
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                val title = account.alias.ifBlank { account.userName }
+                Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(lastUseLabel(account.lastUsedAt), style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant)
             }
             Spacer(Modifier.width(8.dp))
-            val title = account.alias.ifBlank { account.serverName.orEmpty().ifBlank { account.userName } }
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Box {
-                IconButton(enabled = !busy, onClick = { expanded = true }) {
-                    Icon(Icons.Filled.MoreVert, "服务器操作", Modifier.size(19.dp))
-                }
-                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                    ServerAction.entries.forEach { action ->
-                        if (action == ServerAction.COUNTS || action == ServerAction.PASSWORD || action == ServerAction.REMOVE) {
-                            HorizontalDivider()
-                        }
-                        val tint = if (action == ServerAction.REMOVE) colors.error else colors.onSurface
-                        val label = if (action == ServerAction.PRIVACY && account.hiddenFromAggregate) "恢复聚合显示" else action.title
-                        DropdownMenuItem(
-                            text = { Text(label, color = tint) },
-                            leadingIcon = { Icon(action.icon, null, tint = tint) },
-                            onClick = { expanded = false; onAction(action) },
-                        )
-                    }
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), colors.onSurfaceVariant)
+                account.iconUrl?.let { LoadingArtwork(it, null, Modifier.fillMaxSize()) }
+                if (active) {
+                    Icon(Icons.Filled.Check, "当前账号", Modifier.align(Alignment.BottomEnd).size(13.dp)
+                        .background(colors.surfaceContainerHigh, CircleShape), colors.primary)
                 }
             }
         }
-        Text(account.userName, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodySmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
-        Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(lastUseLabel(account.lastUsedAt), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant)
-            if (account.hiddenFromAggregate) Icon(Icons.Filled.Lock, "已从聚合隐藏", Modifier.size(14.dp))
-            if (active) Icon(Icons.Filled.Check, "当前账号", Modifier.size(16.dp))
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            ServerAction.entries.forEach { action ->
+                if (action == ServerAction.COUNTS || action == ServerAction.PASSWORD || action == ServerAction.REMOVE) {
+                    HorizontalDivider()
+                }
+                val tint = if (action == ServerAction.REMOVE) colors.error else colors.onSurface
+                val label = if (action == ServerAction.PRIVACY && account.hiddenFromAggregate) "取消私密" else action.title
+                DropdownMenuItem(
+                    text = { Text(label, color = tint) },
+                    leadingIcon = { Icon(action.icon, null, tint = tint) },
+                    onClick = { expanded = false; onAction(action) },
+                )
+            }
         }
     }
 }

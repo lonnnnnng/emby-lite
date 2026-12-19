@@ -80,6 +80,16 @@ private data class BrowseUiState(
     val libraries: List<EmbyItem> = emptyList(),
 )
 
+// long：首页轮播用虚拟页号映射真实作品，保证手势从两端都能连续切换。
+internal fun carouselItemIndex(page: Int, itemCount: Int): Int =
+    if (itemCount <= 0) 0 else Math.floorMod(page, itemCount)
+
+internal fun initialCarouselPage(itemCount: Int): Int {
+    if (itemCount <= 1) return 0
+    val center = Int.MAX_VALUE / 2
+    return center - carouselItemIndex(center, itemCount)
+}
+
 private class BrowseViewModel : ViewModel() {
     // long：返回首页时先按原高度排版，避免只有加载提示的短列表把纵向位置和各库横排进度重置。
     var state by mutableStateOf(BrowseUiState())
@@ -220,11 +230,17 @@ fun BrowseScreen(
                 else -> repository.featuredImageUrl(item)
             }
         }
-        val pager = key(carouselSource) { rememberPagerState(pageCount = { featured.size }) }
+        val pager = key(carouselSource, featured.size) {
+            rememberPagerState(
+                // long：从中点对齐到首项，用户仍从第一张开始，也能向前滑到最后一张。
+                initialPage = initialCarouselPage(featured.size),
+                pageCount = { if (featured.size > 1) Int.MAX_VALUE else featured.size },
+            )
+        }
         LaunchedEffect(featuredArt) {
             vm.artworkTones.keys.retainAll(featuredArt.filterNotNull().toSet())
         }
-        val selectedArtwork = featuredArt.getOrNull(pager.currentPage)
+        val selectedArtwork = featuredArt.getOrNull(carouselItemIndex(pager.currentPage, featuredArt.size))
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
 
         LaunchedEffect(server, refresh, recommendationRetry, media.showHomeArtwork, carouselSource) {
@@ -311,7 +327,7 @@ fun BrowseScreen(
                     val loadingFirstPage = state.loading && state.libraries.isEmpty() && featured.isEmpty()
                     val error = state.error
                     if (loadingFirstPage) {
-                        item { LoadingState(label = "正在读取媒体库…") }
+                        item { LoadingState(Modifier.fillParentMaxSize()) }
                     } else {
                         if (featured.isNotEmpty()) {
                             item(key = "featured") {
@@ -589,8 +605,7 @@ private fun FeaturedCarousel(
                     ) ?: 5_000L
                     delay(interval)
                     if (pager.isScrollInProgress) continue
-                    val next = (pager.currentPage + 1) % items.size
-                    if (next == 0) pager.scrollToPage(0) else pager.animateScrollToPage(next)
+                    pager.animateScrollToPage(pager.currentPage + 1)
                 }
             }
         }
@@ -602,9 +617,10 @@ private fun FeaturedCarousel(
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxWidth(),
-            key = { items[it].id },
+            key = { page -> page },
         ) { page ->
-            val item = items[page]
+            val itemIndex = carouselItemIndex(page, items.size)
+            val item = items[itemIndex]
             val activePage = pager.currentPage == page
             var seriesDetails by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
             LaunchedEffect(item.id, item.seriesId, activePage) {
@@ -632,7 +648,7 @@ private fun FeaturedCarousel(
                     onClickLabel = "查看详情",
                 ) { onOpenDetail(item) },
             ) {
-                val url = artwork[page]
+                val url = artwork[itemIndex]
                 ArtworkHero(
                     item = item,
                     url = url,
@@ -673,9 +689,10 @@ private fun FeaturedCarousel(
             }
         }
         if (items.size > 1) {
+            val selectedIndex = carouselItemIndex(pager.currentPage, items.size)
             Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 repeat(items.size) { index ->
-                    val selected = index == pager.currentPage
+                    val selected = index == selectedIndex
                     val width by animateDpAsState(if (selected) 15.dp else 5.dp, label = "resume-page")
                     Box(
                         Modifier.width(width).height(5.dp).clip(CircleShape).background(

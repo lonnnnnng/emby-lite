@@ -323,7 +323,7 @@ private fun AppDestinations(
             if (returning || currentEntry?.id != entry.id && accountId != null && accountId != activeId) {
                 if (returning) {
                     BackHandler { }
-                    LoadingState(label = "正在返回原账号…")
+                    LoadingState(Modifier.fillMaxSize())
                 }
             } else if (accountId != null && accountId != activeId) {
                 BackHandler { goBack() }

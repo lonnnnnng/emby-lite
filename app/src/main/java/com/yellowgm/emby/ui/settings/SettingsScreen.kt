@@ -1,8 +1,11 @@
 package com.yellowgm.emby.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.R
 import com.yellowgm.emby.data.ChapterVisibility
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.GitHubReleaseChecker
 import com.yellowgm.emby.data.EpisodeArtwork
 import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.ImageQuality
@@ -35,6 +39,7 @@ import com.yellowgm.emby.data.StartupPage
 import com.yellowgm.emby.data.VersionPreference
 import com.yellowgm.emby.data.preferredLanguageTrack
 import com.yellowgm.emby.data.seekStepOptions
+import com.yellowgm.emby.data.isVersionNewer
 import com.yellowgm.emby.ui.common.*
 import com.yellowgm.emby.ui.player.ExportPlaybackDiagnostics
 import com.yellowgm.emby.ui.player.PlaybackDiagnostics
@@ -42,6 +47,7 @@ import com.yellowgm.emby.ui.theme.Appearance
 import com.yellowgm.emby.ui.theme.BackgroundStyle
 import com.yellowgm.emby.ui.theme.LocalAppearance
 import com.yellowgm.emby.ui.theme.PageTransition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal enum class SettingsPage(val route: String, val title: String) {
@@ -50,6 +56,12 @@ internal enum class SettingsPage(val route: String, val title: String) {
     INTERACTION("settings/interaction", "交互"),
     PLAYER("settings/player", "播放器"),
     QUALITY("settings/quality", "流媒体与画质"),
+}
+
+private sealed interface UpdateNotice {
+    data class Available(val version: String) : UpdateNotice
+    data class Current(val version: String) : UpdateNotice
+    data class Failed(val message: String) : UpdateNotice
 }
 
 @Composable
@@ -68,7 +80,7 @@ internal fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = if (page == null) 96.dp else 24.dp),
         ) {
             when (page) {
-                null -> SettingsIndex(onOpen, onOpenDownloads)
+                null -> SettingsIndex(repository, onOpen, onOpenDownloads)
                 SettingsPage.THEME -> ThemeOptions()
                 SettingsPage.LIBRARIES -> MediaOptions(repository)
                 SettingsPage.INTERACTION -> InteractionOptions(repository)
@@ -80,11 +92,40 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsIndex(onOpen: (SettingsPage) -> Unit, onOpenDownloads: () -> Unit) {
+private fun SettingsIndex(
+    repository: EmbyRepository,
+    onOpen: (SettingsPage) -> Unit,
+    onOpenDownloads: () -> Unit,
+) {
     val context = LocalContext.current
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
+    val scope = rememberCoroutineScope()
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateNotice by remember { mutableStateOf<UpdateNotice?>(null) }
+
+    fun checkForUpdates() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        scope.launch {
+            try {
+                val latest = repository.latestAppRelease()
+                updateNotice = if (isVersionNewer(latest.tagName, version)) {
+                    UpdateNotice.Available(latest.tagName)
+                } else {
+                    UpdateNotice.Current(version)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                updateNotice = UpdateNotice.Failed(failure.message ?: "无法连接 GitHub")
+            } finally {
+                checkingUpdate = false
+            }
+        }
+    }
+
     Spacer(Modifier.height(10.dp))
     HillsSectionTitle("通用")
     HillsGroup {
@@ -105,14 +146,67 @@ private fun SettingsIndex(onOpen: (SettingsPage) -> Unit, onOpenDownloads: () ->
     HillsSectionTitle("关于")
     HillsGroup {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().clickable(enabled = !checkingUpdate, role = Role.Button) { checkForUpdates() }
+                .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Info, null, Modifier.size(20.dp))
             Spacer(Modifier.width(12.dp))
-            Text("Emby Lite", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text("v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text("Emby Lite", style = MaterialTheme.typography.bodyLarge)
+                Text("v$version", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (checkingUpdate) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Text("检查更新", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                HillsChevron()
+            }
         }
+    }
+
+    updateNotice?.let { notice ->
+        val available = notice as? UpdateNotice.Available
+        AlertDialog(
+            onDismissRequest = { updateNotice = null },
+            title = {
+                Text(when (notice) {
+                    is UpdateNotice.Available -> "发现新版本"
+                    is UpdateNotice.Current -> "已经是最新版本"
+                    is UpdateNotice.Failed -> "检查更新失败"
+                })
+            },
+            text = {
+                Text(when (notice) {
+                    is UpdateNotice.Available -> "当前版本 v$version，最新版本 ${notice.version}。"
+                    is UpdateNotice.Current -> "当前版本 v${notice.version} 已经是最新版本。"
+                    is UpdateNotice.Failed -> notice.message
+                })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (available == null) {
+                        updateNotice = null
+                    } else {
+                        try {
+                            context.startActivity(Intent(
+                                Intent.ACTION_VIEW,
+                                GitHubReleaseChecker.RELEASES_PAGE.toUri(),
+                            ))
+                            updateNotice = null
+                        } catch (_: ActivityNotFoundException) {
+                            updateNotice = UpdateNotice.Failed("没有可用的应用打开 GitHub 下载页面")
+                        }
+                    }
+                }) { Text(if (available != null) "前往 GitHub 下载" else "知道了") }
+            },
+            dismissButton = {
+                if (available != null) TextButton(onClick = { updateNotice = null }) { Text("稍后") }
+            },
+        )
     }
 }
 

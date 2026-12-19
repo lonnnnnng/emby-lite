@@ -128,7 +128,7 @@ internal fun ServerHistoryScreen(
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             when {
-                loading && entries.isEmpty() -> LoadingState(Modifier.fillMaxSize(), "正在读取观看记录…")
+                loading && entries.isEmpty() -> LoadingState(Modifier.fillMaxSize())
                 error != null && entries.isEmpty() -> ErrorState(
                     error.orEmpty(), onRetry = ::refresh, modifier = Modifier.fillMaxSize(),
                 )

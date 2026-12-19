@@ -97,7 +97,7 @@ fun FavoritesScreen(
                 .padding(padding),
         ) {
             when {
-                loading -> LoadingState(label = "正在读取收藏…")
+                loading -> LoadingState(Modifier.fillMaxSize())
                 error != null -> ErrorState(error!!, onRetry = { reloadKey++ })
                 items.isEmpty() -> EmptyState("还没有收藏。在详情页点右上角的心形即可收藏")
                 else -> LazyVerticalGrid(

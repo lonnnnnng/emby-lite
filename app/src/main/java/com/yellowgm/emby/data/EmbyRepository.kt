@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.io.InterruptedIOException
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +55,11 @@ class EmbyRepository(
     private val httpClient: okhttp3.OkHttpClient,
     private val sessionHolder: java.util.concurrent.atomic.AtomicReference<Session?>? = null,
 ) {
+    private data class AggregateFeedKey(val accountId: String, val feed: Feed)
+
+    private val aggregateFeedCache = ConcurrentHashMap<AggregateFeedKey, List<EmbyItem>>()
+    private val releaseChecker = GitHubReleaseChecker(httpClient)
+
     /** Shared OkHttp client so media downloads reuse the API connection pool. */
     fun streamClient(): okhttp3.OkHttpClient = httpClient.newBuilder()
         .addInterceptor { chain ->
@@ -66,6 +72,8 @@ class EmbyRepository(
             response
         }
         .build()
+
+    internal suspend fun latestAppRelease(): GitHubRelease = releaseChecker.latest()
 
     /** Reserved for future first-run hints; the login form now starts empty on purpose. */
     data class Prefill(
@@ -480,6 +488,7 @@ class EmbyRepository(
         val activeId = if (currentId == accountId) null else currentId
         store.saveAccounts(remaining, activeId)
         _accounts.value = remaining
+        aggregateFeedCache.keys.removeIf { it.accountId == accountId }
         if (currentId == accountId) publish(null)
     }
 
@@ -1394,11 +1403,16 @@ class EmbyRepository(
 
     internal enum class Feed { RESUME, FAVORITES, LIBRARIES, RECENT }
 
-    // long：一个分组只请求一个账号。失败由对应分组提供重试，不能把离线或登录过期解释成空媒体库。
-    internal suspend fun feedItems(accountId: String, feed: Feed): List<EmbyItem> {
+    internal fun cachedFeedItems(accountId: String, feed: Feed): List<EmbyItem>? =
+        aggregateFeedCache[AggregateFeedKey(accountId, feed)]
+
+    // long：聚合分段在进程内复用结果，用户下拉刷新时才绕过缓存重新访问对应服务器。
+    internal suspend fun feedItems(accountId: String, feed: Feed, forceRefresh: Boolean = false): List<EmbyItem> {
+        val cacheKey = AggregateFeedKey(accountId, feed)
+        if (!forceRefresh) aggregateFeedCache[cacheKey]?.let { return it }
         val session = imageSessionFor(accountId, _session.value, _accounts.value)
             ?: error("账号已失效，请重新登录")
-        return when (feed) {
+        val items = when (feed) {
             Feed.RESUME -> api.resume(session, 30)
             Feed.FAVORITES -> api.favorites(session, 60)
             Feed.LIBRARIES -> api.views(session)
@@ -1407,6 +1421,8 @@ class EmbyRepository(
                 limit = 8, sortBy = "DateCreated", sortOrder = "Descending", recursive = true,
             )
         }.items.distinctBy { it.id }
+        if (_accounts.value.any { it.id == accountId }) aggregateFeedCache[cacheKey] = items
+        return items
     }
 
     companion object {

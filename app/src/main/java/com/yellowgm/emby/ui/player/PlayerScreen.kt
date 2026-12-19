@@ -278,7 +278,7 @@ internal fun PlayerScreen(
                 }
             }
 
-            state.loading && state.player == null -> LoadingState(label = "正在准备播放…")
+            state.loading && state.player == null -> LoadingState(Modifier.fillMaxSize())
             else -> {
                 val plan = state.plan ?: return@Box
                 val handle = state.handle ?: return@Box

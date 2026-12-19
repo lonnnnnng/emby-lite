@@ -477,7 +477,7 @@ fun DetailScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         when {
-            state.loading -> LoadingState(label = "正在读取详情…")
+            state.loading -> LoadingState(Modifier.fillMaxSize())
             state.error != null -> ErrorState(state.error!!, onRetry = { vm.load() })
 
             else -> {
