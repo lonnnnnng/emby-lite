@@ -69,9 +69,8 @@ class EmbyRepository(
     private val httpClient: okhttp3.OkHttpClient,
     private val sessionHolder: java.util.concurrent.atomic.AtomicReference<Session?>? = null,
 ) {
-    private data class AggregateFeedKey(val accountId: String, val feed: Feed)
-
-    private val aggregateFeedCache = ConcurrentHashMap<AggregateFeedKey, List<EmbyItem>>()
+    private val aggregateFeedCache = AggregateFeedCache()
+    internal val aggregateFeedRevision = aggregateFeedCache.revision
     private val releaseChecker = GitHubReleaseChecker(httpClient)
 
     /** Shared OkHttp client so media downloads reuse the API connection pool. */
@@ -512,7 +511,7 @@ class EmbyRepository(
         val activeId = if (currentId == accountId) null else currentId
         store.saveAccounts(remaining, activeId)
         _accounts.value = remaining
-        aggregateFeedCache.keys.removeIf { it.accountId == accountId }
+        aggregateFeedCache.removeAccount(accountId)
         if (currentId == accountId) publish(null)
     }
 
@@ -933,7 +932,15 @@ class EmbyRepository(
         itemsCache.clear()
     }
 
-    internal val itemManagement = ItemManagement(api, ::invalidateItemsCache)
+    private fun invalidateAggregateFeeds(accountId: String, vararg feeds: Feed) {
+        // long：按来源账号与分段失效，既刷新聚合快照，也让进行中的旧响应失去写缓存资格。
+        aggregateFeedCache.invalidate(accountId, feeds.toSet())
+    }
+
+    internal val itemManagement = ItemManagement(api) { owner ->
+        invalidateItemsCache()
+        invalidateAggregateFeeds(accountIdForSession(owner), *Feed.entries.toTypedArray())
+    }
 
     internal fun handoffStream(owner: Session, item: EmbyItem, source: MediaSource): String {
         require(!source.id.isNullOrBlank() && item.mediaSources.any { it.id == source.id }) { "这个播放版本已不可用" }
@@ -1050,14 +1057,27 @@ class EmbyRepository(
 
     suspend fun item(itemId: String, session: Session = requireSession()): EmbyItem = api.item(session, itemId)
 
-    internal suspend fun search(accountId: String, query: String, itemTypes: String, aggregate: Boolean): List<EmbyItem> {
+    internal suspend fun search(
+        accountId: String,
+        query: String,
+        itemTypes: String,
+        aggregate: Boolean,
+        startIndex: Int = 0,
+        limit: Int = 60,
+    ): QueryResult {
         val account = savedAccount(accountId)
         require(!aggregate || !account.hiddenFromAggregate) { "该服务器已从聚合搜索隐藏" }
         val session = if (currentAccountId() == accountId) requireSession() else account.toSession()
         check(session.token.isNotBlank()) { "账号已失效，请重新登录" }
         // long：来源账号固定在请求上，即使两组服务器返回相同条目 ID，也各自使用自己的凭据。
-        return api.search(session, query.trim(), itemTypes, includeQuality = _mediaPreferences.value.showSearchQuality)
-            .items.distinctBy(EmbyItem::id)
+        // long：分页响应保留服务端总数和原始页长度，UI 用它推进该服务器自己的查询游标。
+        val result = api.search(
+            session, query.trim(), itemTypes,
+            startIndex = startIndex,
+            limit = limit,
+            includeQuality = _mediaPreferences.value.showSearchQuality,
+        )
+        return result
     }
 
     suspend fun favorites(): List<EmbyItem> = api.favorites(requireSession()).items
@@ -1069,17 +1089,22 @@ class EmbyRepository(
         val session = requireSession()
         api.setPlayed(session, itemId, played)
         invalidateItemsCache()
+        invalidateAggregateFeeds(accountIdForSession(session), Feed.RESUME)
         if (played) dailyRecommendationCache.invalidatePlayed(session, itemId)
     }
 
     suspend fun hideFromResume(itemId: String) {
-        api.hideFromResume(requireSession(), itemId)
+        val session = requireSession()
+        api.hideFromResume(session, itemId)
         invalidateItemsCache()
+        invalidateAggregateFeeds(accountIdForSession(session), Feed.RESUME)
     }
 
     suspend fun setFavorite(itemId: String, favorite: Boolean) {
-        api.setFavorite(requireSession(), itemId, favorite)
+        val session = requireSession()
+        api.setFavorite(session, itemId, favorite)
         invalidateItemsCache()
+        invalidateAggregateFeeds(accountIdForSession(session), Feed.FAVORITES)
     }
 
     suspend fun seasons(seriesId: String, session: Session = requireSession()): List<EmbyItem> =
@@ -1382,14 +1407,17 @@ class EmbyRepository(
         when (event) {
             is PlaybackReportEvent.Start -> api.reportStart(session, plan, msToTicks(event.positionMs))
             is PlaybackReportEvent.Progress -> api.reportProgress(session, plan, msToTicks(event.positionMs), event.paused)
-            is PlaybackReportEvent.Finish -> runPlaybackCleanup(
-                reportStop = {
-                    if (event.reportStop) api.reportStop(session, plan, msToTicks(event.positionMs))
-                },
-                releaseTranscode = {
-                    if (plan.transcode) api.releaseTranscoding(session, plan.playSessionId)
-                },
-            )
+            is PlaybackReportEvent.Finish -> {
+                runPlaybackCleanup(
+                    reportStop = {
+                        if (event.reportStop) api.reportStop(session, plan, msToTicks(event.positionMs))
+                    },
+                    releaseTranscode = {
+                        if (plan.transcode) api.releaseTranscoding(session, plan.playSessionId)
+                    },
+                )
+                invalidateAggregateFeeds(accountIdForSession(session), Feed.RESUME)
+            }
         }
     }
 
@@ -1448,12 +1476,13 @@ class EmbyRepository(
     internal enum class Feed { RESUME, FAVORITES, LIBRARIES, RECENT }
 
     internal fun cachedFeedItems(accountId: String, feed: Feed): List<EmbyItem>? =
-        aggregateFeedCache[AggregateFeedKey(accountId, feed)]
+        aggregateFeedCache.cached(AggregateFeedCache.Key(accountId, feed))
 
     // long：聚合分段在进程内复用结果，用户下拉刷新时才绕过缓存重新访问对应服务器。
     internal suspend fun feedItems(accountId: String, feed: Feed, forceRefresh: Boolean = false): List<EmbyItem> {
-        val cacheKey = AggregateFeedKey(accountId, feed)
-        if (!forceRefresh) aggregateFeedCache[cacheKey]?.let { return it }
+        val cacheKey = AggregateFeedCache.Key(accountId, feed)
+        if (!forceRefresh) aggregateFeedCache.cached(cacheKey)?.let { return it }
+        val request = aggregateFeedCache.beginRequest(cacheKey)
         val session = imageSessionFor(accountId, _session.value, _accounts.value)
             ?: error("账号已失效，请重新登录")
         val items = when (feed) {
@@ -1465,7 +1494,7 @@ class EmbyRepository(
                 limit = 8, sortBy = "DateCreated", sortOrder = "Descending", recursive = true,
             )
         }.items.distinctBy { it.id }
-        if (_accounts.value.any { it.id == accountId }) aggregateFeedCache[cacheKey] = items
+        aggregateFeedCache.cacheIfCurrent(cacheKey, request, items, _accounts.value.any { it.id == accountId })
         return items
     }
 

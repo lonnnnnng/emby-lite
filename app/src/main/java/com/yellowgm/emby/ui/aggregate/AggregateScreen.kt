@@ -80,6 +80,7 @@ fun AggregateScreen(
     onOpenLibrary: (EmbyItem) -> Unit,
 ) {
     val savedAccounts by repository.accounts.collectAsStateWithLifecycle()
+    val aggregateCacheRevision by repository.aggregateFeedRevision.collectAsStateWithLifecycle()
     // long：隐藏只影响聚合内容，账号仍可从服务器页单独打开。
     val accounts = savedAccounts.filterNot(StoredAccount::hiddenFromAggregate)
     val serverGroups = remember(accounts) { aggregateServerGroups(accounts) }
@@ -98,7 +99,8 @@ fun AggregateScreen(
         }
         if (filter != null && filter !in validFilters) filter = null
     }
-    val sections = remember(accounts) {
+    // long：仓库缓存清理后同步丢弃 Compose 持有的旧分段，避免返回页面仍复用过期卡片。
+    val sections = remember(accounts, aggregateCacheRevision) {
         mutableStateMapOf<SectionKey, Section>().apply {
             accounts.forEach { account ->
                 listOf(Feed.RESUME, Feed.FAVORITES, Feed.LIBRARIES, Feed.RECENT).forEach { feed ->
@@ -136,7 +138,7 @@ fun AggregateScreen(
             val request = SectionKey(account.id, feed)
             key(request) {
                 val retryVersion = retryVersions[request] ?: 0
-                LaunchedEffect(account.id, request, retryVersion) {
+                LaunchedEffect(account.id, request, retryVersion, aggregateCacheRevision) {
                     // 已有成功或失败结果时保持页面状态，手动重试通过 retryVersion 明确触发新请求。
                     if (!shouldFetchAggregateSection(request in sections, retryVersion)) return@LaunchedEffect
                     val requestId = requestVersions.begin(request)

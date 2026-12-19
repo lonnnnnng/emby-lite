@@ -72,7 +72,7 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 | 场景 | 请求与主要数据 |
 | --- | --- |
 | 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 查询和分页。`GET /Genres`、`/Years`、`/OfficialRatings` 读取当前库的候选条件，选中后随列表请求发送 `GenreIds`、`Years`、`OfficialRatings`，与 `Filters` 和排序共同生效。 |
-| 首页与搜索 | 顶部轮播用 `GET /Users/{userId}/Items` 请求最多 20 部作品，显示最多 5 部有图作品。随机未看用 `SortBy=Random&Filters=IsUnplayed`，按线路、账号和本地日期在进程内复用结果。最新入库、高分未看和剧集最近更新分别按 `DateCreated`、`CommunityRating` 和 `DateLastContentAdded` 排序。各库「最新入库」使用 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，继续观看使用 `GET /Users/{userId}/Items/Resume`，接下来看使用 `GET /Shows/NextUp`。搜索用 Items 的 `SearchTerm`，同时请求剧集连载状态。 |
+| 首页与搜索 | 顶部轮播用 `GET /Users/{userId}/Items` 请求最多 20 部作品，显示最多 5 部有图作品。随机未看用 `SortBy=Random&Filters=IsUnplayed`，按线路、账号和本地日期在进程内复用结果。最新入库、高分未看和剧集最近更新分别按 `DateCreated`、`CommunityRating` 和 `DateLastContentAdded` 排序。各库「最新入库」使用 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，继续观看使用 `GET /Users/{userId}/Items/Resume`，接下来看使用 `GET /Shows/NextUp`。搜索用 Items 的 `SearchTerm`，按服务器通过 `StartIndex` 和 `Limit` 分页，并按组内条目 ID 去重，同时请求剧集连载状态。 |
 | 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Seasons` 读取季目录，`GET /Shows/{seriesId}/Episodes?SeasonId=…` 分页读取目标季。指定集、续播查询及剧级 `GET /Shows/NextUp?SeriesId=…` 用于确定初始季。打开播放器完整列表或兼容缺季目录的服务器时可读取整剧分集。`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
 | 图片与附加内容 | 海报、背景图等使用 `GET /Items/{id}/Images/…`。主题媒体、多段影片、花絮分别走 `GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures`。 |
 | 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 写入或取消收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 标记已看或未看。移除续播使用 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`。 |

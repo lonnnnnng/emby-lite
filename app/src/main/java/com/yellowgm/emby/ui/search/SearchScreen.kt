@@ -51,6 +51,7 @@ import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +64,7 @@ internal class SearchRequestVersion {
     private var current = 0L
 
     fun next(): Long = ++current
+    fun current(): Long = current
     fun isCurrent(request: Long): Boolean = request == current
 }
 
@@ -83,8 +85,13 @@ private const val AGGREGATE_HISTORY = "aggregate"
 private data class SearchGroup(
     val account: StoredAccount,
     val items: List<EmbyItem> = emptyList(),
+    val nextOffset: Int = 0,
+    val totalRecordCount: Int = 0,
+    val hasMore: Boolean = false,
     val loading: Boolean = true,
+    val loadingMore: Boolean = false,
     val error: String? = null,
+    val loadMoreError: String? = null,
 )
 
 private class SearchViewModel(private val repository: EmbyRepository, initialAggregate: Boolean, val homeAccountId: String?) : ViewModel() {
@@ -99,12 +106,21 @@ private class SearchViewModel(private val repository: EmbyRepository, initialAgg
     private val _state = MutableStateFlow(UiState(aggregate = initialAggregate))
     val state = _state.asStateFlow()
     private var job: Job? = null
+    private val pageJobs = mutableMapOf<String, Job>()
     private val requestVersion = SearchRequestVersion()
+    // long：首屏搜索与多服务器翻页共用并发上限，避免同时点开多个服务器的后续页时请求突增。
+    private val searchRequests = Semaphore(3)
+
+    private fun cancelPageJobs() {
+        pageJobs.values.forEach { it.cancel() }
+        pageJobs.clear()
+    }
 
     fun edit(value: String) {
         if (_state.value.draft == value) return
         requestVersion.next()
         job?.cancel()
+        cancelPageJobs()
         _state.value = _state.value.copy(draft = value, submitted = null, groups = emptyList())
     }
 
@@ -128,17 +144,29 @@ private class SearchViewModel(private val repository: EmbyRepository, initialAgg
         val previous = _state.value
         val version = requestVersion.next()
         job?.cancel()
+        cancelPageJobs()
         val sources = searchSources(repository.accounts.value, homeAccountId, previous.aggregate)
         _state.value = previous.copy(draft = term, submitted = term, groups = sources.map { SearchGroup(it) })
         val itemTypes = SearchType.entries.filter { it in previous.types }.joinToString(",") { it.itemTypes }
         job = viewModelScope.launch {
-            val requests = Semaphore(3)
             sources.forEach { source ->
                 launch {
-                    val group = requests.withPermit {
+                    val group = searchRequests.withPermit {
                         try {
-                            val items = repository.search(source.id, term, itemTypes, previous.aggregate)
-                            SearchGroup(source, items, loading = false)
+                            val result = repository.search(
+                                source.id, term, itemTypes, previous.aggregate,
+                                startIndex = 0,
+                                limit = SEARCH_PAGE_SIZE,
+                            )
+                            val page = mergeSearchPage(emptyList(), 0, 0, result)
+                            SearchGroup(
+                                account = source,
+                                items = page.items,
+                                nextOffset = page.nextOffset,
+                                totalRecordCount = page.totalRecordCount,
+                                hasMore = page.hasMore,
+                                loading = false,
+                            )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
@@ -154,6 +182,77 @@ private class SearchViewModel(private val repository: EmbyRepository, initialAgg
                 }
             }
         }
+    }
+
+    fun loadMore(accountId: String) {
+        val snapshot = _state.value
+        val query = snapshot.submitted ?: return
+        val group = snapshot.groups.firstOrNull { it.account.id == accountId } ?: return
+        if (!group.hasMore || group.loadingMore) return
+        // long：每台服务器独立分页，迟到的页面只在关键词版本和原游标都未变化时追加。
+        val offset = group.nextOffset
+        val version = requestVersion.current()
+        val itemTypes = SearchType.entries.filter { it in snapshot.types }.joinToString(",") { it.itemTypes }
+        val aggregate = snapshot.aggregate
+        _state.value = snapshot.copy(groups = snapshot.groups.map {
+            if (it.account.id == accountId) it.copy(loadingMore = true, loadMoreError = null) else it
+        })
+        pageJobs[accountId]?.cancel()
+
+        lateinit var pageJob: Job
+        pageJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val response = searchRequests.withPermit {
+                    repository.search(
+                        accountId, query, itemTypes, aggregate,
+                        startIndex = offset,
+                        limit = SEARCH_PAGE_SIZE,
+                    )
+                }
+                val current = _state.value.groups.firstOrNull { it.account.id == accountId } ?: return@launch
+                if (requestVersion.isCurrent(version) && _state.value.submitted == query && current.nextOffset == offset) {
+                    val page = mergeSearchPage(current.items, offset, current.totalRecordCount, response)
+                    updatePageGroup(accountId, version, query, offset) {
+                        it.copy(
+                            items = page.items,
+                            nextOffset = page.nextOffset,
+                            totalRecordCount = page.totalRecordCount,
+                            hasMore = page.hasMore,
+                            loadingMore = false,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                updatePageGroup(accountId, version, query, offset) {
+                    it.copy(loadingMore = false, loadMoreError = failure.userMessage())
+                }
+            } finally {
+                if (pageJobs[accountId] === pageJob) pageJobs.remove(accountId)
+                updatePageGroup(accountId, version, query, offset) {
+                    if (it.loadingMore) it.copy(loadingMore = false) else it
+                }
+            }
+        }
+        pageJobs[accountId] = pageJob
+        pageJob.start()
+    }
+
+    private fun updatePageGroup(
+        accountId: String,
+        version: Long,
+        query: String,
+        offset: Int,
+        update: (SearchGroup) -> SearchGroup,
+    ) {
+        val current = _state.value
+        if (!requestVersion.isCurrent(version) || current.submitted != query) return
+        val group = current.groups.firstOrNull { it.account.id == accountId } ?: return
+        if (group.nextOffset != offset) return
+        _state.value = current.copy(groups = current.groups.map {
+            if (it.account.id == accountId) update(it) else it
+        })
     }
 }
 
@@ -273,6 +372,41 @@ internal fun SearchScreen(
                                         }
                                     },
                                 )
+                            }
+                            if (group.loadingMore || group.hasMore || group.loadMoreError != null) {
+                                item(key = "${group.account.id}:more", span = { GridItemSpan(maxLineSpan) }) {
+                                    when {
+                                        group.loadingMore -> Box(
+                                            Modifier.fillMaxWidth().height(48.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(Modifier.size(22.dp))
+                                        }
+                                        group.loadMoreError != null -> Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                group.loadMoreError,
+                                                Modifier.weight(1f),
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                            TextButton(onClick = { vm.loadMore(group.account.id) }) { Text("重试") }
+                                        }
+                                        else -> TextButton(
+                                            onClick = { vm.loadMore(group.account.id) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                if (group.totalRecordCount > 0) {
+                                                    "加载更多 · ${group.items.size}/${group.totalRecordCount}"
+                                                } else {
+                                                    "加载更多"
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

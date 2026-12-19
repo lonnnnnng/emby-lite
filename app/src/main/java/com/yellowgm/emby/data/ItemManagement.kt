@@ -11,7 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-internal class ItemManagement(private val api: EmbyApi, private val onChanged: () -> Unit) {
+internal class ItemManagement(private val api: EmbyApi, private val onChanged: (Session) -> Unit) {
     suspend fun isAdministrator(owner: Session): Boolean = api.currentUser(owner).policy?.isAdministrator == true
 
     suspend fun metadata(owner: Session, id: String): JsonObject =
@@ -123,7 +123,8 @@ internal class ItemManagement(private val api: EmbyApi, private val onChanged: (
         contentType: String = "application/json; charset=utf-8",
     ) {
         api.itemManagement(owner, path, "POST", query, body, contentType)
-        onChanged()
+        // long：管理操作可能面向非当前账号，回传目标会话以清理对应服务器的聚合数据。
+        onChanged(owner)
     }
 
     private fun objects(text: String): List<JsonObject> =

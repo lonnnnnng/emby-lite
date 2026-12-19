@@ -387,33 +387,47 @@ class EmbyApi(
         session: Session,
         query: String,
         itemTypes: String,
+        startIndex: Int = 0,
         limit: Int = 60,
         includeQuality: Boolean = false,
     ): QueryResult {
-        // long：画质标签随查询批量取回，关闭时保持原响应体积，也无需逐条读取详情。
-        val fields = "PrimaryImageAspectRatio,RunTimeTicks,SeriesInfo,ProductionYear,CommunityRating,Status" +
-            if (includeQuality) ",MediaStreams" else ""
+        val requestUrl = searchUrl(session, query, itemTypes, startIndex, limit, includeQuality)
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items",
-                    "SearchTerm" to query,
-                    "Recursive" to "true",
-                    "IncludeItemTypes" to itemTypes,
-                    "Limit" to limit.toString(),
-                    "SortBy" to "SortName",
-                    "Fields" to fields,
-                    "ImageTypeLimit" to "1",
-                    "EnableImageTypes" to "Primary",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(requestUrl)
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
+    }
+
+    internal fun searchUrl(
+        session: Session,
+        query: String,
+        itemTypes: String,
+        startIndex: Int,
+        limit: Int,
+        includeQuality: Boolean,
+    ): okhttp3.HttpUrl {
+        require(startIndex >= 0 && limit > 0)
+        // long：画质标签随查询批量取回，关闭时保持原响应体积，也无需逐条读取详情。
+        val fields = "PrimaryImageAspectRatio,RunTimeTicks,SeriesInfo,ProductionYear,CommunityRating,Status" +
+            if (includeQuality) ",MediaStreams" else ""
+        // long：服务端按 StartIndex 和 Limit 分页，保留 TotalRecordCount 供每个服务器独立判断是否还有结果。
+        return url(
+            session.serverUrl,
+            "/Users/${session.userId}/Items",
+            "SearchTerm" to query,
+            "Recursive" to "true",
+            "IncludeItemTypes" to itemTypes,
+            "StartIndex" to startIndex.toString(),
+            "Limit" to limit.toString(),
+            "SortBy" to "SortName",
+            "Fields" to fields,
+            "ImageTypeLimit" to "1",
+            "EnableImageTypes" to "Primary",
+            "api_key" to session.token,
+        )
     }
 
     suspend fun setPlayed(session: Session, itemId: String, played: Boolean) {
