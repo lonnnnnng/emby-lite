@@ -33,8 +33,14 @@ class EmbyApi(
     private val appContext: android.content.Context? = null,
 ) {
 
+    private val apiClient by lazy {
+        client.newBuilder()
+            .addNetworkInterceptor(EmbyCredentialRedirectGuard())
+            .build()
+    }
+
     private val routeClient by lazy {
-        client.newBuilder().apply {
+        apiClient.newBuilder().apply {
             // long：启动需要依次判断线路。专用探测限时且不追随重定向，确保认证只发往刚核对过的地址。
             callTimeout(4, TimeUnit.SECONDS)
             followRedirects(false)
@@ -44,7 +50,7 @@ class EmbyApi(
     }
 
     private val managementClient by lazy {
-        client.newBuilder().apply {
+        apiClient.newBuilder().apply {
             // long：写操作响应丢失时由用户重新核对结果，客户端不重复提交，凭据也不随重定向发出。
             retryOnConnectionFailure(false)
             followRedirects(false)
@@ -1114,7 +1120,7 @@ class EmbyApi(
         request: Request,
         mirrorActiveIdentity: Boolean = true,
         forRoute: Boolean = false,
-        requestClient: OkHttpClient = if (forRoute) routeClient else client,
+        requestClient: OkHttpClient = if (forRoute) routeClient else apiClient,
     ): String = withContext(Dispatchers.IO) {
         val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
         requestClient.newCall(finalRequest).execute().use { response ->
