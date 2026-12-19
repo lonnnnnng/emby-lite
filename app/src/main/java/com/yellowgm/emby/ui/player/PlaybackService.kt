@@ -42,6 +42,8 @@ class PlaybackService : MediaSessionService() {
         client: OkHttpClient,
         diagnostics: PlaybackDiagnostics,
         cache: PrefetchedEpisode?,
+        rendering: PlayerRendering,
+        localSubtitle: androidx.media3.common.MediaItem.SubtitleConfiguration? = null,
     ): ExoPlayer {
         val plan = handle.plan
         // long：本地文件只交给文件数据源，离线播放无需构造携带 Emby 身份的 HTTP 请求。
@@ -63,7 +65,7 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             .build()
-        val player = ExoPlayer.Builder(this)
+        val player = ExoPlayer.Builder(this, rendering.renderers(this))
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -72,7 +74,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
         player.addAnalyticsListener(diagnostics.analyticsListener(plan.itemId, plan.transcode))
-        player.setMediaItem(buildMediaItem(plan, plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }))
+        player.setMediaItem(buildMediaItem(plan, localSubtitle ?: plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }))
         if (plan.startPositionMs > 0) player.seekTo(plan.startPositionMs)
 
         val previousPlayer = currentPlayer

@@ -148,6 +148,7 @@ data class PlayerOptions(
     val versionPreference: VersionPreference = VersionPreference.SERVER,
     val chapterVisibility: ChapterVisibility = ChapterVisibility.ALWAYS,
     val autoSkipIntro: Boolean = false,
+    val autoSkipCredits: Boolean = false,
     val preloadNextEpisode: Boolean = false,
     val subtitles: SubtitleAppearance = SubtitleAppearance(),
 )
@@ -158,6 +159,7 @@ data class SubtitleAppearance(
     val scalePercent: Int = 100,
     val fontUri: String? = null,
     val fontName: String? = null,
+    val bottomPaddingPercent: Int = 8,
 )
 
 enum class SubtitleStyle(val title: String) {

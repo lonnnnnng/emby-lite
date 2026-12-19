@@ -6,8 +6,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.os.IBinder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.yellowgm.emby.data.EmbyItem
@@ -32,6 +36,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
+internal fun acceptsPlaybackChange(bitrate: Int, audio: Int?, plan: PlaybackPlan): Boolean =
+    // long：原画表示不设码率上限，Emby 仍可按设备和片源能力选择所需的转码路径。
+    (bitrate == 0 || plan.transcode) && (audio == null || !plan.transcode || plan.initialAudioIndex == audio)
+
+internal fun audioOutputDisabledAfterStreamChange(audioIndex: Int?, explicitlyDisabled: Boolean): Boolean =
+    // long：无音轨索引表示交由服务器默认选轨，只有用户明确关闭声音时才停用音频渲染器。
+    audioIndex == null && explicitlyDisabled
+
 internal class PlayerViewModel(
     private val context: Context,
     private val repository: EmbyRepository,
@@ -43,6 +55,19 @@ internal class PlayerViewModel(
 
     // long：从头播放仅覆盖进入时的这一集，正常续播和后续切集仍使用各自进度。
     private var restartPlayback = restart
+    val rendering = PlayerRendering()
+    var timerDeadlineMs by androidx.compose.runtime.mutableLongStateOf(0L)
+        private set
+    var timerMinutes by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    fun setTimer(minutes: Int) {
+        // long：截止时间属于整个播放页，切集、换码率和应用切到后台均不重置倒计时。
+        timerMinutes = minutes
+        timerDeadlineMs = if (minutes == 0) 0L else android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+    }
+
+    fun episodeArtwork(episode: EmbyItem): String? = repository.previewImageUrl(episode, maxHeight = 180)
 
     data class UiState(
         val loading: Boolean = true,
@@ -53,7 +78,7 @@ internal class PlayerViewModel(
         val notice: String? = null,
         val selectedAudioIndex: Int? = null,
         val selectedSubtitleIndex: Int? = null,
-        val resumePositionMs: Long? = null,
+        val bitrateMbps: Int? = null,
         val episodeQueue: List<EmbyItem> = emptyList(),
         val episodeQueueLoading: Boolean = false,
         val episodeQueueError: String? = null,
@@ -84,12 +109,22 @@ internal class PlayerViewModel(
         val cache: PrefetchedEpisode? = null,
         val episode: EmbyItem? = null,
         val prefs: PlaybackPrefs? = null,
+        val replacement: StreamChange? = null,
     ) {
         fun discard() {
             handle.discard()
             cache?.discard()
         }
     }
+
+    private data class StreamChange(
+        val owner: PlaybackHandle,
+        val bitrate: Int,
+        val audio: Int?,
+        val audioDisabled: Boolean,
+        val subtitle: Int?,
+        val localSubtitle: MediaItem.SubtitleConfiguration?,
+    )
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -153,6 +188,7 @@ internal class PlayerViewModel(
         audioIndex: Int?,
         subtitleIndex: Int?,
         resumePositionMs: Long? = null,
+        change: StreamChange? = null,
     ) {
         val requestId = ++resolveRequestId
         resolveJob?.cancel()
@@ -165,16 +201,24 @@ internal class PlayerViewModel(
                 val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId, session).also { item = it }
                 diagnostics.record("协商播放 转码=$forceTranscode")
-                loadEpisodeQueue(detail, session)
+                if (change == null) loadEpisodeQueue(detail, session)
                 val plan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
                     audioStreamIndex = audioIndex,
                     subtitleStreamIndex = subtitleIndex,
+                    prefs = repository.playbackPrefs.value.let { prefs ->
+                        if (change == null) prefs else prefs.copy(maxBitrateMbps = change.bitrate,
+                            preferredHeight = if (change.bitrate == 0) 0 else prefs.preferredHeight)
+                    },
                     session = session,
                     mediaSourceId = _state.value.plan?.takeIf { it.itemId == detail.id }?.mediaSourceId ?: sourceId,
                 )
-                val readyPlan = if (resumePositionMs != null) {
+                // long：切换中旧流继续播放，等服务器返回后再读取实际进度，避免回跳到点菜单的时刻。
+                val readyPlan = if (change != null) {
+                    plan.copy(startPositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L,
+                        defaultSubtitleIndex = plan.defaultSubtitleIndex.takeIf { change.subtitle != null })
+                } else if (resumePositionMs != null) {
                     plan.copy(startPositionMs = resumePositionMs.coerceAtLeast(0))
                 } else {
                     plan
@@ -184,14 +228,24 @@ internal class PlayerViewModel(
                     handle.discard()
                     return@launch
                 }
+                if (change != null && (change.owner !== _state.value.handle || change.owner.isFinished ||
+                        !change.accepts(readyPlan))) {
+                    handle.discard()
+                    _state.value = _state.value.copy(loading = false, notice = "服务器未提供所选播放流，已保留原流")
+                    return@launch
+                }
                 pending?.discard()
-                pending = PreparedPlayback(handle)
+                pending = PreparedPlayback(handle, replacement = change)
                 openPending()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 if (requestId == resolveRequestId) {
                     diagnostics.record("协商失败 ${error.javaClass.simpleName}")
+                    if (change != null && _state.value.handle === change.owner && !change.owner.isFinished) {
+                        _state.value = _state.value.copy(loading = false, notice = "切换失败，已保留原流")
+                        return@launch
+                    }
                     closeActivePlayback()
                     _state.value = _state.value.copy(loading = false, error = error.userMessage())
                 }
@@ -289,29 +343,23 @@ internal class PlayerViewModel(
         }
     }
 
-    /** Re-resolve the stream with a different audio or subtitle track, preserving the playhead. */
-    fun selectTrack(audioIndex: Int?, subtitleIndex: Int?, currentPositionMs: Long) {
-        val plan = _state.value.plan ?: return
-        // Server-side track change only matters when transcoding; direct play carries the container's own streams.
-        _state.value = _state.value.copy(
-            selectedAudioIndex = audioIndex,
-            selectedSubtitleIndex = subtitleIndex,
-            loading = true,
-            notice = null,
-            resumePositionMs = currentPositionMs,
-        )
-        resolvePlayback(
-            forceTranscode = forceTranscodeNext || plan.transcode,
-            audioIndex = audioIndex,
-            subtitleIndex = subtitleIndex,
-            resumePositionMs = currentPositionMs,
-        )
-    }
+    private fun StreamChange.accepts(plan: PlaybackPlan): Boolean =
+        acceptsPlaybackChange(bitrate, audio, plan)
 
-    fun clearResume() {
-        if (_state.value.resumePositionMs != null) {
-            _state.value = _state.value.copy(resumePositionMs = null)
-        }
+    fun switchStream(
+        bitrate: Int,
+        audio: Int?,
+        subtitle: Int?,
+        localSubtitle: MediaItem.SubtitleConfiguration?,
+        audioDisabled: Boolean = false,
+    ) {
+        val current = _state.value
+        val owner = current.handle ?: return
+        if (owner.plan.isOffline || owner.isFinished || stopped || switchingEpisode || current.loading) return
+        // long：空音轨索引交由服务器选择默认轨，显式关闭状态单独保存以免切流后误静音。
+        val change = StreamChange(owner, bitrate, audio, audioDisabled, subtitle, localSubtitle)
+        _state.value = current.copy(loading = true, notice = "正在切换播放流…")
+        resolvePlayback(forceTranscode = bitrate > 0, audioIndex = audio, subtitleIndex = subtitle, change = change)
     }
 
     fun updatePrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
@@ -372,7 +420,7 @@ internal class PlayerViewModel(
         forceTranscodeNext = repository.shouldForceTranscode()
         _state.value = _state.value.copy(
             loading = true, error = null, notice = null,
-            selectedAudioIndex = null, selectedSubtitleIndex = null, resumePositionMs = null,
+            selectedAudioIndex = null, selectedSubtitleIndex = null, bitrateMbps = null,
         )
         if (prepared != null) {
             prepared.episode?.let { loadEpisodeQueue(it, requireNotNull(prepared.handle.session)) }
@@ -397,8 +445,13 @@ internal class PlayerViewModel(
         val prepared = pending ?: return
         pending = null
         val (handle, cache) = prepared
+        val change = prepared.replacement
+        val previous = _state.value.player
+        val wasPlaying = previous?.playWhenReady
+        val speed = previous?.playbackParameters?.speed
+        val audioOnly = previous?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_VIDEO) == true
         val player = try {
-            host.open(handle, repository.streamClient(), diagnostics, cache)
+            host.open(handle, repository.streamClient(), diagnostics, cache, rendering, change?.localSubtitle)
         } catch (error: RuntimeException) {
             prepared.discard()
             closeActivePlayback()
@@ -411,10 +464,19 @@ internal class PlayerViewModel(
         preloadAttempted = false
         switchingEpisode = false
         startedHandleId = null
-        _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle, player = player)
+        if (audioOnly || change != null) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,
+                    change?.let { audioOutputDisabledAfterStreamChange(it.audio, it.audioDisabled) } ?: false).build()
+        }
+        if (change != null) forceTranscodeNext = handle.plan.transcode
+        _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle,
+            player = player, notice = null, bitrateMbps = change?.bitrate,
+            selectedAudioIndex = change?.audio, selectedSubtitleIndex = change?.subtitle)
         val prefs = repository.playbackPrefs.value
         val savedSpeed = prefs.lastSpeed.takeIf { prefs.rememberSpeed && it.isFinite() } ?: 1f
-        player.setPlaybackSpeed(savedSpeed.coerceIn(0.1f, 8f))
+        player.setPlaybackSpeed((if (change != null && speed != null) speed else savedSpeed).coerceIn(0.1f, 8f))
         player.addListener(object : Player.Listener {
             private var initialTracksApplied = false
 
@@ -422,7 +484,8 @@ internal class PlayerViewModel(
                 if (!initialTracksApplied && tracks.groups.isNotEmpty()) {
                     initialTracksApplied = true
                     // long：后台切集时没有视频页面参与，首选音轨仍要随新片源生效。
-                    applyPlayerTrackSelection(player, handle.plan, initialAudioIndex(handle.plan), handle.plan.defaultSubtitleIndex)
+                    applyPlayerTrackSelection(player, handle.plan, initialAudioIndex(handle.plan),
+                        handle.plan.defaultSubtitleIndex, change?.localSubtitle != null)
                 }
             }
 
@@ -462,7 +525,7 @@ internal class PlayerViewModel(
                 }
             }
         })
-        player.playWhenReady = foreground || prefs.controls.backgroundPlayback
+        player.playWhenReady = (change == null || wasPlaying == true) && (foreground || prefs.controls.backgroundPlayback)
         player.prepare()
         playbackLoop?.cancel()
         playbackLoop = viewModelScope.launch {
@@ -470,6 +533,11 @@ internal class PlayerViewModel(
             while (!handle.isFinished) {
                 delay(1_000)
                 if (_state.value.handle !== handle || handle.isFinished) break
+                if (timerDeadlineMs > 0 && android.os.SystemClock.elapsedRealtime() >= timerDeadlineMs) {
+                    setTimer(0)
+                    player.pause()
+                    _state.value = _state.value.copy(notice = "定时关闭已执行")
+                }
                 if (++ticks % 15 == 0 && startedHandleId == handle.id) reportProgress(handle, player)
                 maybePreloadNext(handle, player)
             }

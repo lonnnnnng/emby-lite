@@ -19,6 +19,8 @@ internal fun loadSubtitleFont(context: Context, uri: Uri): Typeface? = runCatchi
 
 internal fun SubtitleView.applyAppearance(appearance: SubtitleAppearance, font: Typeface?) {
     // long：文本字幕共用 Media3 渲染层，外置字体和字号只覆盖对应的内嵌样式，保留系统默认的其他字段。
+    // long：保留 Media3 默认的 8% 底边距，用户调整位置时仅影响没有固定行坐标的字幕。
+    setBottomPaddingFraction(appearance.bottomPaddingPercent.coerceIn(0, 50) / 100f)
     setApplyEmbeddedStyles(appearance.style == SubtitleStyle.SYSTEM && font == null)
     setApplyEmbeddedFontSizes(appearance.scalePercent == 100)
     val system = CaptionStyleCompat.createFromCaptionStyle(

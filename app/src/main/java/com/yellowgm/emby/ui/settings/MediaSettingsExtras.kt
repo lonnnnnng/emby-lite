@@ -1,12 +1,7 @@
 package com.yellowgm.emby.ui.settings
 
-import android.content.Intent
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -24,7 +19,7 @@ import com.yellowgm.emby.data.SubtitleStyle
 import com.yellowgm.emby.ui.common.HillsChoiceRow
 import com.yellowgm.emby.ui.common.HillsDivider
 import com.yellowgm.emby.ui.common.HillsGroup
-import com.yellowgm.emby.ui.player.loadSubtitleFont
+import com.yellowgm.emby.ui.player.rememberSubtitleFontPicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,7 +74,6 @@ internal fun ImageCacheOptions() {
 
 @Composable
 internal fun SubtitleAppearanceOptions(repository: EmbyRepository, appearance: SubtitleAppearance) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun update(transform: (SubtitleAppearance) -> SubtitleAppearance) {
         scope.launch {
@@ -88,34 +82,7 @@ internal fun SubtitleAppearanceOptions(repository: EmbyRepository, appearance: S
             }
         }
     }
-    var loading by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            loading = true
-            val name = withContext(Dispatchers.IO) {
-                if (loadSubtitleFont(context, uri) == null) return@withContext null
-                runCatching {
-                    // long：字体在系统文件选择器关闭后仍要供后续播放读取，因此保存只读权限。
-                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                }.map { it ?: "自定义字体" }.getOrNull()
-            }
-            if (name == null) {
-                Toast.makeText(context, "无法读取字体，请选择有效的 TTF 或 OTF 文件", Toast.LENGTH_SHORT).show()
-            } else {
-                val previous = repository.playbackPrefs.value.options.subtitles.fontUri
-                repository.updatePlaybackPrefs { prefs ->
-                    prefs.copy(options = prefs.options.copy(subtitles = prefs.options.subtitles.copy(
-                        fontUri = uri.toString(), fontName = name,
-                    )))
-                }
-                if (previous != uri.toString()) releaseFont(context.contentResolver, previous)
-            }
-            loading = false
-        }
-    }
+    val font = rememberSubtitleFontPicker(repository)
     HillsGroup {
         HillsChoiceRow("字幕样式", appearance.style.title, SubtitleStyle.entries.map { it.title }) { index ->
             update { it.copy(style = SubtitleStyle.entries[index]) }
@@ -129,29 +96,12 @@ internal fun SubtitleAppearanceOptions(repository: EmbyRepository, appearance: S
         Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
             Text("字幕字体 · ${appearance.fontName ?: "系统默认"}", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodyMedium)
-            TextButton(enabled = !loading, onClick = { picker.launch(arrayOf("*/*")) }) {
-                Text(if (loading) "正在读取字体…" else "选择字体文件")
+            TextButton(enabled = !font.loading, onClick = font.choose) {
+                Text(if (font.loading) "正在读取字体…" else "选择字体文件")
             }
             if (appearance.fontUri != null) {
-                TextButton(enabled = !loading, onClick = {
-                    scope.launch {
-                        val previous = repository.playbackPrefs.value.options.subtitles.fontUri
-                        repository.updatePlaybackPrefs { prefs ->
-                            prefs.copy(options = prefs.options.copy(subtitles = prefs.options.subtitles.copy(
-                                fontUri = null, fontName = null,
-                            )))
-                        }
-                        releaseFont(context.contentResolver, previous)
-                    }
-                }) { Text("恢复系统字体") }
+                TextButton(enabled = !font.loading, onClick = font.reset) { Text("恢复系统字体") }
             }
         }
     }
-}
-
-private suspend fun releaseFont(resolver: android.content.ContentResolver, uri: String?) = withContext(Dispatchers.IO) {
-    if (uri != null) runCatching {
-        resolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    Unit
 }

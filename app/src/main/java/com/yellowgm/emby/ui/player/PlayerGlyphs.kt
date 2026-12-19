@@ -416,19 +416,17 @@ fun DanmuGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
 @Composable
 fun PlaylistGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
     Canvas(modifier = modifier) {
-        val stroke = size.height * 0.09f
-        listOf(0.23f, 0.50f, 0.77f).forEachIndexed { index, ratio ->
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(size.width * 0.08f, size.height * ratio - stroke / 2f),
-                size = Size(size.width * if (index == 2) 0.50f else 0.56f, stroke),
-                cornerRadius = CornerRadius(stroke / 2f),
-            )
+        // long：第三条缩短，为右下角的播放三角留出空间，小尺寸下也能区分普通列表。
+        val w = size.width
+        val h = size.height
+        listOf(.22f, .46f, .70f).forEachIndexed { index, y ->
+            drawLine(tint, Offset(w * .08f, h * y), Offset(w * if (index == 2) .43f else .72f, h * y),
+                strokeWidth = h * .095f)
         }
         val path = Path().apply {
-            moveTo(size.width * 0.71f, size.height * 0.61f)
-            lineTo(size.width * 0.96f, size.height * 0.77f)
-            lineTo(size.width * 0.71f, size.height * 0.93f)
+            moveTo(w * .58f, h * .56f)
+            lineTo(w * .94f, h * .76f)
+            lineTo(w * .58f, h * .96f)
             close()
         }
         drawPath(path, tint)

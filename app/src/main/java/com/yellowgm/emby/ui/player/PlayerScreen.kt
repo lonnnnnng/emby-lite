@@ -59,10 +59,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -71,8 +69,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -100,14 +96,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -139,15 +131,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.yellowgm.emby.data.EmbyItem
-import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.PlaybackPrefs
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.PlayerControlPreferences
-import com.yellowgm.emby.data.ThumbnailFrame
 import com.yellowgm.emby.data.ThumbnailSet
-import com.yellowgm.emby.data.TrackOption
-import com.yellowgm.emby.data.isPgs
 import com.yellowgm.emby.data.languageMatch
 import com.yellowgm.emby.data.preferredLanguageTrack
 import com.yellowgm.emby.data.ChapterVisibility
@@ -157,7 +145,6 @@ import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.formatClock
 import com.yellowgm.emby.data.offline.OfflineDownloads
 import com.yellowgm.emby.ui.player.ChapterList
-import com.yellowgm.emby.ui.player.PlayerMorePanel
 import com.yellowgm.emby.ui.player.SkipChip
 import com.yellowgm.emby.ui.player.StatsOverlay
 import com.yellowgm.emby.ui.player.buildStats
@@ -199,7 +186,9 @@ internal fun PlayerScreen(
         }
     }
     val activePlan = state.plan?.takeIf { state.player != null && state.error == null }
-    val requestedOrientation = if (activePlan == null) originalOrientation else {
+    // long：手动旋转仅在本次播放页生效，切集继续沿用，退出时交还进入前的屏幕方向。
+    var rotationOverride by remember { mutableStateOf<Int?>(null) }
+    val requestedOrientation = if (activePlan == null) originalOrientation else rotationOverride ?: run {
         when (PlaybackOrientation.fromId(prefs.orientationMode)) {
             PlaybackOrientation.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             PlaybackOrientation.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -299,6 +288,13 @@ internal fun PlayerScreen(
                         onBack = exitPlayback,
                         onPlayEpisode = vm::playEpisode,
                         vm = vm,
+                        repository = repository,
+                        bitrate = if (plan.isOffline) null else state.bitrateMbps ?:
+                            if (plan.transcode) prefs.maxBitrateMbps else 0,
+                        onRotate = { portrait ->
+                            rotationOverride = if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        },
                     )
                 }
             }
@@ -330,6 +326,9 @@ private fun PlayerStage(
     onBack: () -> Unit,
     onPlayEpisode: (EmbyItem) -> Unit,
     vm: PlayerViewModel,
+    repository: EmbyRepository,
+    bitrate: Int?,
+    onRotate: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -345,11 +344,12 @@ private fun PlayerStage(
     } ?: itemTitle
 
     var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
-    var selectedAudio by remember(handle.id) {
-        mutableStateOf(
-            initialAudioIndex(plan),
-        )
-    }
+    val rendering = vm.rendering
+    var audioDelayMs by remember { mutableIntStateOf(rendering.audioDelayMs) }
+    var subtitleDelayMs by remember { mutableIntStateOf(rendering.subtitleDelayMs) }
+    var audioOnly by remember { mutableStateOf(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes) }
+    var audioDisabled by remember { mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) }
+    var selectedAudio by remember(handle.id) { mutableStateOf(initialAudioIndex(plan)) }
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
     var availableTextTracks by remember(handle.id, player) { mutableStateOf(player.currentTracks.supportedTextTracks()) }
     val pgsTracks = remember(plan, availableTextTracks) { embeddedPgsTracks(plan, availableTextTracks) }
@@ -359,9 +359,22 @@ private fun PlayerStage(
         } else emptyList()
     }
     val availableSubtitleIndex = selectedSubtitle?.takeIf { it in plan.subtitleUrls || it in availableEmbeddedSubtitles }
-    var localSubtitle by remember(handle.id) { mutableStateOf<MediaItem.SubtitleConfiguration?>(null) }
+    var localSubtitle by remember(handle.id) {
+        mutableStateOf(player.currentMediaItem?.localConfiguration?.subtitleConfigurations
+            ?.firstOrNull { it.id == LOCAL_SUBTITLE_TRACK_ID })
+    }
     var resumeAfterSubtitlePicker by remember { mutableStateOf(false) }
     var subtitlePickerOpen by remember { mutableStateOf(false) }
+    val fontPicker = rememberSubtitleFontPicker(repository) { open ->
+        subtitlePickerOpen = open
+        if (open) {
+            resumeAfterSubtitlePicker = player.playWhenReady
+            player.pause()
+        } else {
+            player.playWhenReady = resumeAfterSubtitlePicker
+            resumeAfterSubtitlePicker = false
+        }
+    }
     val subtitleFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -387,7 +400,7 @@ private fun PlayerStage(
     }
     var speedTenths by remember {
         // long：把旧版保存的倍速对齐到 0.1x 档位，避免显示值与实际速度不同。
-        val savedSpeed = prefs.lastSpeed.takeIf { prefs.rememberSpeed && it.isFinite() }
+        val savedSpeed = player.playbackParameters.speed.takeIf { it.isFinite() }
         val savedTenths = savedSpeed?.let { (it * 10).roundToInt().coerceIn(MIN_SPEED_TENTHS, MAX_SPEED_TENTHS) }
         mutableIntStateOf(savedTenths ?: NORMAL_SPEED_TENTHS)
     }
@@ -468,14 +481,25 @@ private fun PlayerStage(
     var morePanel by remember { mutableStateOf(false) }
     var statsVisible by remember { mutableStateOf(false) }
     var chaptersVisible by remember { mutableStateOf(false) }
-    var timerMinutes by remember { mutableIntStateOf(0) }
-    var timerRemainingMs by remember { mutableLongStateOf(0L) }
+    val timerMinutes = vm.timerMinutes
+    var timerRemainingMinutes by remember { mutableIntStateOf(0) }
+    var creditsSkipped by remember { mutableStateOf(false) }
     var introSkipped by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
     var fillScreen by remember { mutableStateOf(false) }
 
+    val drawerOpen = trackPanel.drawer
+    fun closeDrawer() {
+        trackPanel = TrackPanel.NONE
+        controlsVisible = false
+    }
+
     BackHandler(enabled = locked || morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
         // long：系统返回优先收起当前控制面板，避免选轨时直接离开播放。
+        if (drawerOpen) {
+            closeDrawer()
+            return@BackHandler
+        }
         locked = false
         morePanel = false
         chaptersVisible = false
@@ -507,6 +531,10 @@ private fun PlayerStage(
     // long：竖屏为系统状态栏留位，横屏为自定义状态栏留位，上下按钮使用相同的边距。
     val hudTopMargin = if (isPortrait) maxOf(cutoutTop, statusBarTop) + 8.dp else cutoutTop + 24.dp
     val hudVerticalMargin = maxOf(hudTopMargin, safeBottom + 4.dp)
+    // long：手势热区只影响底部按钮。可滚动面板贴近画面底边，末行仍能向上滚动。
+    val panelBottom = if (isPortrait) maxOf(8.dp, safeBottom) else maxOf(8.dp, with(density) {
+        displayCutout.getBottom(density).toDp()
+    })
     // long：两侧点按控件共用同一屏边距，只在实体开孔占用屏边时同步让位。
     val horizontalCutout = with(density) {
         maxOf(displayCutout.getLeft(density, layoutDirection), displayCutout.getRight(density, layoutDirection)).toDp()
@@ -656,20 +684,14 @@ private fun PlayerStage(
         }
     }
 
-    // Sleep timer countdown.
-    LaunchedEffect(timerMinutes) {
-        if (timerMinutes <= 0) {
-            timerRemainingMs = 0L
-            return@LaunchedEffect
-        }
-        timerRemainingMs = timerMinutes * 60_000L
-        while (timerRemainingMs > 0) {
+    LaunchedEffect(vm.timerDeadlineMs, morePanel) {
+        if (!morePanel || timerMinutes == 0) return@LaunchedEffect
+        while (true) {
+            val remaining = (vm.timerDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            timerRemainingMinutes = ((remaining + 59_999) / 60_000).toInt()
+            if (remaining == 0L) break
             delay(1_000)
-            timerRemainingMs -= 1_000
         }
-        player.pause()
-        controlsVisible = true
-        hint = "定时关闭已执行"
     }
 
     // Clear transient gesture hints.
@@ -680,7 +702,7 @@ private fun PlayerStage(
         }
     }
 
-    val supportsPip = activity != null && remember(context) {
+    val supportsPip = !audioOnly && activity != null && remember(context) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
     val videoWidth = plan.videoWidth ?: 0
@@ -805,7 +827,8 @@ private fun PlayerStage(
             else -> player.play()
         }
     }
-    val showHud = controlsVisible && !inPip && !locked
+    val showHud = controlsVisible && !inPip && !locked && !drawerOpen
+    val panelOpen = morePanel || chaptersVisible || trackPanel != TrackPanel.NONE
     fun stepSeek(backward: Boolean, revealControls: Boolean = true) {
         val seconds = if (backward) controls.rewindSeconds else controls.forwardSeconds
         val delta = seconds * if (backward) -1_000L else 1_000L
@@ -817,13 +840,19 @@ private fun PlayerStage(
     val introStart = plan.introStartMs ?: 0L
     val introEnd = plan.introEndMs ?: (prefs.introSeconds * 1000L)
     val introUsable = introEnd > introStart && durationMs > introEnd + 15_000L
-    val introWindow = prefs.skipIntro && !introSkipped && introUsable && positionMs in introStart..introEnd
+    val introWindow = prefs.skipIntro && !prefs.options.autoSkipIntro && !introSkipped && introUsable && positionMs in introStart..introEnd
     LaunchedEffect(player, prefs.options.autoSkipIntro, positionMs, playing, durationMs, seekPreview) {
         // long：自动跳过只认完整且有效的服务器片头区间，手动按钮的秒数不能触发自动定位。
         val end = autoIntroTarget(plan, durationMs, positionMs)
         if (prefs.options.autoSkipIntro && !introSkipped && playing && seekPreview == null && end != null) {
             if (seekToPosition(end, revealControls = false)) introSkipped = true
         }
+    }
+    LaunchedEffect(player, prefs.options.autoSkipCredits, positionMs, playing, durationMs, seekPreview) {
+        // long：主动拖到片尾后仍可回看，同一集只自动跳一次，不在画面上增加片尾按钮。
+        if (prefs.options.autoSkipCredits && !creditsSkipped && playing && seekPreview == null &&
+            inCredits(plan.creditsStartMs, durationMs, positionMs)
+        ) creditsSkipped = seekToPosition(durationMs, revealControls = false)
     }
     val chapters = when (prefs.options.chapterVisibility) {
         ChapterVisibility.ALWAYS -> plan.chapters
@@ -832,7 +861,7 @@ private fun PlayerStage(
     }
     val gestureSafety = remember { PlayerGestureSafety() }
     // long：锁定和画中画期间停止接收背景手势，避免误触改变当前播放状态。
-    val videoGestures = if (!locked && !inPip) {
+    val videoGestures = if (!locked && !inPip && !panelOpen) {
         Modifier.playerGestures(
             gestureSafety = gestureSafety,
             controls = controls,
@@ -939,6 +968,13 @@ private fun PlayerStage(
             },
         )
 
+        if (audioOnly && !inPip) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                AudioTrackGlyph(Modifier.size(44.dp), PlayerHudColors.secondary)
+                Text("仅音频播放", color = PlayerHudColors.secondary, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+
         if (isPortrait && !inPip) {
             // long：竖屏填充后视频可能延伸到系统时间下方，顶部渐变保留系统图标的对比度。
             Box(
@@ -950,7 +986,7 @@ private fun PlayerStage(
             )
         }
 
-        if (introWindow && !locked && !inPip) {
+        if (introWindow && !locked && !inPip && !panelOpen) {
             SkipChip(
                 text = if (plan.introEndMs != null) "跳过片头" else "跳过片头（${prefs.introSeconds}s）",
                 modifier = Modifier
@@ -973,7 +1009,7 @@ private fun PlayerStage(
             )
         }
 
-        if (notice != null && controlsVisible && !inPip) {
+        if (notice != null && showHud && !panelOpen) {
             Text(
                 text = notice,
                 color = MaterialTheme.colorScheme.secondary,
@@ -984,7 +1020,7 @@ private fun PlayerStage(
             )
         }
 
-        if (statsVisible && !inPip && !locked) {
+        if (statsVisible && !inPip && !locked && !drawerOpen) {
             val groups = player.currentTracks.groups
             val videoFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
                 ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
@@ -1070,7 +1106,6 @@ private fun PlayerStage(
             }
         }
 
-        val panelOpen = morePanel || chaptersVisible || trackPanel != TrackPanel.NONE
         if (showHud && !panelOpen && seekPreview == null && holdSpeedHint == null &&
             !(buffering && showBufferingIndicator) && (controls.showCenterButton || controls.showSideButtons)
         ) {
@@ -1099,7 +1134,7 @@ private fun PlayerStage(
         if (!inPip && (showHud || locked)) {
             PlayerSideControls(
                 locked = locked,
-                screenshotEnabled = !screenshotInProgress,
+                screenshotEnabled = !audioOnly && !screenshotInProgress,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset(y = -(PlayerHudButtonHeight / 2))
@@ -1343,7 +1378,7 @@ private fun PlayerStage(
                             ) { tint -> AudioTrackGlyph(Modifier.size(18.dp), tint) }
                             PlayerHudButton(
                                 description = if (availableSubtitleIndex == null && localSubtitle == null) "字幕，当前关闭" else "字幕，当前开启",
-                                active = trackPanel == TrackPanel.SUBTITLE || trackPanel == TrackPanel.SUBTITLE_SETTINGS,
+                                active = trackPanel == TrackPanel.SUBTITLE,
                                 width = buttonWidth,
                                 onClick = { togglePanel(TrackPanel.SUBTITLE) },
                             ) { tint -> SubtitleGlyph(Modifier.size(18.dp), tint) }
@@ -1354,29 +1389,59 @@ private fun PlayerStage(
                                         togglePanel(TrackPanel.PLAYLIST)
                                         if (trackPanel == TrackPanel.PLAYLIST) vm.loadPlaylist()
                                     },
-                                ) { tint -> PlaylistGlyph(Modifier.size(18.dp), tint) }
+                                ) { tint -> PlaylistGlyph(Modifier.size(19.dp), tint) }
                             }
                         }
                     }
                 }
             }
 
-            val panelSpacing = hudVerticalMargin + PlayerHudButtonHeight + 6.dp
+            val panelSpacing = hudVerticalMargin + PlayerHudButtonHeight + 4.dp
             if (morePanel) {
                 PlayerMorePanel(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .then(hudHorizontal)
-                        .padding(vertical = panelSpacing),
-                    prefs = prefs,
+                        .padding(top = panelSpacing, bottom = panelBottom),
+                    decoder = rendering.decoder,
+                    bitrate = bitrate,
+                    audioOnly = audioOnly,
+                    hasAudio = plan.audioTracks.isNotEmpty() && !audioDisabled,
                     timerMinutes = timerMinutes,
-                    timerRemainingMinutes = (timerRemainingMs / 60_000L).toInt(),
+                    timerRemainingMinutes = timerRemainingMinutes,
+                    onRotate = {
+                        morePanel = false
+                        onRotate(isPortrait)
+                    },
+                    onDecoder = { preference ->
+                        morePanel = false
+                        if (rendering.decoder != preference) {
+                            rendering.decoder = preference
+                            // long：重新准备同一播放项以释放旧解码器，不重建 Emby 会话或丢弃外挂字幕。
+                            val media = player.currentMediaItem
+                            if (media != null) {
+                                player.setMediaItem(media, player.currentPosition)
+                                player.prepare()
+                            }
+                        }
+                    },
+                    onBitrate = { target ->
+                        morePanel = false
+                        if (target != bitrate) vm.switchStream(target, selectedAudio.takeUnless { audioDisabled },
+                            availableSubtitleIndex, localSubtitle, audioDisabled)
+                    },
+                    onAudioOnly = {
+                        audioOnly = !audioOnly
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+                        morePanel = false
+                    },
                     statsVisible = statsVisible,
                     chapterCount = chapters.size,
                     showChapters = prefs.options.chapterVisibility == ChapterVisibility.ALWAYS || chapters.isNotEmpty(),
                     scaling = scaling,
                     onTimerSelected = { minutes ->
-                        timerMinutes = minutes
+                        vm.setTimer(minutes)
                         morePanel = false
                         if (minutes > 0) hint = "已设置 ${minutes} 分钟后关闭"
                     },
@@ -1385,8 +1450,9 @@ private fun PlayerStage(
                         if (controls.rememberScaling) vm.updatePrefs { it.copy(scaling = index) }
                         morePanel = false
                     },
-                    onToggleSkipIntro = { enabled ->
-                        vm.updatePrefs { it.copy(skipIntro = enabled) }
+                    onSkipSettings = {
+                        morePanel = false
+                        trackPanel = TrackPanel.SKIP_SETTINGS
                     },
                     onToggleStats = {
                         statsVisible = !statsVisible
@@ -1395,7 +1461,6 @@ private fun PlayerStage(
                     externalPlayers = remember(plan.isOffline) {
                         if (plan.isOffline) emptyList() else ExternalPlayer.candidates(context).map { it.label }
                     },
-                    subtitleSettingsAvailable = true,
                     onOpenSubtitleSettings = {
                         morePanel = false
                         trackPanel = TrackPanel.SUBTITLE_SETTINGS
@@ -1442,43 +1507,40 @@ private fun PlayerStage(
                 )
             }
 
-            if (trackPanel != TrackPanel.NONE) {
-                val panelModifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .then(hudHorizontal)
-                    .padding(bottom = panelSpacing)
-                    .heightIn(max = (configuration.screenHeightDp - 144).coerceAtLeast(160).dp)
-                if (trackPanel == TrackPanel.PLAYLIST) {
-                    EpisodeQueuePanel(
-                        episodes = episodeQueue,
-                        currentEpisodeId = plan.itemId,
-                        loading = episodeQueueLoading,
-                        error = episodeQueueError,
-                        onRetry = vm::loadPlaylist,
-                        modifier = panelModifier,
-                        onSelect = { episode ->
-                            trackPanel = TrackPanel.NONE
-                            onPlayEpisode(episode)
-                        },
-                    )
-                } else {
-                    TrackPanelContent(
-                    modifier = Modifier
-                        .then(panelModifier),
+            if (trackPanel != TrackPanel.NONE && !drawerOpen) {
+                TrackPanelContent(
+                    modifier = Modifier.align(Alignment.BottomEnd).then(hudHorizontal)
+                        .padding(top = hudTopMargin, bottom = panelSpacing),
                     panel = trackPanel,
                     plan = plan,
-                    selectedAudio = selectedAudio,
+                    selectedAudio = selectedAudio.takeUnless { audioDisabled },
                     selectedSubtitle = availableSubtitleIndex,
                     availableEmbeddedSubtitles = availableEmbeddedSubtitles,
                     localSubtitleSelected = localSubtitle != null,
-                    selectedSubtitleLanguage = prefs.subtitleLanguage,
+                    audioDelayMs = audioDelayMs,
+                    onAudioDelay = {
+                        audioDelayMs = it
+                        rendering.audioDelayMs = it
+                    },
                     speedTenths = speedTenths,
                     onAudio = { idx ->
-                        selectedAudio = idx
                         trackPanel = TrackPanel.NONE
-                        applyTrackSelection()
+                        if (idx == null && audioOnly) {
+                            hint = "请先恢复视频播放"
+                        } else if (idx != null && idx != selectedAudio && plan.transcode) {
+                            vm.switchStream(bitrate ?: prefs.maxBitrateMbps, idx, availableSubtitleIndex, localSubtitle)
+                        } else {
+                            // long：关闭音轨只停用当前播放器的音频，不改变系统音量或丢失原音轨。
+                            audioDisabled = idx == null
+                            if (idx != null) selectedAudio = idx
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, audioDisabled).build()
+                            applyTrackSelection()
+                        }
                     },
-                    onSubtitle = { idx ->
+                    onSubtitle = select@{ idx ->
+                        trackPanel = TrackPanel.NONE
+                        if (idx == availableSubtitleIndex && localSubtitle == null) return@select
                         val hadLocalSubtitle = localSubtitle != null
                         val hadAttachedSubtitle = player.currentMediaItem
                             ?.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true
@@ -1486,7 +1548,6 @@ private fun PlayerStage(
                             ?.let { serverSubtitleConfiguration(plan, it) }
                         selectedSubtitle = idx
                         localSubtitle = null
-                        trackPanel = TrackPanel.NONE
                         if (hadLocalSubtitle || hadAttachedSubtitle || file != null) {
                             // long：内嵌轨直接切换选择，外挂轨或本地轨则重载源并保留当前位置。
                             reloadSubtitleSource(
@@ -1506,225 +1567,49 @@ private fun PlayerStage(
                             arrayOf("text/*", "application/x-subrip", "application/octet-stream", "application/x-ass", "application/x-ssa"),
                         )
                     },
-                    onOpenSubtitleSettings = {
-                        trackPanel = if (trackPanel == TrackPanel.SUBTITLE_SETTINGS) TrackPanel.SUBTITLE else TrackPanel.SUBTITLE_SETTINGS
-                    },
-                    onSubtitleLanguageSelected = { language ->
-                        vm.updatePrefs { it.copy(subtitleLanguage = language) }
-                        // long：首选字幕语言作用于本次会话后续播放，设置页保留当前位置供用户接着选当前轨道。
-                        trackPanel = TrackPanel.SUBTITLE
-                    },
+                    onOpenSubtitleSettings = { trackPanel = TrackPanel.SUBTITLE_SETTINGS },
                     onSpeed = { tenths ->
                         selectSpeed(tenths)
                         trackPanel = TrackPanel.NONE
                     },
                     onClose = { trackPanel = TrackPanel.NONE },
                 )
-                }
             }
         }
 
-    }
-}
-
-@Composable
-private fun TrackPanelContent(
-    modifier: Modifier = Modifier,
-    panel: TrackPanel,
-    plan: PlaybackPlan,
-    selectedAudio: Int?,
-    selectedSubtitle: Int?,
-    availableEmbeddedSubtitles: Set<Int>,
-    localSubtitleSelected: Boolean,
-    selectedSubtitleLanguage: String,
-    speedTenths: Int,
-    onAudio: (Int) -> Unit,
-    onSubtitle: (Int?) -> Unit,
-    onAddSubtitleFile: () -> Unit,
-    onOpenSubtitleSettings: () -> Unit,
-    onSubtitleLanguageSelected: (String) -> Unit,
-    onSpeed: (Int) -> Unit,
-    onClose: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .width(190.dp)
-            .heightIn(max = 340.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(PlayerHudColors.panel.copy(alpha = 0.97f))
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-    ) {
-        when (panel) {
-            TrackPanel.AUDIO -> {
-                PanelTitle("音轨")
-                if (plan.audioTracks.isEmpty()) {
-                    PanelEmpty("当前媒体没有可用音轨")
-                } else if (plan.audioTracks.size == 1) {
-                    plan.audioTracks.firstOrNull()?.let { OptionRow(it.label, selected = true, onClick = { onClose() }) }
-                } else {
-                    plan.audioTracks.forEach { track ->
-                        OptionRow(
-                            label = track.label,
-                            selected = track.index == selectedAudio,
-                            onClick = { onAudio(track.index) },
-                        )
-                    }
-                }
-            }
-            TrackPanel.SUBTITLE -> {
-                PanelTitle("字幕")
-                OptionRow(
-                    label = "关闭字幕",
-                    selected = selectedSubtitle == null && !localSubtitleSelected,
-                    onClick = { onSubtitle(null) },
+        if (drawerOpen && !inPip) {
+            // long：独立侧栏遮住整组控制，防止滑动列表时误触右侧倍速或底部进度条。
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(.32f))
+                .clickable(interactionSource = null, indication = null, onClick = ::closeDrawer))
+            val drawerModifier = Modifier.align(Alignment.CenterEnd)
+                .padding(start = 8.dp, end = maxOf(8.dp, horizontalCutout),
+                    top = if (isPortrait) hudTopMargin else maxOf(8.dp, cutoutTop), bottom = panelBottom)
+            when (trackPanel) {
+                TrackPanel.PLAYLIST -> EpisodeQueuePanel(
+                    episodes = episodeQueue, currentEpisodeId = plan.itemId, positionMs = positionMs,
+                    durationMs = durationMs, loading = episodeQueueLoading, error = episodeQueueError,
+                    onRetry = vm::loadPlaylist, modifier = drawerModifier, artwork = vm::episodeArtwork,
+                    onClose = ::closeDrawer, onSelect = { episode ->
+                        closeDrawer()
+                        onPlayEpisode(episode)
+                    },
                 )
-                if (localSubtitleSelected) {
-                    OptionRow(
-                        label = "本地字幕文件 · 已加载",
-                        selected = true,
-                        onClick = { onSubtitle(null) },
-                    )
-                }
-                OptionRow(
-                    label = "添加字幕文件",
-                    selected = false,
-                    role = Role.Button,
-                    onClick = onAddSubtitleFile,
+                TrackPanel.SUBTITLE_SETTINGS -> SubtitleSettingsDrawer(
+                    modifier = drawerModifier, plan = plan, prefs = prefs, font = fontPicker,
+                    delayMs = subtitleDelayMs, onDelay = {
+                        subtitleDelayMs = it
+                        rendering.subtitleDelayMs = it
+                    }, onPrefs = vm::updatePrefs, onClose = ::closeDrawer,
                 )
-                OptionRow(
-                    label = "字幕设置　›",
-                    selected = false,
-                    role = Role.Button,
-                    onClick = onOpenSubtitleSettings,
-                )
-                if (plan.subtitleTracks.isEmpty()) {
-                    PanelEmpty("这个媒体没有内嵌或外挂字幕")
-                } else {
-                    plan.subtitleTracks.forEach { track ->
-                        val supported = track.index in plan.subtitleUrls || track.index in availableEmbeddedSubtitles
-                        val label = when {
-                            supported -> track.label
-                            track.isPgs -> "${track.label}（需 MKV 直连且可解码）"
-                            else -> "${track.label}（暂不支持）"
-                        }
-                        OptionRow(
-                            label = label,
-                            selected = track.index == selectedSubtitle,
-                            enabled = supported,
-                            onClick = { if (supported) onSubtitle(track.index) },
-                        )
-                    }
-                }
+                TrackPanel.SKIP_SETTINGS -> SkipSettingsDrawer(drawerModifier, prefs, vm::updatePrefs, ::closeDrawer)
+                else -> Unit
             }
-            TrackPanel.SUBTITLE_SETTINGS -> {
-                PanelTitle("字幕设置")
-                OptionRow(
-                    label = "首选语言 · 自动",
-                    selected = selectedSubtitleLanguage.isBlank(),
-                    onClick = { onSubtitleLanguageSelected("") },
-                )
-                plan.subtitleTracks
-                    .mapNotNull { it.language?.takeIf(String::isNotBlank) }
-                    .distinct()
-                    .forEach { language ->
-                        OptionRow(
-                            label = "首选语言 · $language",
-                            selected = selectedSubtitleLanguage.equals(language, ignoreCase = true),
-                            onClick = { onSubtitleLanguageSelected(language) },
-                        )
-                    }
-                OptionRow(
-                    label = "返回字幕列表",
-                    selected = false,
-                    role = Role.Button,
-                    onClick = onOpenSubtitleSettings,
-                )
-            }
-            TrackPanel.DANMU -> {
-                PanelTitle("弹幕")
-                PanelEmpty("当前播放器暂不支持弹幕播放")
-            }
-            TrackPanel.PLAYLIST -> Unit
-            TrackPanel.SPEED -> {
-                PanelTitle("播放速度")
-                listOf(5, 8, NORMAL_SPEED_TENTHS, 13, 15, 20).forEach { tenths ->
-                    OptionRow(
-                        label = formatSpeed(tenths),
-                        selected = speedTenths == tenths,
-                        onClick = { onSpeed(tenths) },
-                    )
-                }
-            }
-            TrackPanel.NONE -> Unit
         }
     }
 }
 
-@Composable
-private fun PanelTitle(text: String) {
-    Text(
-        text = text,
-        color = PlayerHudColors.secondary,
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-    )
-}
-
-@Composable
-private fun PanelEmpty(text: String) {
-    Text(
-        text = text,
-        color = PlayerHudColors.secondary,
-        fontSize = 11.sp,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
-private fun OptionRow(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    role: Role = Role.RadioButton,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (selected) PlayerHudColors.selected else Color.Transparent,
-            )
-            .clickable(enabled = enabled, role = role, onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                contentDescription = label
-                this.role = role
-                if (role == Role.RadioButton) this.selected = selected
-                if (!enabled) stateDescription = "不可用"
-            }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = when {
-                !enabled -> PlayerHudColors.secondary.copy(alpha = 0.40f)
-                selected -> PlayerHudColors.primary
-                else -> PlayerHudColors.primary.copy(alpha = 0.92f)
-            },
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (selected) {
-            Text("✓", color = PlayerHudColors.primary, fontSize = 14.sp)
-        }
-    }
-}
+internal fun inCredits(startMs: Long?, durationMs: Long, positionMs: Long): Boolean =
+    startMs != null && startMs > 0 && startMs < durationMs && positionMs in startMs until durationMs
 
 /** long：细轨道保留 44dp 触控区域，方便横屏拖动且不挤占画面。 */
 @Composable
@@ -1819,7 +1704,7 @@ private fun ControlChip(
     }
 }
 
-private fun formatSpeed(tenths: Int): String = "${tenths / 10}.${tenths % 10}x"
+internal fun formatSpeed(tenths: Int): String = "${tenths / 10}.${tenths % 10}x"
 
 internal fun buildMediaItem(
     plan: PlaybackPlan,
@@ -1980,7 +1865,6 @@ private fun subtitleMime(codec: String?): String = when (codec?.lowercase()) {
     else -> MimeTypes.APPLICATION_SUBRIP
 }
 
-private enum class TrackPanel { NONE, AUDIO, SUBTITLE, SUBTITLE_SETTINGS, SPEED, DANMU, PLAYLIST }
 
 internal fun autoIntroTarget(plan: PlaybackPlan, durationMs: Long, positionMs: Long): Long? {
     val start = plan.introStartMs ?: return null
