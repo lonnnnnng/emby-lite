@@ -358,7 +358,11 @@ private fun PlayerStage(
             track.index.takeIf { embeddedTextTrack(plan, availableTextTracks, it) != null }
         } else emptyList()
     }
-    val availableSubtitleIndex = selectedSubtitle?.takeIf { it in plan.subtitleUrls || it in availableEmbeddedSubtitles }
+    val attachedServerSubtitleIndices = player.currentMediaItem?.localConfiguration?.subtitleConfigurations.orEmpty()
+        .mapNotNull { configuration -> configuration.id?.removePrefix("emby-subtitle-")?.toIntOrNull() }.toSet()
+    val availableSubtitleIndex = selectedSubtitle?.takeIf {
+        it in availableEmbeddedSubtitles || it in attachedServerSubtitleIndices
+    }
     var localSubtitle by remember(handle.id) {
         mutableStateOf(player.currentMediaItem?.localConfiguration?.subtitleConfigurations
             ?.firstOrNull { it.id == LOCAL_SUBTITLE_TRACK_ID })
@@ -1538,9 +1542,13 @@ private fun PlayerStage(
                             applyTrackSelection()
                         }
                     },
-                    onSubtitle = select@{ idx ->
+                    onSubtitle = { idx ->
                         trackPanel = TrackPanel.NONE
-                        if (idx == availableSubtitleIndex && localSubtitle == null) return@select
+                        if (subtitleSelectionAlreadyApplied(
+                                selectedSubtitle, idx, localSubtitle != null,
+                                availableEmbeddedSubtitles, attachedServerSubtitleIndices,
+                            )) return@TrackPanelContent
+                        // long：计划里的字幕索引不代表播放器已加载它，缺少实际轨道时重复选择会补挂服务器字幕。
                         val hadLocalSubtitle = localSubtitle != null
                         val hadAttachedSubtitle = player.currentMediaItem
                             ?.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true

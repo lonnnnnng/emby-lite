@@ -168,7 +168,7 @@ internal class PlayerViewModel(
         }
     }
 
-    fun reload(forceTranscode: Boolean) {
+    fun reload(forceTranscode: Boolean, resumePositionMs: Long? = null) {
         if (stopped || !bound) return
         cancelPreload()
         forceTranscodeNext = forceTranscode
@@ -177,7 +177,8 @@ internal class PlayerViewModel(
             forceTranscode = forceTranscode,
             audioIndex = _state.value.selectedAudioIndex,
             subtitleIndex = _state.value.selectedSubtitleIndex,
-            resumePositionMs = if (restartPlayback) {
+            // long：直连失败回退转码时沿用播放器已经播放到的位置，避免回到进入页面时的续播点。
+            resumePositionMs = resumePositionMs ?: if (restartPlayback) {
                 _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L
             } else null,
         )
@@ -386,7 +387,7 @@ internal class PlayerViewModel(
             notice = "直连播放失败，已切换服务器转码",
             loading = true,
         )
-        reload(forceTranscode = true)
+        reload(forceTranscode = true, resumePositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0))
     }
 
     suspend fun thumbnailSet(handle: PlaybackHandle): ThumbnailSet =
@@ -405,6 +406,10 @@ internal class PlayerViewModel(
     fun playEpisode(episode: EmbyItem) {
         if (offlineDownloads != null || stopped || switchingEpisode || episode.id == itemId) return
         switchingEpisode = true
+        // long：预载命中也要让旧的片源协商失效，否则旧请求晚到时会关闭已经打开的新分集。
+        resolveRequestId += 1
+        resolveJob?.cancel()
+        resolveJob = null
         val prepared = preloaded?.takeIf {
             it.handle.plan.itemId == episode.id && it.prefs == repository.playbackPrefs.value &&
                 it.handle.session?.let { owner ->

@@ -44,12 +44,21 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val tabs = linkedMapOf(Feed.RESUME to "继续观看", Feed.FAVORITES to "收藏", Feed.LIBRARIES to "媒体库")
-private data class SectionKey(val accountId: String, val feed: Feed)
+internal data class SectionKey(val accountId: String, val feed: Feed)
 private data class Section(
     val items: List<EmbyItem> = emptyList(),
     val loading: Boolean = false,
     val failed: Boolean = false,
 )
+
+// long：同一分段可能同时被首载、重试和下拉刷新触发，只允许最后发起的请求提交结果。
+internal class SectionRequestVersions {
+    private var nextId = 0L
+    private val owners = mutableMapOf<SectionKey, Long>()
+
+    fun begin(key: SectionKey): Long = (++nextId).also { owners[key] = it }
+    fun isCurrent(key: SectionKey, requestId: Long): Boolean = owners[key] == requestId
+}
 internal data class AggregateServerGroup(
     val key: String,
     val name: String,
@@ -57,6 +66,10 @@ internal data class AggregateServerGroup(
 )
 private data class LibraryEntry(val account: StoredAccount, val item: EmbyItem)
 private data class ServerFilterOption(val key: String, val name: String, val subtitle: String?, val iconUrl: String?)
+
+// long：已有分段只在用户显式重试时重新请求，取消中的加载态则由请求自身清理后再次加载。
+internal fun shouldFetchAggregateSection(hasSection: Boolean, retryVersion: Int): Boolean =
+    !hasSection || retryVersion > 0
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +109,13 @@ fun AggregateScreen(
             }
         }
     }
+    // long：重试必须改变 LaunchedEffect 的键，移除失败占位本身不会触发同一 effect 再次执行。
+    val retryVersions = remember(accounts) { mutableStateMapOf<SectionKey, Int>() }
+    val requestVersions = remember(accounts) { SectionRequestVersions() }
+    fun retrySection(section: SectionKey) {
+        retryVersions[section] = (retryVersions[section] ?: 0) + 1
+        sections.remove(section)
+    }
     var refreshing by remember { mutableStateOf(false) }
     val busy by repository.busy.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -115,15 +135,32 @@ fun AggregateScreen(
         feeds.forEach { feed ->
             val request = SectionKey(account.id, feed)
             key(request) {
-                LaunchedEffect(account, request) {
-                    if (request in sections) return@LaunchedEffect
+                val retryVersion = retryVersions[request] ?: 0
+                LaunchedEffect(account.id, request, retryVersion) {
+                    // 已有成功或失败结果时保持页面状态，手动重试通过 retryVersion 明确触发新请求。
+                    if (!shouldFetchAggregateSection(request in sections, retryVersion)) return@LaunchedEffect
+                    val requestId = requestVersions.begin(request)
                     sections[request] = Section(loading = true)
-                    sections[request] = try {
-                        Section(items = repository.feedItems(account.id, feed))
+                    try {
+                        val updated = try {
+                            Section(items = repository.feedItems(account.id, feed))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            Section(failed = true)
+                        }
+                        if (requestVersions.isCurrent(request, requestId)) sections[request] = updated
                     } catch (cancelled: CancellationException) {
+                        // long：切换分区导致请求取消时，只清理仍由该请求持有的加载占位。
+                        if (requestVersions.isCurrent(request, requestId) && sections[request]?.loading == true) {
+                            sections.remove(request)
+                        }
                         throw cancelled
-                    } catch (_: Exception) {
-                        Section(failed = true)
+                    } finally {
+                        // 清掉一次性重试版本。新结果已写入，后续重组不会再次请求。
+                        if ((retryVersions[request] ?: 0) == retryVersion && retryVersion != 0) {
+                            retryVersions.remove(request)
+                        }
                     }
                 }
             }
@@ -132,16 +169,19 @@ fun AggregateScreen(
 
     fun refreshVisibleFeeds() {
         if (refreshing || visible.isEmpty()) return
-        val requests = visible.flatMap { account -> feeds.map { account to it } }
+        val feedRequests = visible.flatMap { account -> feeds.map { account to it } }
+        val requestIds = feedRequests.associate { (account, feed) ->
+            SectionKey(account.id, feed) to requestVersions.begin(SectionKey(account.id, feed))
+        }
         refreshing = true
         scope.launch {
-            requests.forEach { (account, feed) ->
+            feedRequests.forEach { (account, feed) ->
                 val key = SectionKey(account.id, feed)
                 sections[key] = sections[key]?.copy(loading = true, failed = false) ?: Section(loading = true)
             }
             try {
                 val results = coroutineScope {
-                    requests.map { (account, feed) ->
+                    feedRequests.map { (account, feed) ->
                         async {
                             val key = SectionKey(account.id, feed)
                             val updated = try {
@@ -151,14 +191,21 @@ fun AggregateScreen(
                             } catch (_: Exception) {
                                 Section(items = sections[key]?.items.orEmpty(), failed = true)
                             }
-                            key to updated
+                            Triple(key, requestIds.getValue(key), updated)
                         }
                     }.awaitAll()
                 }
-                results.forEach { (key, section) -> sections[key] = section }
-                if (results.any { it.second.failed }) {
+                results.forEach { (key, requestId, section) ->
+                    if (requestVersions.isCurrent(key, requestId)) sections[key] = section
+                }
+                if (results.any { it.third.failed }) {
                     snackbar.showSnackbar("部分内容刷新失败，已保留已加载内容")
                 }
+            } catch (cancelled: CancellationException) {
+                requestIds.forEach { (key, requestId) ->
+                    if (requestVersions.isCurrent(key, requestId) && sections[key]?.loading == true) sections.remove(key)
+                }
+                throw cancelled
             } finally {
                 refreshing = false
             }
@@ -248,7 +295,7 @@ fun AggregateScreen(
                                     failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = {
-                                            group.accounts.forEach { sections.remove(SectionKey(it.id, Feed.LIBRARIES)) }
+                                            group.accounts.forEach { retrySection(SectionKey(it.id, Feed.LIBRARIES)) }
                                         }) { Text("重试") }
                                     }
                                     else -> Text(
@@ -305,7 +352,7 @@ fun AggregateScreen(
                                     section == null || section.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                                     section.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        TextButton(onClick = { sections.remove(id) }) { Text("重试") }
+                                        TextButton(onClick = { retrySection(id) }) { Text("重试") }
                                     }
                                     else -> Text(
                                         if (feed == Feed.RESUME) "还没有看到一半的影片" else "还没有收藏的影片",

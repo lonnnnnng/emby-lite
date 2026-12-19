@@ -25,6 +25,25 @@ class ItemsCacheKeyTest {
     }
 
     @Test
+    fun firstPageRefreshInvalidatesOnlyLaterPagesOfTheSameQuery() {
+        val firstPage = key("http://one", "user-a")
+        val laterPage = firstPage.copy(startIndex = 100)
+        val anotherUserPage = laterPage.copy(userId = "user-b")
+        val anotherFilterPage = laterPage.copy(filters = "IsFavorite")
+
+        assertEquals(true, isLaterPageOfItemsQuery(laterPage, firstPage))
+        assertEquals(false, isLaterPageOfItemsQuery(firstPage, firstPage))
+        assertEquals(false, isLaterPageOfItemsQuery(anotherUserPage, firstPage))
+        assertEquals(false, isLaterPageOfItemsQuery(anotherFilterPage, firstPage))
+    }
+
+    @Test
+    fun staleInFlightPageCannotReplaceARefreshedCacheGeneration() {
+        assertEquals(false, isCurrentItemsCacheGeneration(requestGeneration = 3, currentGeneration = 4))
+        assertEquals(true, isCurrentItemsCacheGeneration(requestGeneration = 4, currentGeneration = 4))
+    }
+
+    @Test
     fun sortOrderIsPartOfTheCachedQuery() {
         assertNotEquals(key("http://one", "user-a"), key("http://one", "user-a", "Descending"))
     }

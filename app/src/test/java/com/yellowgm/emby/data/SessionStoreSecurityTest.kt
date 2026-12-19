@@ -30,6 +30,14 @@ import javax.crypto.spec.SecretKeySpec
 
 class SessionStoreSecurityTest {
 
+    @Test
+    fun startupDoesNotSelectSavedAccountWhenActiveIdWasCleared() {
+        val account = account("one", "token-one", "password-one")
+
+        assertNull(startupAccount(listOf(account), null))
+        assertEquals(account, startupAccount(listOf(account), account.id))
+    }
+
     private lateinit var directory: File
     private lateinit var scope: CoroutineScope
     private lateinit var dataStore: androidx.datastore.core.DataStore<Preferences>
@@ -108,6 +116,28 @@ class SessionStoreSecurityTest {
         assertNull(persisted[stringPreferencesKey("password")])
         assertNull(persisted[stringPreferencesKey("token")])
         assertEquals("device-1", persisted[stringPreferencesKey("device_id")])
+    }
+
+    @Test
+    fun onlyUnauthorizedResponsesTriggerSavedCredentialReauthentication() {
+        assertTrue(isExpiredAccountToken(EmbyException(401, "unauthorized", "http://emby.local")))
+        assertTrue(isExpiredAccountToken(EmbyException(403, "forbidden", "http://emby.local")))
+        assertFalse(isExpiredAccountToken(EmbyException(503, "unavailable", "http://emby.local")))
+        assertFalse(isExpiredAccountToken(java.io.IOException("network unavailable")))
+    }
+
+    @Test
+    fun signingOutClearsActiveIdButKeepsSavedAccounts() = runBlocking {
+        val store = SessionStore(dataStore, cipher)
+        val account = account("one", "token-one", "password-one")
+        store.saveAccounts(listOf(account), account.id)
+
+        store.setActiveId(null)
+        val reopened = store.read()
+
+        assertNull(reopened.activeId)
+        assertNull(startupAccount(reopened.accounts, reopened.activeId))
+        assertEquals(listOf(account), reopened.accounts)
     }
 
     @Test

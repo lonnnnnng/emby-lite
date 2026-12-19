@@ -7,6 +7,24 @@ import org.junit.Test
 
 class AggregateFilterTest {
     @Test
+    fun newerAggregateRequestOwnsTheSectionResult() {
+        val versions = SectionRequestVersions()
+        val section = SectionKey("account", com.yellowgm.emby.data.EmbyRepository.Feed.RESUME)
+        val first = versions.begin(section)
+        val second = versions.begin(section)
+
+        assertEquals(false, versions.isCurrent(section, first))
+        assertEquals(true, versions.isCurrent(section, second))
+    }
+
+    @Test
+    fun completedSectionFetchesAgainOnlyAfterExplicitRetry() {
+        assertTrue(shouldFetchAggregateSection(hasSection = false, retryVersion = 0))
+        assertTrue(shouldFetchAggregateSection(hasSection = true, retryVersion = 1))
+        assertEquals(false, shouldFetchAggregateSection(hasSection = true, retryVersion = 0))
+    }
+
+    @Test
     fun sameServerAccountsReceiveDistinctSectionNames() {
         val first = account("1", "viewer")
         val second = account("2", "guest")

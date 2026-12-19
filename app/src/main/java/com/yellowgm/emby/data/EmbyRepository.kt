@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +42,19 @@ internal data class ItemsCacheKey(
     val filters: String?,
     val facets: LibraryFacets = LibraryFacets(),
 )
+
+internal fun isLaterPageOfItemsQuery(candidate: ItemsCacheKey, refreshedFirstPage: ItemsCacheKey): Boolean =
+    candidate.startIndex > 0 && refreshedFirstPage.startIndex == 0 && candidate.copy(startIndex = 0) == refreshedFirstPage
+
+internal fun isCurrentItemsCacheGeneration(requestGeneration: Long, currentGeneration: Long): Boolean =
+    requestGeneration == currentGeneration
+
+// long：退出后没有活动账号时必须保持空会话，不能用保存列表中的第一项偷偷恢复登录。
+internal fun startupAccount(accounts: List<StoredAccount>, activeId: String?): StoredAccount? =
+    activeId?.let { id -> accounts.firstOrNull { it.id == id } }
+
+internal fun isExpiredAccountToken(error: Throwable): Boolean =
+    error is EmbyException && error.code in setOf(401, 403)
 
 internal fun imageSessionFor(accountId: String?, active: Session?, accounts: List<StoredAccount>): Session? {
     if (accountId == null) return active
@@ -134,8 +148,7 @@ class EmbyRepository(
             // Login form stays blank: no credentials are prefilled anywhere.
             _prefill.value = Prefill()
             _accounts.value = stored.accounts
-            val active = stored.accounts.firstOrNull { it.id == stored.activeId }
-                ?: stored.accounts.firstOrNull()
+            val active = startupAccount(stored.accounts, stored.activeId)
             if (active != null) {
                 if (active.routes.isNotEmpty() || active.routeFailoverEnabled) {
                     // long：有备用线路时先选出可用地址，避免首页在回退完成前向旧地址发出一批请求。
@@ -406,8 +419,17 @@ class EmbyRepository(
             var current = account
             if (current.token.isNotBlank()) {
                 val session = current.toSession()
-                val valid = runCatching { api.currentUser(session) }
-                if (valid.isSuccess) {
+                val user = try {
+                    api.currentUser(session)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // long：只有服务器明确拒绝令牌时才重登。超时、断网和 5xx 应原样反馈，不能额外发送密码。
+                    if (!isExpiredAccountToken(error)) throw error
+                    null
+                }
+                if (user != null) {
+                    check(user.id == current.userId) { "服务器返回了不同的账号身份" }
                     upsert(current.copy(lastUsedAt = System.currentTimeMillis()), active = true)
                     publish(session)
                     return
@@ -419,6 +441,7 @@ class EmbyRepository(
             val auth = api.authenticate(current.serverUrl, current.userName, current.password, deviceId)
             val user = auth.user ?: throw EmbyException(200, "登录响应缺少用户信息", current.serverUrl)
             check(auth.accessToken.isNotBlank()) { "登录响应缺少 AccessToken" }
+            check(user.id == current.userId) { "登录响应对应另一账号，请通过新增服务器连接" }
             current = current.copy(
                 token = auth.accessToken,
                 deviceId = deviceId,
@@ -441,7 +464,8 @@ class EmbyRepository(
     /** Signs out of the current account but keeps it saved for later switching. */
     suspend fun signOut() {
         publish(null)
-        scope.launch { store.setActiveId(null) }
+        // long：退出是会话边界，等待活动账号清除落盘后再返回，避免进程立刻结束时下次启动又恢复旧账号。
+        store.setActiveId(null)
     }
 
     suspend fun recoverLocalAccounts() {
@@ -822,7 +846,8 @@ class EmbyRepository(
     private class ItemsCacheEntry(val result: QueryResult, val at: Long = System.currentTimeMillis())
 
     /** Short-lived list cache so browsing back and forth does not re-query the server. */
-    private val itemsCache = mutableMapOf<ItemsCacheKey, ItemsCacheEntry>()
+    private val itemsCache = ConcurrentHashMap<ItemsCacheKey, ItemsCacheEntry>()
+    private val itemsCacheGeneration = AtomicLong()
 
     suspend fun items(
         parentId: String?,
@@ -851,6 +876,14 @@ class EmbyRepository(
             filters = filters,
             facets = facets,
         )
+        val requestGeneration = if (forceRefresh && startIndex == 0) {
+            // long：刷新首屏时淘汰旧尾页，并阻止此前仍在途的分页响应重新写回旧缓存。
+            itemsCacheGeneration.incrementAndGet().also {
+                itemsCache.keys.filter { cached -> isLaterPageOfItemsQuery(cached, key) }.forEach(itemsCache::remove)
+            }
+        } else {
+            itemsCacheGeneration.get()
+        }
         if (!forceRefresh) {
             itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
                 return it.result
@@ -868,7 +901,9 @@ class EmbyRepository(
             filters = filters,
             facets = facets,
         )
-        itemsCache[key] = ItemsCacheEntry(result)
+        if (isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())) {
+            itemsCache[key] = ItemsCacheEntry(result)
+        }
         return result
     }
 
@@ -876,7 +911,10 @@ class EmbyRepository(
         api.libraryFacet(requireSession(), libraryId, includeItemTypes, facet)
 
     /** Drops cached lists, e.g. after marking something played or favourited. */
-    fun invalidateItemsCache() = itemsCache.clear()
+    fun invalidateItemsCache() {
+        itemsCacheGeneration.incrementAndGet()
+        itemsCache.clear()
+    }
 
     internal val itemManagement = ItemManagement(api, ::invalidateItemsCache)
 

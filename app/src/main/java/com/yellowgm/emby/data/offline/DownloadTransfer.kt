@@ -56,6 +56,7 @@ internal suspend fun downloadFile(
     client: OkHttpClient,
     request: Request,
     file: File,
+    completedFile: File,
     task: OfflineDownload,
     onHeaders: suspend (TransferHeaders) -> Unit,
     onProgress: suspend (Long) -> Unit,
@@ -120,6 +121,10 @@ internal suspend fun downloadFile(
                     if (received != headers.total) throw DownloadProblem("下载未完成，已保留收到的数据")
                     output.fd.sync()
                 }
+                // long：校验、落盘和原子改名留在同一 IO 成功路径内，避免协程在返回调用方前取消后留下满尺寸 .part。
+                if (completedFile.exists() || !file.renameTo(completedFile)) {
+                    throw DownloadProblem("无法保存下载文件")
+                }
             }
         }
     } catch (failure: IOException) {
@@ -129,6 +134,9 @@ internal suspend fun downloadFile(
         cancellation.cancel()
     }
 }
+
+internal fun completedFileMatches(file: File, totalBytes: Long?): Boolean =
+    totalBytes != null && totalBytes > 0 && file.isFile && file.length() == totalBytes
 
 internal fun requireStorage(directory: File, remaining: Long) {
     // long：下载写满分区会使任务状态也无法保存。留少量空间给索引及文件改名操作。

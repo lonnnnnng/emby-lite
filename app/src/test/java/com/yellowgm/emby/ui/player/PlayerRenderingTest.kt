@@ -16,6 +16,15 @@ class PlayerRenderingTest {
     }
 
     @Test
+    fun subtitleSelectionNoOpsOnlyWhenTheTrackIsActuallyAvailableOrAttached() {
+        assertTrue(subtitleSelectionAlreadyApplied(3, 3, false, setOf(3), emptySet()))
+        assertTrue(subtitleSelectionAlreadyApplied(3, 3, false, emptySet(), setOf(3)))
+        assertFalse(subtitleSelectionAlreadyApplied(3, 3, false, emptySet(), emptySet()))
+        assertFalse(subtitleSelectionAlreadyApplied(3, 3, true, setOf(3), emptySet()))
+        assertTrue(subtitleSelectionAlreadyApplied(null, null, false, emptySet(), emptySet()))
+    }
+
+    @Test
     fun creditsAutoSkipOnlyStartsAtAValidMarkerBeforeTheEnd() {
         assertTrue(inCredits(90_000, 100_000, 90_000))
         assertTrue(inCredits(90_000, 100_000, 99_999))

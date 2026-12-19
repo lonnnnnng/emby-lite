@@ -234,7 +234,7 @@ internal class OfflineDownloads(
                 throw DownloadProblem("源文件大小有变化，请重新下载", restartRequired = true)
             }
             val request = api.originalDownloadRequest(session, task.itemId, task.sourceId)
-            downloadFile(client, request, part, current, onHeaders = { headers ->
+            downloadFile(client, request, part, store.completed(id), current, onHeaders = { headers ->
                 store.update(id) { it.copy(
                     totalBytes = headers.total,
                     expectedBytes = current.expectedBytes,
@@ -244,17 +244,19 @@ internal class OfflineDownloads(
             }, onProgress = { received ->
                 store.update(id, durable = false) { it.copy(receivedBytes = received) }
             })
-            withContext(NonCancellable + Dispatchers.IO) {
-                // long：播放器只读已确认写完整的文件，索引更新落后时可用文件长度恢复。
-                if (!part.renameTo(store.completed(id))) throw DownloadProblem("无法保存下载文件")
+            withContext(NonCancellable) {
+                // long：文件改名已与下载校验同处 IO 成功路径，状态提交不可取消以保证列表及时显示完成。
                 store.update(id) { it.copy(status = DownloadStatus.COMPLETE, receivedBytes = it.totalBytes ?: 0) }
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 val progress = withContext(Dispatchers.IO) { part.length() }
+                val committed = completedFileIsValid(id)
                 store.update(id) {
                     when {
                         it.status !in unfinished -> it
+                        committed -> it.copy(status = DownloadStatus.COMPLETE, receivedBytes = it.totalBytes ?: progress,
+                            message = null, restartRequired = false)
                         !ownerAvailable(task) -> it.copy(status = DownloadStatus.FAILED, receivedBytes = progress, message = "下载账号已变更")
                         requiresWifi() -> it.copy(status = DownloadStatus.WAITING_WIFI, receivedBytes = progress)
                         else -> it.copy(status = DownloadStatus.PAUSED, receivedBytes = progress, message = "下载已中断，可继续")
@@ -266,8 +268,11 @@ internal class OfflineDownloads(
             val problem = error as? DownloadProblem
             val progress = withContext(Dispatchers.IO) { part.length() }
             val noSpace = withContext(Dispatchers.IO) { store.directory.usableSpace < 1024 * 1024 }
+            val committed = completedFileIsValid(id)
             store.update(id) {
-                it.copy(
+                if (committed) it.copy(status = DownloadStatus.COMPLETE, receivedBytes = it.totalBytes ?: progress,
+                    message = null, restartRequired = false)
+                else it.copy(
                     status = DownloadStatus.FAILED,
                     receivedBytes = progress,
                     message = problem?.message ?: if (noSpace) "设备存储空间不足" else "下载中断，请检查网络后重试",
@@ -277,6 +282,11 @@ internal class OfflineDownloads(
         } finally {
             guard.cancel()
         }
+    }
+
+    private suspend fun completedFileIsValid(id: String): Boolean {
+        val total = state.value.downloads.firstOrNull { it.id == id }?.totalBytes
+        return withContext(Dispatchers.IO) { completedFileMatches(store.completed(id), total) }
     }
 
     private fun requiresWifi(): Boolean {

@@ -102,6 +102,7 @@ class LibraryViewModel(
         val items: List<EmbyItem> = emptyList(),
         val total: Int = 0,
         val canLoadMore: Boolean = false,
+        val pageCursor: Int = 0,
         val canGoUp: Boolean = false,
     )
 
@@ -181,6 +182,7 @@ class LibraryViewModel(
                     items = cached.items,
                     total = cached.total,
                     canLoadMore = cached.canLoadMore,
+                    pageCursor = cached.startIndex,
                 )
                 // Navigating back and forth within this window uses the cache as-is, so
                 // browsing does not keep re-hitting the server.
@@ -202,6 +204,7 @@ class LibraryViewModel(
                 items = if (keepVisibleItems) _state.value.items else emptyList(),
                 total = if (keepVisibleItems) _state.value.total else 0,
                 canLoadMore = if (keepVisibleItems) _state.value.canLoadMore else false,
+                pageCursor = if (keepVisibleItems) _state.value.pageCursor else 0,
             )
         } else {
             _state.value = _state.value.copy(
@@ -243,11 +246,12 @@ class LibraryViewModel(
                 } else {
                     currentItems + result.items
                 }.distinctBy { it.id }
-                startIndex = when {
-                    refreshedItems?.keptExistingTail == true -> startIndex
-                    reset -> result.items.size
-                    else -> startIndex + result.items.size
-                }
+                startIndex = nextLibraryPageOffset(
+                    reset = reset,
+                    currentOffset = startIndex,
+                    responseSize = result.items.size,
+                    keptExistingTail = refreshedItems?.keptExistingTail == true,
+                )
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -258,6 +262,7 @@ class LibraryViewModel(
                     items = merged,
                     total = result.totalRecordCount,
                     canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
+                    pageCursor = startIndex,
                 )
                 levelCache[level] = CachedLevel(
                     items = merged,
@@ -310,6 +315,7 @@ class LibraryViewModel(
                 items = merged,
                 total = result.totalRecordCount,
                 canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
+                pageCursor = startIndex,
                 loading = false,
                 refreshing = false,
             )
@@ -663,7 +669,7 @@ fun LibraryScreen(
                                 }
                                 if (state.canLoadMore) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
-                                        LaunchedMore(state.loadingMore, state.loadMoreError, state.items.size) { vm.loadMore() }
+                                        LaunchedMore(state.loadingMore, state.loadMoreError, state.items.size, state.pageCursor) { vm.loadMore() }
                                     }
                                 }
                             }
@@ -676,8 +682,9 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun LaunchedMore(loading: Boolean, error: String?, count: Int, onTrigger: () -> Unit) {
-    androidx.compose.runtime.LaunchedEffect(count) {
+private fun LaunchedMore(loading: Boolean, error: String?, count: Int, cursor: Int, onTrigger: () -> Unit) {
+    // long：游标可能前进但本页全是重复项，单看可见条数会令自动翻页永久停住。
+    androidx.compose.runtime.LaunchedEffect(count, cursor) {
         if (!loading && error == null) onTrigger()
     }
     Box(

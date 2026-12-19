@@ -2,6 +2,7 @@ package com.yellowgm.emby.data
 
 import com.yellowgm.emby.data.offline.DownloadProblem
 import com.yellowgm.emby.data.offline.offlineEligibility
+import com.yellowgm.emby.data.offline.completedFileMatches
 import com.yellowgm.emby.data.offline.requireStorage
 import com.yellowgm.emby.data.offline.transferHeaders
 import kotlinx.serialization.json.Json
@@ -47,6 +48,21 @@ class DownloadTransferTest {
         }.restartRequired)
         assertThrows(DownloadProblem::class.java) {
             transferHeaders(200, 0, -1, null, null, null, null)
+        }
+    }
+
+    @Test
+    fun completedFileRecoveryRequiresAnExactKnownLength() {
+        val directory = java.nio.file.Files.createTempDirectory("emby-download-complete").toFile()
+        try {
+            val file = File(directory, "completed.media").apply { writeBytes(ByteArray(16)) }
+
+            assertTrue(completedFileMatches(file, 16))
+            assertFalse(completedFileMatches(file, 15))
+            assertFalse(completedFileMatches(file, null))
+            assertFalse(completedFileMatches(File(directory, "missing.media"), 16))
+        } finally {
+            directory.deleteRecursively()
         }
     }
 

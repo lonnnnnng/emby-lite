@@ -10,6 +10,16 @@ class LibraryRefreshTest {
     private fun item(id: String) = EmbyItem(id = id, name = id)
 
     @Test
+    fun duplicateOnlyPageStillAdvancesTheServerCursor() {
+        assertEquals(200, nextLibraryPageOffset(reset = false, currentOffset = 100, responseSize = 100,
+            keptExistingTail = false))
+        assertEquals(100, nextLibraryPageOffset(reset = true, currentOffset = 300, responseSize = 100,
+            keptExistingTail = false))
+        assertEquals(300, nextLibraryPageOffset(reset = true, currentOffset = 300, responseSize = 100,
+            keptExistingTail = true))
+    }
+
+    @Test
     fun unchangedFirstPageKeepsLoadedTailAndUpdatesRefreshedItems() {
         val merged = mergeLibraryRefresh(
             currentItems = listOf(item("first"), item("second"), item("third"), item("fourth")),

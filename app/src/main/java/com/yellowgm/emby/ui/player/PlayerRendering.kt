@@ -44,6 +44,15 @@ internal class PlayerRendering {
     }
 }
 
+internal fun subtitleSelectionAlreadyApplied(
+    selectedIndex: Int?,
+    requestedIndex: Int?,
+    localSubtitleSelected: Boolean,
+    availableEmbeddedIndices: Set<Int>,
+    attachedServerIndices: Set<Int>,
+): Boolean = selectedIndex == requestedIndex && !localSubtitleSelected &&
+    (requestedIndex == null || requestedIndex in availableEmbeddedIndices || requestedIndex in attachedServerIndices)
+
 internal fun renderTimeUs(positionUs: Long, offsetMs: Int): Long = positionUs + offsetMs * 1_000L
 
 private class TimedRenderer(
