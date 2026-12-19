@@ -140,7 +140,7 @@ internal fun DetailMenuFlow(
                 }
                 if (target.type in listOf("Movie", "Episode")) {
                     if (onOpenCrossServer != null) MenuRow("搜索其他播放源", rememberVectorPainter(Icons.Outlined.Search)) { panel = MenuPanel.CROSS_SERVER }
-                    if (onDownload != null) MenuRow("离线下载", painterResource(R.drawable.ic_offline_download)) { onDismiss(); onDownload(target, source) }
+                    if (onDownload != null) MenuRow("下载", painterResource(R.drawable.ic_offline_download)) { onDismiss(); onDownload(target, source) }
                 }
             }
             if (admin || canDelete || permissionLoading || permissionError != null) {

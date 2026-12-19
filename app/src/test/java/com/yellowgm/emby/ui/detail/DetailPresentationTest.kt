@@ -9,6 +9,18 @@ import org.junit.Test
 
 class DetailPresentationTest {
     @Test
+    fun mediaResolutionUsesCommonLabelsAndIgnoresDimensionOrientation() {
+        assertEquals("720p", mediaResolutionLabel(1280, 720))
+        assertEquals("1080p", mediaResolutionLabel(1920, 1080))
+        assertEquals("1080p", mediaResolutionLabel(1080, 1920))
+        assertEquals("2K", mediaResolutionLabel(2560, 1440))
+        assertEquals("3K", mediaResolutionLabel(3200, 1800))
+        assertEquals("4K", mediaResolutionLabel(3840, 2160))
+        assertEquals("8K", mediaResolutionLabel(7680, 4320))
+        assertEquals(null, mediaResolutionLabel(null, null))
+    }
+
+    @Test
     fun externalLinksUseServerUrlsAndSafeProviderFallbacks() {
         val links = buildExternalLinks(
             externalUrls = listOf(
@@ -46,7 +58,7 @@ class DetailPresentationTest {
             ),
         ).associate { it.label to it.value }
 
-        assertEquals("1920 × 1080", fields["分辨率"])
+        assertEquals("1080p · 1920 × 1080", fields["分辨率"])
         assertEquals("25.00 fps", fields["帧率"])
         assertEquals("bt709", fields["色彩空间"])
         assertEquals("是", fields["默认轨道"])

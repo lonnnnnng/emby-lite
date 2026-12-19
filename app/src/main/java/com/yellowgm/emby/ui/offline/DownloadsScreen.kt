@@ -83,7 +83,7 @@ internal fun DownloadsScreen(
         index.downloads.any { it.id == focusedId && it.status == DownloadStatus.COMPLETE }
     val rows = index.downloads.asReversed().filter { (it.status == DownloadStatus.COMPLETE) == completeTab }
         .sortedByDescending { it.id == focusedId }
-    Scaffold(topBar = { HillsTopBar("离线下载", onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    Scaffold(topBar = { HillsTopBar("下载", onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -271,7 +271,7 @@ internal fun StartDownloadDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("离线下载") },
+        title = { Text("下载") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(listOfNotNull(item.episodeLabel, item.name).joinToString(" · "), style = MaterialTheme.typography.titleSmall)

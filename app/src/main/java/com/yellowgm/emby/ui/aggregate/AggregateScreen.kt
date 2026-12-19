@@ -41,6 +41,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private val tabs = linkedMapOf(Feed.RESUME to "继续观看", Feed.FAVORITES to "收藏", Feed.LIBRARIES to "媒体库")
 private data class SectionKey(val accountId: String, val feed: Feed)
@@ -49,6 +50,13 @@ private data class Section(
     val loading: Boolean = false,
     val failed: Boolean = false,
 )
+internal data class AggregateServerGroup(
+    val key: String,
+    val name: String,
+    val accounts: List<StoredAccount>,
+)
+private data class LibraryEntry(val account: StoredAccount, val item: EmbyItem)
+private data class ServerFilterOption(val key: String, val name: String, val subtitle: String?, val iconUrl: String?)
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,9 +69,22 @@ fun AggregateScreen(
     val savedAccounts by repository.accounts.collectAsStateWithLifecycle()
     // long：隐藏只影响聚合内容，账号仍可从服务器页单独打开。
     val accounts = savedAccounts.filterNot(StoredAccount::hiddenFromAggregate)
+    val serverGroups = remember(accounts) { aggregateServerGroups(accounts) }
     var selected by rememberSaveable { mutableStateOf(Feed.RESUME) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val visible = accounts.filter { it.id == filter }.ifEmpty { accounts }
+    val visible = if (selected == Feed.LIBRARIES) {
+        accounts.filter { filter == null || it.aggregateServerKey() == filter }
+    } else {
+        accounts.filter { filter == null || it.id == filter }
+    }
+    LaunchedEffect(accounts, selected) {
+        val validFilters = if (selected == Feed.LIBRARIES) {
+            aggregateServerGroups(accounts).map(AggregateServerGroup::key).toSet()
+        } else {
+            accounts.map(StoredAccount::id).toSet()
+        }
+        if (filter != null && filter !in validFilters) filter = null
+    }
     val sections = remember(accounts) {
         mutableStateMapOf<SectionKey, Section>().apply {
             accounts.forEach { account ->
@@ -88,8 +109,8 @@ fun AggregateScreen(
         else -> libraryState
     }
 
-    // long：只加载已经打开过的分段。最近添加跟在各自媒体库后面，单个服务不可用时仍能浏览其他来源。
-    val feeds = if (selected == Feed.LIBRARIES) listOf(selected, Feed.RECENT) else listOf(selected)
+    // long：媒体库页只读取每个服务器的库目录，不夹带最近添加的内容流。
+    val feeds = listOf(selected)
     visible.forEach { account ->
         feeds.forEach { feed ->
             val request = SectionKey(account.id, feed)
@@ -152,12 +173,30 @@ fun AggregateScreen(
             Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 HillsTopBar("聚合视界") {
                     IconButton(onClick = onOpenSearch) { Icon(Icons.Filled.Search, "搜索") }
-                    ServerFilter(accounts, filter, onFilter = {
+                    val options = if (selected == Feed.LIBRARIES) {
+                        serverGroups.map { group ->
+                            ServerFilterOption(
+                                key = group.key,
+                                name = group.name,
+                                subtitle = group.accounts.size.takeIf { it > 1 }?.let { "$it 个账号" },
+                                iconUrl = group.accounts.firstOrNull()?.iconUrl,
+                            )
+                        }
+                    } else {
+                        accounts.map { account ->
+                            ServerFilterOption(account.id, account.feedName(accounts), null, account.iconUrl)
+                        }
+                    }
+                    ServerFilter(options, filter, onFilter = {
                         filter = it
                         scope.launch { scroll.scrollToItem(0) }
                     }, onRefresh = ::refreshVisibleFeeds)
                 }
-                FeedTabs(selected) { selected = it }
+                FeedTabs(selected) {
+                    selected = it
+                    filter = null
+                    scope.launch { scroll.scrollToItem(0) }
+                }
             }
         },
     ) { padding ->
@@ -177,24 +216,84 @@ fun AggregateScreen(
                 if (visible.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { EmptyState("暂时没有已连接的服务器") }
                 }
-                visible.forEach { account ->
-                    val name = account.feedName(accounts)
-                    feeds.forEach { feed ->
+                if (selected == Feed.LIBRARIES) {
+                    serverGroups.filter { group -> group.accounts.any { it in visible } }.forEach { group ->
+                        val entries = group.accounts.flatMap { account ->
+                            sections[SectionKey(account.id, Feed.LIBRARIES)]?.items.orEmpty()
+                                .map { item -> LibraryEntry(account, item) }
+                        }.distinctBy { it.item.id }
+                        val states = group.accounts.map { sections[SectionKey(it.id, Feed.LIBRARIES)] }
+                        val loading = states.any { it == null || it.loading }
+                        val failed = states.any { it?.failed == true }
+                        item(key = "heading:libraries:${group.key}", span = { GridItemSpan(maxLineSpan) }) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 38.dp)
+                                    .clickable(enabled = serverGroups.size > 1) {
+                                        filter = if (filter == group.key) null else group.key
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(group.name, style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (serverGroups.size > 1) {
+                                    if (filter == group.key) Icon(Icons.Filled.Close, "显示全部服务器", Modifier.size(16.dp))
+                                    else HillsChevron()
+                                }
+                            }
+                        }
+                        if (entries.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                when {
+                                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                    failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        TextButton(onClick = {
+                                            group.accounts.forEach { sections.remove(SectionKey(it.id, Feed.LIBRARIES)) }
+                                        }) { Text("重试") }
+                                    }
+                                    else -> Text(
+                                        "暂无媒体库", style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
+                            if (loading) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                }
+                            }
+                            items(entries, key = { "libraries:${group.key}:${it.item.id}" }) { entry ->
+                                val account = entry.account
+                                val item = entry.item
+                                val open: () -> Unit = {
+                                    if (!busy) scope.launch {
+                                        if (repository.activateForOpen(account.id)) onOpenLibrary(item)
+                                        else snackbar.showSnackbar("无法连接到 ${group.name}")
+                                    }
+                                }
+                                LibraryShortcut(item, repository, accountId = account.id, onClick = open)
+                            }
+                        }
+                    }
+                } else {
+                    visible.forEach { account ->
+                        val name = account.feedName(accounts)
+                        val feed = selected
                         val id = SectionKey(account.id, feed)
                         val section = sections[id]
                         val entries = section?.items.orEmpty()
-                        val recent = feed == Feed.RECENT
                         item(key = "heading:${feed.name}:${account.id}", span = { GridItemSpan(maxLineSpan) }) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 38.dp)
-                                    .clickable(enabled = !recent && accounts.size > 1) {
+                                    .clickable(enabled = accounts.size > 1) {
                                         filter = if (filter == account.id) null else account.id
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(if (recent) "最近添加" else name, style = MaterialTheme.typography.titleMedium,
+                                Text(name, style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (!recent && accounts.size > 1) {
+                                if (accounts.size > 1) {
                                     if (filter == account.id) Icon(Icons.Filled.Close, "显示全部服务器", Modifier.size(16.dp))
                                     else HillsChevron()
                                 }
@@ -209,29 +308,22 @@ fun AggregateScreen(
                                         TextButton(onClick = { sections.remove(id) }) { Text("重试") }
                                     }
                                     else -> Text(
-                                        when {
-                                            feed == Feed.RESUME -> "还没有看到一半的影片"
-                                            feed == Feed.FAVORITES -> "还没有收藏的影片"
-                                            recent -> "暂无最近添加的影片"
-                                            else -> "暂无媒体库"
-                                        },
+                                        if (feed == Feed.RESUME) "还没有看到一半的影片" else "还没有收藏的影片",
                                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
                         items(entries, key = { "${feed.name}:${account.id}:${it.id}" }) { item ->
-                            // long：媒体库和分集 ID 只在来源账号内有效。切换失败时保留当前网格，不能误开同 ID 的作品。
+                            // long：每条续播和收藏都保留来源账号，切换失败时不能误开其他账号下的相同 ID。
                             val open: () -> Unit = {
                                 if (!busy) scope.launch {
-                                    if (repository.activateForOpen(account.id)) {
-                                        if (feed == Feed.LIBRARIES) onOpenLibrary(item) else onOpenItem(item)
-                                    } else snackbar.showSnackbar("无法连接到 $name")
+                                    if (repository.activateForOpen(account.id)) onOpenItem(item)
+                                    else snackbar.showSnackbar("无法连接到 $name")
                                 }
                             }
                             when (feed) {
                                 Feed.RESUME -> WatchCard(item, repository.previewImageUrl(item, accountId = account.id), open)
-                                Feed.LIBRARIES -> LibraryShortcut(item, repository, accountId = account.id, onClick = open)
                                 else -> PosterCard(item, repository.posterUrl(item, accountId = account.id), open, catalog = true)
                             }
                         }
@@ -247,6 +339,27 @@ internal fun StoredAccount.feedName(accounts: List<StoredAccount>): String {
     // long：同一服务器的多个账号必须能在聚合列表和筛选菜单中区分。
     return if (accounts.count { (it.serverName?.takeIf(String::isNotBlank) ?: it.serverUrl) == name } > 1)
         "$name · $displayName" else name
+}
+
+// long：Emby Server ID 跨局域网和公网线路保持一致，优先用于归并同一服务器的多个账号。
+internal fun StoredAccount.aggregateServerKey(): String =
+    serverId?.takeIf(String::isNotBlank)?.let { "id:$it" }
+        ?: "url:${serverUrl.trim().trimEnd('/').lowercase(Locale.ROOT)}"
+
+internal fun aggregateServerGroups(accounts: List<StoredAccount>): List<AggregateServerGroup> {
+    val groups = accounts.groupBy(StoredAccount::aggregateServerKey).map { (key, members) ->
+        val first = members.first()
+        AggregateServerGroup(
+            key = key,
+            name = first.serverName?.takeIf(String::isNotBlank) ?: first.serverUrl,
+            accounts = members,
+        )
+    }
+    val nameCounts = groups.groupingBy { it.name }.eachCount()
+    return groups.map { group ->
+        if ((nameCounts[group.name] ?: 0) <= 1) group
+        else group.copy(name = "${group.name} · ${group.accounts.first().serverUrl}")
+    }
 }
 
 @Composable
@@ -273,7 +386,7 @@ private fun FeedTabs(selected: Feed, onSelect: (Feed) -> Unit) {
 
 @Composable
 private fun ServerFilter(
-    accounts: List<StoredAccount>, filter: String?, onFilter: (String?) -> Unit, onRefresh: () -> Unit,
+    options: List<ServerFilterOption>, filter: String?, onFilter: (String?) -> Unit, onRefresh: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -282,7 +395,7 @@ private fun ServerFilter(
             Canvas(
                 Modifier.size(20.dp).semantics {
                     contentDescription = filter?.let { id ->
-                        val selected = accounts.firstOrNull { it.id == id }?.feedName(accounts)
+                        val selected = options.firstOrNull { it.key == id }?.name
                         "筛选服务器：${selected ?: "全部服务器"}"
                     } ?: "筛选服务器与刷新"
                 },
@@ -295,12 +408,26 @@ private fun ServerFilter(
             }
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-            if (accounts.size > 1) {
-                (listOf<StoredAccount?>(null) + accounts).forEach { account ->
+            if (options.size > 1) {
+                DropdownMenuItem(
+                    text = { Text("全部服务器") },
+                    trailingIcon = { if (filter == null) Icon(Icons.Filled.Check, "已选") },
+                    onClick = { expanded = false; onFilter(null) },
+                )
+                options.forEach { option ->
                     DropdownMenuItem(
-                        text = { Text(account?.feedName(accounts) ?: "全部服务器") },
-                        trailingIcon = { if (account?.id == filter) Icon(Icons.Filled.Check, "已选") },
-                        onClick = { expanded = false; onFilter(account?.id) },
+                        leadingIcon = { ServerFilterIcon(option.iconUrl) },
+                        text = {
+                            Column {
+                                Text(option.name)
+                                option.subtitle?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        },
+                        trailingIcon = { if (option.key == filter) Icon(Icons.Filled.Check, "已选") },
+                        onClick = { expanded = false; onFilter(option.key) },
                     )
                 }
                 HillsDivider()
@@ -310,5 +437,18 @@ private fun ServerFilter(
                 text = { Text("刷新") }, onClick = { expanded = false; onRefresh() },
             )
         }
+    }
+}
+
+@Composable
+private fun ServerFilterIcon(iconUrl: String?) {
+    Box(
+        Modifier.size(30.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (iconUrl.isNullOrBlank()) Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
+        else LoadingArtwork(iconUrl, null, Modifier.fillMaxSize(), fallback = {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
+        })
     }
 }

@@ -85,6 +85,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yellowgm.emby.ui.common.LoadingArtwork
+import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.MediaCover
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
@@ -578,15 +579,20 @@ private fun DetailContent(
         else -> selectPlayTarget(children)
     }
     var enrichedTarget by remember(item.id, target?.id) { mutableStateOf<EmbyItem?>(null) }
-    LaunchedEffect(target) {
+    var sourceDetailsUnavailable by remember(item.id, target?.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id, target?.id) {
         // long：剧集目录接口只取选集所需的轻量字段，详情页单独补取当前目标集的片源规格，避免整季传输媒体源清单。
-        if (episodic && target?.type == "Episode" && target.mediaSources.isEmpty()) {
-            enrichedTarget = try {
-                repository.item(target.id)
+        val selectedTarget = target
+        if (episodic && selectedTarget?.type == "Episode" && selectedTarget.mediaSources.isEmpty()) {
+            try {
+                val fullTarget = repository.item(selectedTarget.id)
+                enrichedTarget = fullTarget
+                // long：接口成功但未返回媒体源时也结束骨架态，避免规格行永久显示为加载中。
+                sourceDetailsUnavailable = fullTarget.mediaSources.isEmpty()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                enrichedTarget ?: target
+                sourceDetailsUnavailable = true
             }
         }
     }
@@ -659,6 +665,11 @@ private fun DetailContent(
                 pendingActions = pendingActions,
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
+                sourceSpecificationsLoading = episodic && (
+                    episodesLoading || target?.type == "Episode" && target.mediaSources.isEmpty() &&
+                        enrichedTarget?.id != target.id && !sourceDetailsUnavailable
+                    ),
+                sourceSpecificationsUnavailable = sourceDetailsUnavailable,
                 onMore = {
                     // long：菜单打开后固定当前账号、单集及版本，之后的网络回读不会更换操作目标。
                     repository.session.value?.let { owner ->
@@ -889,6 +900,8 @@ private fun DetailActions(
     pendingActions: Set<DetailViewModel.DetailAction>,
     episodesLoading: Boolean,
     episodesFailed: Boolean,
+    sourceSpecificationsLoading: Boolean,
+    sourceSpecificationsUnavailable: Boolean,
     onMore: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -902,7 +915,7 @@ private fun DetailActions(
     }.filter { it.isNotBlank() }
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
     val specs = listOfNotNull(
-        listOfNotNull(video?.height?.let { "${it}p" }, video?.codec?.uppercase(Locale.ROOT))
+        listOfNotNull(mediaResolutionLabel(video?.width, video?.height), video?.codec?.uppercase(Locale.ROOT))
             .joinToString(" ").ifBlank { null },
         source?.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
         source?.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel),
@@ -914,6 +927,14 @@ private fun DetailActions(
                 parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when {
+            sourceSpecificationsLoading -> SpecificationSkeleton()
+            sourceSpecificationsUnavailable -> Text(
+                "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -987,6 +1008,14 @@ private fun DetailActions(
                 onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
             )
         }
+    }
+}
+
+@Composable
+private fun SpecificationSkeleton() {
+    Box(Modifier.fillMaxWidth().padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
+        // long：规格在手机宽度通常显示为单行，骨架按文字行高占位，避免切集时播放按钮上下跳动。
+        ImageSkeleton(Modifier.widthIn(max = 340.dp).fillMaxWidth(.86f).height(16.dp).clip(CircleShape))
     }
 }
 

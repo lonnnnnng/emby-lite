@@ -19,9 +19,12 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -54,6 +57,7 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.HomeCarouselSource
 import com.yellowgm.emby.data.HomeLibraryLayout
+import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -193,6 +197,7 @@ fun BrowseScreen(
     onOpenFavorites: () -> Unit,
 ) {
     val session by repository.session.collectAsStateWithLifecycle()
+    val accounts by repository.accounts.collectAsStateWithLifecycle()
     val media by repository.mediaPreferences.collectAsStateWithLifecycle()
     val server = session
     key(server?.serverId, server?.serverUrl, server?.userId) {
@@ -201,6 +206,11 @@ fun BrowseScreen(
         ) { BrowseViewModel() }
         val state = vm.state
         val accountId = repository.currentAccountId()
+        val activeAccount = accounts.firstOrNull { it.id == accountId }
+        val accountBusy by repository.busy.collectAsStateWithLifecycle()
+        val accountSnackbar = remember { SnackbarHostState() }
+        val accountScope = rememberCoroutineScope()
+        var switchingAccountId by remember { mutableStateOf<String?>(null) }
         val layoutFlow = remember(accountId) {
             accountId?.let(repository::homeLibraryLayout) ?: flowOf(HomeLibraryLayout())
         }
@@ -437,13 +447,36 @@ fun BrowseScreen(
                 }
             }
             HomeToolbar(
-                title = server?.serverName?.takeIf(String::isNotBlank) ?: "首页",
+                title = activeAccount?.alias?.takeIf(String::isNotBlank)
+                    ?: activeAccount?.serverName?.takeIf(String::isNotBlank)
+                    ?: server?.serverName?.takeIf(String::isNotBlank)
+                    ?: "首页",
+                iconUrl = activeAccount?.iconUrl,
+                accounts = accounts,
+                activeAccountId = accountId,
+                switching = accountBusy || switchingAccountId != null,
                 listState = listState,
                 immersive = immersive,
                 backdropColor = backdrop.top,
+                onSelectAccount = { selectedId ->
+                    if (selectedId != accountId && !accountBusy && switchingAccountId == null) {
+                        accountScope.launch {
+                            switchingAccountId = selectedId
+                            val selected = accounts.firstOrNull { it.id == selectedId }
+                            if (!repository.activateForOpen(selectedId)) {
+                                accountSnackbar.showSnackbar("无法连接到 ${selected?.serverName ?: "所选服务器"}")
+                            }
+                            switchingAccountId = null
+                        }
+                    }
+                },
                 onOpenServers = onOpenServers,
                 onOpenSearch = onOpenSearch,
                 onOpenFavorites = onOpenFavorites,
+            )
+            SnackbarHost(
+                hostState = accountSnackbar,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset + 84.dp),
             )
         }
     }
@@ -452,9 +485,14 @@ fun BrowseScreen(
 @Composable
 private fun HomeToolbar(
     title: String,
+    iconUrl: String?,
+    accounts: List<StoredAccount>,
+    activeAccountId: String?,
+    switching: Boolean,
     listState: LazyListState,
     immersive: Boolean,
     backdropColor: Color,
+    onSelectAccount: (String) -> Unit,
     onOpenServers: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenFavorites: () -> Unit,
@@ -475,22 +513,63 @@ private fun HomeToolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) {
+            var expanded by remember { mutableStateOf(false) }
             Row(
                 Modifier.heightIn(min = 48.dp).clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "选择服务器", onClick = onOpenServers)
+                    .clickable(role = Role.Button, onClickLabel = "切换服务器", onClick = { expanded = true })
                     .padding(vertical = 5.dp).background(surface, CircleShape)
                     .padding(start = 9.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(colors.secondaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
-                }
+                HomeServerIcon(iconUrl, Modifier.size(22.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                if (accounts.isEmpty()) {
+                    DropdownMenuItem(text = { Text("尚未添加服务器") }, enabled = false, onClick = {})
+                } else {
+                    val duplicateServers = accounts.groupingBy(::serverIdentity).eachCount()
+                    accounts.forEach { account ->
+                        val serverName = account.serverName?.takeIf(String::isNotBlank) ?: account.serverUrl
+                        val subtitle = if ((duplicateServers[serverIdentity(account)] ?: 0) > 1) {
+                            account.alias.ifBlank { account.displayName }
+                        } else null
+                        DropdownMenuItem(
+                            enabled = !switching,
+                            leadingIcon = { HomeServerIcon(account.iconUrl, Modifier.size(36.dp)) },
+                            text = {
+                                Column {
+                                    Text(serverName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    subtitle?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            },
+                            trailingIcon = {
+                                when {
+                                    switching && account.id != activeAccountId -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    account.id == activeAccountId -> Icon(Icons.Filled.Check, "当前服务器")
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelectAccount(account.id)
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Filled.Settings, null) },
+                    text = { Text("管理服务器") },
+                    enabled = !switching,
+                    onClick = { expanded = false; onOpenServers() },
+                )
             }
         }
         listOf(
@@ -509,6 +588,33 @@ private fun HomeToolbar(
         }
     }
 }
+
+@Composable
+private fun HomeServerIcon(iconUrl: String?, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier.clip(RoundedCornerShape(7.dp)).background(colors.secondaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (iconUrl == null) {
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
+        } else {
+            LoadingArtwork(
+                model = iconUrl,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                fallback = {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
+                },
+            )
+        }
+    }
+}
+
+// long：首页切换器按 Emby Server ID 识别同一服务器，缺少 ID 时再用规范化地址区分账号。
+private fun serverIdentity(account: StoredAccount): String =
+    account.serverId?.takeIf(String::isNotBlank)?.let { "id:$it" }
+        ?: "url:${account.serverUrl.trim().trimEnd('/').lowercase()}"
 
 private data class OptionalMediaResult(val items: List<EmbyItem>, val error: String? = null)
 

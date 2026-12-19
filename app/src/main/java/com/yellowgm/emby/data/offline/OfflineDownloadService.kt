@@ -32,7 +32,7 @@ class OfflineDownloadService : Service() {
         super.onCreate()
         notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, "离线下载", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, "下载", NotificationManager.IMPORTANCE_LOW),
         )
     }
 
@@ -97,7 +97,7 @@ class OfflineDownloadService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("离线下载")
+            .setContentTitle("下载")
             .setContentText(if (task?.status == DownloadStatus.WAITING_WIFI) "等待 Wi-Fi" else "正在处理下载任务")
             .setOngoing(true)
             .setOnlyAlertOnce(true)

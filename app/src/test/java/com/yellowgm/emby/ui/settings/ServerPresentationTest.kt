@@ -37,4 +37,13 @@ class ServerPresentationTest {
         assertEquals("昨天", lastUseLabel(yesterday, today, zone))
         assertEquals("2024-04-02", lastUseLabel(older, today, zone))
     }
+
+    @Test
+    fun defaultEmbyNameUsesServerAddressWhileCustomNameIsPreserved() {
+        val defaultNamed = account.copy(serverName = "Emby", serverUrl = "http://192.168.1.2:8096")
+        val renamed = defaultNamed.copy(alias = "客厅服务器")
+
+        assertEquals("192.168.1.2:8096", defaultNamed.serverDisplayName())
+        assertEquals("客厅服务器", renamed.serverDisplayName())
+    }
 }

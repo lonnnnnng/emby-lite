@@ -47,6 +47,24 @@ private fun isWebUrl(value: String): Boolean = runCatching {
         uri.userInfo == null
 }.getOrDefault(false)
 
+internal fun mediaResolutionLabel(width: Int?, height: Int?): String? {
+    val validWidth = width?.takeIf { it > 0 } ?: return null
+    val validHeight = height?.takeIf { it > 0 } ?: return null
+    val shortEdge = minOf(validWidth, validHeight)
+    val longEdge = maxOf(validWidth, validHeight)
+
+    // long：按长短边识别常用清晰度，避免把单条边长直接误标成“1920p”。
+    return when {
+        longEdge >= 7680 || shortEdge >= 4320 -> "8K"
+        longEdge >= 3840 || shortEdge >= 2160 -> "4K"
+        longEdge >= 2880 -> "3K"
+        longEdge >= 2000 || shortEdge >= 1440 -> "2K"
+        shortEdge >= 1080 -> "1080p"
+        shortEdge >= 720 -> "720p"
+        else -> "${shortEdge}p"
+    }
+}
+
 internal fun mediaStreamFields(stream: MediaStream?, source: MediaSource): List<DetailMediaField> = buildList {
     if (stream == null) {
         add(DetailMediaField("轨道", "服务器未返回"))
@@ -57,12 +75,10 @@ internal fun mediaStreamFields(stream: MediaStream?, source: MediaSource): List<
         add(DetailMediaField("语言", stream.language))
         add(DetailMediaField("编码器", stream.codec))
         add(DetailMediaField("码率", stream.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel)))
-        add(
-            DetailMediaField(
-                "分辨率",
-                if (stream.width != null && stream.height != null) "${stream.width} × ${stream.height}" else null,
-            ),
-        )
+        val resolution = mediaResolutionLabel(stream.width, stream.height)?.let { label ->
+            "$label · ${stream.width} × ${stream.height}"
+        }
+        add(DetailMediaField("分辨率", resolution))
         add(DetailMediaField("宽高比", stream.aspectRatio))
         add(DetailMediaField("帧率", stream.averageFrameRate?.takeIf { it > 0 }?.let { "%.2f fps".format(Locale.US, it) }))
         add(DetailMediaField("采样率", stream.sampleRate?.takeIf { it > 0 }?.let { "$it Hz" }))

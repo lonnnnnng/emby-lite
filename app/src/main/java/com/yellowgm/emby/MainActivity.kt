@@ -75,7 +75,7 @@ private fun Splash(onOpenDownloads: () -> Unit) {
             onClick = onOpenDownloads,
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         ) {
-            Icon(painterResource(R.drawable.ic_offline_download), contentDescription = "离线下载")
+            Icon(painterResource(R.drawable.ic_offline_download), contentDescription = "下载")
         }
     }
 }

@@ -43,9 +43,29 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal fun StoredAccount.isActiveFor(session: Session?): Boolean =
     session != null && userId == session.userId && effectiveUrl == session.serverUrl
+
+internal fun StoredAccount.serverAddressLabel(): String {
+    val address = serverUrl.toHttpUrlOrNull() ?: return serverUrl
+    val defaultPort = if (address.isHttps) 443 else 80
+    val path = address.encodedPath.trimEnd('/')
+    return buildString {
+        append(address.host)
+        if (address.port != defaultPort) append(":${address.port}")
+        if (path.isNotEmpty()) append(path)
+    }
+}
+
+internal fun StoredAccount.serverDisplayName(): String {
+    alias.takeIf(String::isNotBlank)?.let { return it }
+    val serverName = serverName?.takeIf(String::isNotBlank)
+    // long：多台 Emby 默认都叫“Emby”，卡片主标题改用地址主机名，避免只能看副标题辨认。
+    return if (serverName == null || serverName.equals("Emby", ignoreCase = true)) serverAddressLabel()
+    else serverName
+}
 
 internal fun lastUseLabel(at: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
     if (at <= 0) return "尚未使用"
@@ -101,7 +121,7 @@ internal fun ServersScreen(
         snackbarHost = { SnackbarHost(messages, Modifier.padding(bottom = 80.dp)) },
     ) { padding ->
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(160.dp),
+            columns = GridCells.Adaptive(220.dp),
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -378,7 +398,7 @@ private fun ServerTile(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(14.dp))
             .background(if (active) colors.surfaceContainerHigh else colors.surface)
             .combinedClickable(
                 enabled = !busy, role = Role.Button, onClickLabel = if (active) "连接详情" else "切换账号",
@@ -387,20 +407,28 @@ private fun ServerTile(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
-                val title = account.alias.ifBlank { account.userName }
-                Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(lastUseLabel(account.lastUsedAt), style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
+            Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), colors.onSurfaceVariant)
                 account.iconUrl?.let { LoadingArtwork(it, null, Modifier.fillMaxSize()) }
                 if (active) {
                     Icon(Icons.Filled.Check, "当前账号", Modifier.align(Alignment.BottomEnd).size(13.dp)
                         .background(colors.surfaceContainerHigh, CircleShape), colors.primary)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val title = account.serverDisplayName()
+                Text(title, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // long：默认名按地址展示时补账号名，自定义或具名服务器则用地址区分同名连接。
+                    val subtitle = if (title == account.serverAddressLabel()) account.displayName
+                    else account.serverAddressLabel()
+                    Text(subtitle, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(lastUseLabel(account.lastUsedAt), style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant)
                 }
             }
         }

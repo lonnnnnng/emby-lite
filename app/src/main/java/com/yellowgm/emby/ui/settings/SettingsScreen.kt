@@ -133,7 +133,7 @@ private fun SettingsIndex(
         HillsDivider()
         SettingsLink(Icons.Outlined.List, SettingsPage.LIBRARIES.title) { onOpen(SettingsPage.LIBRARIES) }
         HillsDivider()
-        SettingsLink(ImageVector.vectorResource(R.drawable.ic_offline_download), "离线下载", onClick = onOpenDownloads)
+        SettingsLink(ImageVector.vectorResource(R.drawable.ic_offline_download), "下载", onClick = onOpenDownloads)
     }
     HillsSectionTitle("播放器")
     HillsGroup {

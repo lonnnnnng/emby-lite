@@ -244,7 +244,7 @@ private fun AppDestinations(
                 Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("正在连接服务器…")
-                TextButton(onClick = { navController.navigate(Routes.downloads()) }) { Text("离线下载") }
+                TextButton(onClick = { navController.navigate(Routes.downloads()) }) { Text("下载") }
             }
         }
         composable(Routes.BROWSE) {
