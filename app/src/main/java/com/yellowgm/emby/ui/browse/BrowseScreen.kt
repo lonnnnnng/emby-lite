@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -596,18 +595,7 @@ private fun HomeServerIcon(iconUrl: String?, modifier: Modifier = Modifier) {
         modifier.clip(RoundedCornerShape(7.dp)).background(colors.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
-        if (iconUrl == null) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
-        } else {
-            LoadingArtwork(
-                model = iconUrl,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                fallback = {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(15.dp), tint = colors.onSecondaryContainer)
-                },
-            )
-        }
+        ServerIcon(iconUrl, Modifier.fillMaxSize().padding(3.dp))
     }
 }
 

@@ -25,7 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.yellowgm.emby.ui.common.LoadingArtwork
+import com.yellowgm.emby.ui.common.ServerIcon
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.accounts.ServerConnectionDialog
@@ -409,8 +409,7 @@ private fun ServerTile(
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), colors.onSurfaceVariant)
-                account.iconUrl?.let { LoadingArtwork(it, null, Modifier.fillMaxSize()) }
+                ServerIcon(account.iconUrl, Modifier.fillMaxSize().padding(4.dp))
                 if (active) {
                     Icon(Icons.Filled.Check, "当前账号", Modifier.align(Alignment.BottomEnd).size(13.dp)
                         .background(colors.surfaceContainerHigh, CircleShape), colors.primary)
