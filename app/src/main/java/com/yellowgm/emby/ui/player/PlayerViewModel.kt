@@ -283,9 +283,14 @@ internal class PlayerViewModel(
             isOffline = true,
         )
         // long：本地会话只保存已实际开播的进度。文件加载失败时保留之前的续播点。
-        val handle = PlaybackHandle(requestId, plan, null) { position, finished ->
-            if (finished && startedHandleId == requestId) downloads.savePosition(task.id, offlinePosition(plan, position))
-        }
+        val handle = PlaybackHandle(
+            id = requestId,
+            plan = plan,
+            session = null,
+            onFinish = { position, _ ->
+                if (startedHandleId == requestId) downloads.savePosition(task.id, offlinePosition(plan, position))
+            },
+        )
         pending?.discard()
         pending = PreparedPlayback(handle)
         openPending()
@@ -437,10 +442,18 @@ internal class PlayerViewModel(
         }
     }
 
-    private fun makeHandle(id: Long, session: Session, plan: PlaybackPlan) =
-        PlaybackHandle(id, session, plan) { owner, ownedPlan, position, reportStop ->
-            repository.finishPlayback(owner, ownedPlan, position, reportStop)
-        }
+    private fun makeHandle(id: Long, session: Session, plan: PlaybackPlan): PlaybackHandle {
+        val reports = repository.playbackReportQueue(session, plan)
+        return PlaybackHandle(
+            id = id,
+            plan = plan,
+            session = session,
+            onFinish = reports::finish,
+            onStarted = reports::start,
+            onProgress = reports::progress,
+            onTransfer = reports::transfer,
+        )
+    }
 
     private fun samePlaybackIdentity(a: Session, b: Session?): Boolean =
         b != null && a.serverUrl == b.serverUrl && a.userId == b.userId && a.token == b.token && a.deviceId == b.deviceId
@@ -498,9 +511,7 @@ internal class PlayerViewModel(
                 if (_state.value.handle !== handle || handle.isFinished) return
                 if (state == Player.STATE_READY && startedHandleId != handle.id) {
                     startedHandleId = handle.id
-                    handle.session?.let { owner ->
-                        viewModelScope.launch { repository.reportStart(owner, handle.plan, player.currentPosition) }
-                    }
+                    if (handle.session != null) handle.reportStarted(player.currentPosition)
                 }
                 if (state == Player.STATE_ENDED) {
                     if (handle.plan.isOffline) reportProgress(handle, player)
@@ -557,7 +568,7 @@ internal class PlayerViewModel(
             return
         }
         val paused = !player.playWhenReady
-        viewModelScope.launch { repository.reportProgress(owner, handle.plan, position, paused) }
+        handle.reportProgress(position, paused)
     }
 
     private fun offlinePosition(plan: PlaybackPlan, position: Long): Long =

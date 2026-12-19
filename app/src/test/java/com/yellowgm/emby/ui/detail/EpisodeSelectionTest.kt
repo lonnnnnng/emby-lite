@@ -52,4 +52,41 @@ class EpisodeSelectionTest {
         assertEquals(duplicate, seasonForEpisode(listOf(first, duplicate), current))
         assertNull(seasonForEpisode(listOf(first, duplicate), current.copy(seasonId = null)))
     }
+
+    @Test
+    fun parentSeasonIdLocatesEpisodesWhenLegacyServerOmitsSeasonNumber() {
+        val first = DetailSeason("season-a", null, "季", 2)
+        val second = DetailSeason("season-b", null, "季", 2)
+        val current = EmbyItem(id = "target", type = "Episode", parentId = second.id, indexNumber = 1)
+
+        assertEquals(second, seasonForEpisode(listOf(first, second), current))
+    }
+
+    @Test
+    fun legacyGroupingKeepsSeasonFoldersSeparateWithoutSeasonNumbers() {
+        val episodes = listOf(
+            EmbyItem(id = "a2", type = "Episode", parentId = "season-a", indexNumber = 2),
+            EmbyItem(id = "b1", type = "Episode", parentId = "season-b", indexNumber = 1),
+            EmbyItem(id = "a1", type = "Episode", parentId = "season-a", indexNumber = 1),
+        )
+        val groups = groupLegacySeasons(episodes)
+        val seasons = groups.map { group ->
+            DetailSeason(group.id, group.number, "季", group.episodes.size, group.episodes.mapTo(linkedSetOf()) { it.id })
+        }
+
+        assertEquals(listOf("season-a", "season-b"), groups.map { it.id })
+        assertEquals(listOf("a1", "a2"), groups.first().episodes.map { it.id })
+        assertEquals("season-b", seasonForEpisode(seasons, episodes[1])?.id)
+    }
+
+    @Test
+    fun doesNotGuessTheFirstSeasonWhenAResumeTargetCannotBeMatched() {
+        val first = DetailSeason("first", 1, "第一季", 10)
+        val second = DetailSeason("second", 2, "第二季", 10)
+
+        assertNull(initialSeriesSeason(listOf(first, second), matchedSeason = null, targetCouldNotBeLocated = true))
+        assertEquals(first, initialSeriesSeason(listOf(first), matchedSeason = null, targetCouldNotBeLocated = true))
+        assertEquals(second, initialSeriesSeason(listOf(first, second), matchedSeason = second, targetCouldNotBeLocated = true))
+        assertEquals(first, initialSeriesSeason(listOf(first, second), matchedSeason = null, targetCouldNotBeLocated = false))
+    }
 }

@@ -323,11 +323,11 @@ internal class DetailViewModel(
                 val session = repository.requireSession()
                 val item = repository.item(itemId, session)
                 val children = when (item.type) {
-                    "Season" -> repository.items(
+                    "Season" -> repository.allItems(
                         parentId = item.id,
-                        limit = 300,
+                        session = session,
                         sortBy = "ParentIndexNumber,IndexNumber",
-                    ).items
+                    )
                     "BoxSet", "Folder", "CollectionFolder" -> repository.items(
                         parentId = item.id,
                         limit = 300,
@@ -372,7 +372,7 @@ internal class DetailViewModel(
     private suspend fun loadSeasonDirectory(session: Session) {
         state.value = state.value.copy(episodesLoading = true, episodesError = null)
         try {
-            val (seasons, start) = coroutineScope {
+            val (seasons, selection, targetCouldNotBeLocated) = coroutineScope {
                 val directory = async {
                     try {
                         detailSeasons(repository.seasons(itemId, session))
@@ -383,25 +383,44 @@ internal class DetailViewModel(
                 }
                 val requested = async {
                     preferredEpisodeId?.let { id -> optional { repository.item(id, session) } }
-                        ?.takeIf { it.isPlayable && it.seriesId == itemId }
+                        ?.takeIf { it.isPlayable && (it.seriesId.isNullOrBlank() || it.seriesId == itemId) }
                 }
                 val entries = directory.await()
-                val candidate = if (entries.isEmpty()) null else {
-                    requested.await()?.takeIf { seasonForEpisode(entries, it) != null }
-                        ?: optional { repository.resumableEpisode(itemId, session) }
-                            ?.takeIf { seasonForEpisode(entries, it) != null }
-                        ?: optional { repository.nextSeriesEpisode(itemId, session) }
-                            ?.takeIf { it.seriesId == itemId && seasonForEpisode(entries, it) != null }
+                var selected: Pair<DetailSeason, EmbyItem>? = null
+                var targetFound = false
+                if (entries.isNotEmpty()) {
+                    // long：只有媒体元数据全缺失时才逐季核对分集 ID，避免把续播集静默落到第一季。
+                    suspend fun locate(candidate: EmbyItem?) {
+                        if (candidate == null || selected != null) return
+                        targetFound = true
+                        findSeasonForEpisode(entries, candidate, session)?.let { selected = it to candidate }
+                    }
+                    locate(requested.await())
+                    if (selected == null) locate(optional { repository.resumableEpisode(itemId, session) })
+                    if (selected == null) locate(optional { repository.nextSeriesEpisode(itemId, session) }
+                        ?.takeIf { it.seriesId.isNullOrBlank() || it.seriesId == itemId })
                 }
-                entries to candidate
+                Triple(entries, selected, targetFound && selected == null)
             }
             if (seasons.isEmpty()) {
                 // long：旧服务没有季目录时保留以整剧分集重建选集的入口。
                 loadLegacySeasons(session)
                 return
             }
+            val (matchedSeason, start) = selection ?: (null to null)
+            val selectedSeason = initialSeriesSeason(seasons, matchedSeason, targetCouldNotBeLocated)
+            if (selectedSeason == null) {
+                state.value = state.value.copy(
+                    seasons = seasons,
+                    selectedSeason = null,
+                    initialEpisodeId = null,
+                    episodesLoading = false,
+                    episodesError = "无法自动定位续播分集所属的季，请手动选择季",
+                )
+                return
+            }
             state.value = state.value.copy(seasons = seasons, initialEpisodeId = start?.id)
-            loadSeason(seasonForEpisode(seasons, start) ?: seasons.first(), session)
+            loadSeason(selectedSeason, session)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -410,16 +429,30 @@ internal class DetailViewModel(
     }
 
     private suspend fun loadLegacySeasons(session: Session) {
-        val grouped = groupSeasons(repository.episodes(itemId, session = session))
-        val seasons = grouped.map { (number, episodes) ->
-            val id = "legacy-season-${number ?: "unknown"}"
-            seasonCache[id] = episodes
-            DetailSeason(id, number, seasonName(number), episodes.size)
+        val groups = groupLegacySeasons(repository.episodes(itemId, session = session))
+        val seasons = groups.map { group ->
+            seasonCache[group.id] = group.episodes
+            DetailSeason(group.id, group.number, seasonName(group.number), group.episodes.size,
+                group.episodes.mapTo(linkedSetOf(), EmbyItem::id))
         }
-        val target = selectPlayTarget(grouped.values.flatten(), preferredEpisodeId)
-        val selected = seasonForEpisode(seasons, target) ?: seasons.firstOrNull()
+        val target = selectPlayTarget(groups.flatMap(LegacySeasonGroup::episodes), preferredEpisodeId)
+        val selected = seasonForEpisode(seasons, target) ?: if (target == null) seasons.firstOrNull() else null
         state.value = state.value.copy(seasons = seasons, selectedSeason = selected, initialEpisodeId = target?.id,
             children = seasonCache[selected?.id].orEmpty(), episodesLoading = false)
+    }
+
+    private suspend fun findSeasonForEpisode(
+        seasons: List<DetailSeason>,
+        episode: EmbyItem,
+        session: Session,
+    ): DetailSeason? {
+        seasonForEpisode(seasons, episode)?.let { return it }
+        for (season in seasons) {
+            val episodes = seasonCache[season.id] ?: repository.episodes(itemId, season.id, session)
+                .also { seasonCache[season.id] = it }
+            if (episodes.any { it.id == episode.id }) return season
+        }
+        return null
     }
 
     private suspend fun loadSeason(season: DetailSeason, session: Session) {
@@ -685,11 +718,11 @@ private fun DetailContent(
         }
         if (episodic) {
             item {
-                if (season != null) {
+                if (seasons.isNotEmpty()) {
                     SeasonSelector(
                         seasons = seasons,
                         selected = season,
-                        count = if (episodesLoading || episodesError != null) season.count else visibleEpisodes.size,
+                        count = if (episodesLoading || episodesError != null) season?.count else visibleEpisodes.size,
                         episodeGridExpanded = episodeGridExpanded,
                         onSelect = onSelectSeriesSeason,
                         onToggleEpisodeGrid = { episodeGridExpanded = !episodeGridExpanded },
@@ -1022,7 +1055,7 @@ private fun SpecificationSkeleton() {
 @Composable
 private fun SeasonSelector(
     seasons: List<DetailSeason>,
-    selected: DetailSeason,
+    selected: DetailSeason?,
     count: Int?,
     episodeGridExpanded: Boolean,
     onSelect: (DetailSeason) -> Unit,
@@ -1041,7 +1074,9 @@ private fun SeasonSelector(
                 enabled = seasons.size > 1,
             ) {
                 Text(
-                    selected.number?.let(::seasonName) ?: selected.name.ifBlank { seasonName(null) },
+                    selected?.number?.let(::seasonName)
+                        ?: selected?.name?.takeIf(String::isNotBlank)
+                        ?: "选择季",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onBackground,
                 )

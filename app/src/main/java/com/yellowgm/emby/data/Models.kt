@@ -135,6 +135,7 @@ data class EmbyItem(
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("CanDownload") val canDownload: Boolean? = null,
     @SerialName("CanDelete") val canDelete: Boolean? = null,
+    @SerialName("ParentId") val parentId: String? = null,
 ) {
     val isPlayable: Boolean
         get() = type in PLAYABLE_TYPES

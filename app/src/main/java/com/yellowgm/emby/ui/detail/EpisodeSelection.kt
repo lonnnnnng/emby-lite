@@ -2,7 +2,21 @@ package com.yellowgm.emby.ui.detail
 
 import com.yellowgm.emby.data.EmbyItem
 
-internal data class DetailSeason(val id: String, val number: Int?, val name: String, val count: Int?)
+internal data class DetailSeason(
+    val id: String,
+    val number: Int?,
+    val name: String,
+    val count: Int?,
+    val episodeIds: Set<String> = emptySet(),
+)
+
+internal data class LegacySeasonGroup(val id: String, val number: Int?, val episodes: List<EmbyItem>)
+
+internal fun initialSeriesSeason(
+    seasons: List<DetailSeason>,
+    matchedSeason: DetailSeason?,
+    targetCouldNotBeLocated: Boolean,
+): DetailSeason? = matchedSeason ?: if (targetCouldNotBeLocated && seasons.size > 1) null else seasons.firstOrNull()
 
 internal fun detailSeasons(items: List<EmbyItem>): List<DetailSeason> = items
     .filter { it.id.isNotBlank() }
@@ -12,9 +26,29 @@ internal fun detailSeasons(items: List<EmbyItem>): List<DetailSeason> = items
 
 internal fun seasonForEpisode(seasons: List<DetailSeason>, episode: EmbyItem?): DetailSeason? {
     if (episode == null) return null
-    // long：有重复季号或无季号的目录时，服务端季 ID 才能定位到准确的续播集。
-    return seasons.firstOrNull { it.id == episode.seasonId }
+    // long：旧服务可能漏掉 SeasonId 或 ParentIndexNumber，先用父级季目录 ID 保留分集归属。
+    return seasons.firstOrNull { it.id == episode.seasonId || it.id == episode.parentId || episode.id in it.episodeIds }
         ?: episode.parentIndexNumber?.let { number -> seasons.singleOrNull { it.number == number } }
+}
+
+internal fun groupLegacySeasons(episodes: List<EmbyItem>): List<LegacySeasonGroup> {
+    val groups = linkedMapOf<String, MutableList<EmbyItem>>()
+    episodes.forEach { episode ->
+        val id = episode.seasonId?.takeIf(String::isNotBlank)
+            ?: episode.parentId?.takeIf(String::isNotBlank)
+            ?: episode.parentIndexNumber?.let { "legacy-season-number-$it" }
+            ?: "legacy-season-unknown"
+        groups.getOrPut(id) { mutableListOf() } += episode
+    }
+    val result = groups.map { (id, items) ->
+        LegacySeasonGroup(
+            id = id,
+            number = items.firstNotNullOfOrNull(EmbyItem::parentIndexNumber),
+            episodes = items.sortedBy { it.indexNumber ?: Int.MAX_VALUE },
+        )
+    }
+    // long：缺少季号时保留服务器返回的季顺序，按集号全局排序会把不同季的同号集交错。
+    return if (result.all { it.number != null }) result.sortedBy { it.number } else result
 }
 
 internal fun groupSeasons(episodes: List<EmbyItem>): Map<Int?, List<EmbyItem>> =

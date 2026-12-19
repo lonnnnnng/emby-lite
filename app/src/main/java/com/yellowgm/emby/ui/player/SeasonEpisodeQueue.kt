@@ -53,7 +53,7 @@ internal class SeasonEpisodeQueue(
                 if (error.code !in setOf(400, 404, 405, 501)) throw error
                 emptyList()
             }).also { seasons = it }
-            val season = directory.firstOrNull { it.id == current.seasonId }
+            val season = directory.firstOrNull { it.id == current.seasonId || it.id == current.parentId }
                 ?: current.parentIndexNumber?.let { number -> directory.singleOrNull { it.indexNumber == number } }
             if (season != null) {
                 val episodes = episodesFor(season.id)
@@ -72,8 +72,12 @@ internal class SeasonEpisodeQueue(
     private suspend fun loadFullQueue(): List<EmbyItem> = fullQueue
         ?: sortedEpisodes(loadEpisodes(null)).also { fullQueue = it }
 
-    private fun sortedEpisodes(items: List<EmbyItem>): List<EmbyItem> = items
-        .filter { it.type == "Episode" && it.id.isNotBlank() }
+    private fun sortedEpisodes(items: List<EmbyItem>): List<EmbyItem> {
+        val episodes = items.filter { it.type == "Episode" && it.id.isNotBlank() }
         .distinctBy { it.id }
-        .sortedWith(compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }.thenBy { it.indexNumber ?: Int.MAX_VALUE })
+        // long：没有季号时保留 Emby 的全剧顺序，按集号排序会把多季相同集号交错在一起。
+        return if (episodes.all { it.parentIndexNumber == null }) episodes
+        else episodes.sortedWith(compareBy<EmbyItem> { it.parentIndexNumber ?: Int.MAX_VALUE }
+            .thenBy { it.indexNumber ?: Int.MAX_VALUE })
+    }
 }

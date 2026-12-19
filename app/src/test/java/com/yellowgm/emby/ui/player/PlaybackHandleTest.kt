@@ -18,6 +18,8 @@ class PlaybackHandleTest {
             finalized += listOf(owner, ownedPlan, position, reportStop)
         }
 
+        assertTrue(handle.reportStarted(10_000))
+        assertFalse(handle.reportStarted(11_000))
         assertTrue(handle.finish(12_345))
         assertFalse(handle.finish(99_999))
 
@@ -62,6 +64,38 @@ class PlaybackHandleTest {
 
         assertFalse(reportStop)
         assertFalse(handle.finish(1_000))
+    }
+
+    @Test
+    fun closingBeforeReadyCleansResourcesWithoutReportingStop() {
+        var reportStop = true
+        val handle = PlaybackHandle(4, plan("not-ready"), session("not-ready"),
+            onFinish = { _, shouldReportStop -> reportStop = shouldReportStop })
+
+        assertFalse(handle.reportProgress(500, paused = false))
+        assertTrue(handle.finish(500))
+
+        assertFalse(reportStop)
+        assertFalse(handle.reportStarted(600))
+    }
+
+    @Test
+    fun activeHandleQueuesStartProgressAndStopInOrderAndRejectsLateProgress() {
+        val events = mutableListOf<String>()
+        val handle = PlaybackHandle(
+            id = 5,
+            plan = plan("ordered"),
+            session = session("ordered"),
+            onFinish = { position, reportStop -> events += "stop:$position:$reportStop" },
+            onStarted = { position -> events += "start:$position" },
+            onProgress = { position, _ -> events += "progress:$position" },
+        )
+
+        assertTrue(handle.reportStarted(100))
+        assertTrue(handle.reportProgress(200, paused = false))
+        assertTrue(handle.finish(300))
+        assertFalse(handle.reportProgress(400, paused = false))
+        assertEquals(listOf("start:100", "progress:200", "stop:300:true"), events)
     }
 
     private fun session(account: String) = Session(

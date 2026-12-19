@@ -860,8 +860,8 @@ class EmbyRepository(
         forceRefresh: Boolean = false,
         filters: String? = null,
         facets: LibraryFacets = LibraryFacets(),
+        session: Session = requireSession(),
     ): QueryResult {
-        val session = requireSession()
         // long：不同账号可能拥有相同媒体库 ID；分页、排序、筛选不同的结果也不能共用缓存。
         val key = ItemsCacheKey(
             serverUrl = session.serverUrl,
@@ -905,6 +905,23 @@ class EmbyRepository(
             itemsCache[key] = ItemsCacheEntry(result)
         }
         return result
+    }
+
+    suspend fun allItems(
+        parentId: String,
+        session: Session = requireSession(),
+        limit: Int = 300,
+        sortBy: String? = "SortName",
+        sortOrder: String = "Ascending",
+    ): List<EmbyItem> = collectItemPages(limit) { startIndex, pageLimit ->
+        items(
+            parentId = parentId,
+            startIndex = startIndex,
+            limit = pageLimit,
+            sortBy = sortBy,
+            sortOrder = sortOrder,
+            session = session,
+        )
     }
 
     suspend fun libraryFacet(libraryId: String, includeItemTypes: String?, facet: LibraryFacet): List<EmbyItem> =
@@ -1360,25 +1377,14 @@ class EmbyRepository(
         }
     }
 
-    suspend fun reportStart(session: Session, plan: PlaybackPlan, positionMs: Long) {
-        runCatching { api.reportStart(session, plan, msToTicks(positionMs).toLong()) }
-    }
-
-    suspend fun reportProgress(session: Session, plan: PlaybackPlan, positionMs: Long, paused: Boolean) {
-        runCatching { api.reportProgress(session, plan, msToTicks(positionMs).toLong(), paused) }
-    }
-
-    suspend fun reportUnpause(session: Session, plan: PlaybackPlan, positionMs: Long) {
-        runCatching { api.reportUnpause(session, plan, msToTicks(positionMs).toLong()) }
-    }
-
-    /** long：用应用级作用域结束捕获的播放身份并释放对应转码，避免页面退出取消清理。 */
-    fun finishPlayback(session: Session, plan: PlaybackPlan, positionMs: Long, reportStop: Boolean = true) {
-        scope.launch {
-            // long：先发停止事件，再删同一 PlaySessionId 的转码，避免页面销毁取消清理或误用新账号。
-            runPlaybackCleanup(
+    /** long：同一播放会话的事件由应用级队列串行发送，页面退出也不会让停止事件越过在途进度。 */
+    internal fun playbackReportQueue(session: Session, plan: PlaybackPlan): PlaybackReportQueue = PlaybackReportQueue(scope) { event ->
+        when (event) {
+            is PlaybackReportEvent.Start -> api.reportStart(session, plan, msToTicks(event.positionMs))
+            is PlaybackReportEvent.Progress -> api.reportProgress(session, plan, msToTicks(event.positionMs), event.paused)
+            is PlaybackReportEvent.Finish -> runPlaybackCleanup(
                 reportStop = {
-                    if (reportStop) api.reportStop(session, plan, msToTicks(positionMs).toLong())
+                    if (event.reportStop) api.reportStop(session, plan, msToTicks(event.positionMs))
                 },
                 releaseTranscode = {
                     if (plan.transcode) api.releaseTranscoding(session, plan.playSessionId)
@@ -1472,4 +1478,23 @@ class EmbyRepository(
         fun ticksToMs(ticks: Long): Long = ticks / 10_000
         fun msToTicks(ms: Long): Long = ms * 10_000
     }
+}
+
+internal suspend fun collectItemPages(
+    limit: Int,
+    fetchPage: suspend (startIndex: Int, limit: Int) -> QueryResult,
+): List<EmbyItem> {
+    require(limit > 0)
+    val items = linkedMapOf<String, EmbyItem>()
+    var offset = 0
+    var total = 0
+    do {
+        val page = fetchPage(offset, limit)
+        val previousSize = items.size
+        page.items.filter { it.id.isNotBlank() }.forEach { items[it.id] = it }
+        if (page.items.isEmpty() || items.size == previousSize) break
+        offset += page.items.size
+        total = page.totalRecordCount
+    } while (offset < total)
+    return items.values.toList()
 }

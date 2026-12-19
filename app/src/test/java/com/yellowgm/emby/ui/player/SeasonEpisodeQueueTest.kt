@@ -48,4 +48,30 @@ class SeasonEpisodeQueueTest {
         assertEquals(listOf(first, second), queue.loadPlaylist())
         assertEquals(listOf<String?>(null), requested)
     }
+
+    @Test
+    fun parentSeasonIdLocatesSeasonWhenLegacyEpisodeHasNoNumber() = runBlocking {
+        val seasonOne = season(1)
+        val seasonTwo = season(2)
+        val current = EmbyItem(id = "second-season-episode", type = "Episode", parentId = seasonTwo.id, indexNumber = 1)
+        val next = EmbyItem(id = "next", type = "Episode", parentId = seasonTwo.id, indexNumber = 2)
+        val requested = mutableListOf<String?>()
+        val queue = SeasonEpisodeQueue({ listOf(seasonOne, seasonTwo) }) { seasonId ->
+            requested += seasonId
+            if (seasonId == seasonTwo.id) listOf(current, next) else emptyList()
+        }
+
+        assertEquals(next, queue.adjacent(current, forward = true))
+        assertEquals(listOf(seasonTwo.id), requested)
+    }
+
+    @Test
+    fun fullQueuePreservesServerOrderWhenSeasonNumbersAreMissing() = runBlocking {
+        val firstSeason = EmbyItem(id = "first", type = "Episode", parentId = "season-one", indexNumber = 1)
+        val secondSeason = EmbyItem(id = "second", type = "Episode", parentId = "season-two", indexNumber = 1)
+        val queue = SeasonEpisodeQueue({ emptyList() }) { listOf(firstSeason, secondSeason) }
+
+        assertEquals(secondSeason, queue.adjacent(firstSeason, forward = true))
+        assertEquals(listOf(firstSeason, secondSeason), queue.loadPlaylist())
+    }
 }
