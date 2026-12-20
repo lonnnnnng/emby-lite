@@ -7,6 +7,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.io.InterruptedIOException
@@ -61,6 +62,17 @@ internal fun imageSessionFor(accountId: String?, active: Session?, accounts: Lis
     // long：聚合页的媒体 ID 只在来源服务器内有效。来源账号移除后显示占位图，不能借当前账号去查。
     return accounts.firstOrNull { it.id == accountId && it.token.isNotBlank() }?.toSession()
 }
+
+data class PersonWorkCategoryResult(
+    val items: List<EmbyItem> = emptyList(),
+    val failure: Exception? = null,
+)
+
+data class PersonWorks(
+    val movies: PersonWorkCategoryResult,
+    val series: PersonWorkCategoryResult,
+    val episodes: PersonWorkCategoryResult,
+)
 
 class EmbyRepository(
     private val api: EmbyApi,
@@ -963,21 +975,26 @@ class EmbyRepository(
     suspend fun nextUp(limit: Int = 12): QueryResult = api.nextUp(requireSession(), limit)
 
     /** Primary image for a person (cast avatar). */
-    fun personImageUrl(personId: String, tag: String?, maxHeight: Int = 240): String? {
+    fun personImageUrl(
+        personId: String,
+        tag: String?,
+        maxHeight: Int = 240,
+        maxWidth: Int? = null,
+        quality: Int? = null,
+    ): String? {
         val session = _session.value ?: return null
-        return buildString {
-            append(session.serverUrl)
-            append("/Items/")
-            append(personId)
-            append("/Images/Primary?maxHeight=")
-            append(maxHeight)
-            append("&quality=${_mediaPreferences.value.imageQuality.serverValue}&api_key=")
-            append(session.token)
-            if (!tag.isNullOrBlank()) {
-                append("&tag=")
-                append(tag)
-            }
-        }
+        val target = session.serverUrl.toHttpUrlOrNull()?.newBuilder()
+            ?: return null
+        target.addPathSegment("Items")
+            .addPathSegment(personId)
+            .addPathSegment("Images")
+            .addPathSegment("Primary")
+        maxWidth?.let { target.addQueryParameter("maxWidth", it.toString()) }
+        target.addQueryParameter("maxHeight", maxHeight.toString())
+        target.addQueryParameter("quality", (quality ?: _mediaPreferences.value.imageQuality.serverValue).toString())
+        target.addQueryParameter("api_key", session.token)
+        tag?.takeIf(String::isNotBlank)?.let { target.addQueryParameter("tag", it) }
+        return target.build().toString()
     }
 
     /** Home rows the user can hide; stored in DisplayPreferences CustomPrefs. */
@@ -1047,10 +1064,26 @@ class EmbyRepository(
     suspend fun attachments(itemId: String): List<MediaAttachment> =
         runCatching { api.attachments(requireSession(), itemId) }.getOrDefault(emptyList())
 
-    /** Items a person took part in, for the cast screen. */
-    suspend fun personItems(personId: String, limit: Int = 60): QueryResult =
-        // long：人物页必须使用带 PersonIds 的过滤请求；失败时向页面暴露错误，避免把全库作品误当成演员作品。
-        api.personItems(requireSession(), personId, limit)
+    /** Items a person took part in, grouped by type for the cast screen. */
+    suspend fun personItems(personId: String): PersonWorks {
+        val activeSession = requireSession()
+        // long：独立类型请求与服务器人物接口的分区一致，并发取回后页面可隐藏空类型而保留真实单集记录。
+        return supervisorScope {
+            val movies = async { personWorkCategory(activeSession, personId, "Movie") }
+            val series = async { personWorkCategory(activeSession, personId, "Series") }
+            val episodes = async { personWorkCategory(activeSession, personId, "Episode") }
+            PersonWorks(movies.await(), series.await(), episodes.await())
+        }
+    }
+
+    private suspend fun personWorkCategory(session: Session, personId: String, itemType: String): PersonWorkCategoryResult =
+        try {
+            PersonWorkCategoryResult(items = api.personItems(session, personId, itemType).items)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            PersonWorkCategoryResult(failure = failure)
+        }
 
     suspend fun personDetails(personId: String): EmbyItem = api.personDetails(requireSession(), personId)
 

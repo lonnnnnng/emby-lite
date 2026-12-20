@@ -109,7 +109,7 @@ object Routes {
     fun serverHistory(accountId: String) = "servers/${encodeArgument(accountId)}/history"
     const val AGGREGATE = "aggregate"
     const val FAVORITES = "favorites"
-    const val PERSON = "person/{personId}?name={name}"
+    const val PERSON = "person/{personId}?name={name}&imageTag={imageTag}"
 
     fun library(libraryId: String, title: String, type: String): String {
         val encodedTitle = encodeArgument(title)
@@ -136,9 +136,11 @@ object Routes {
         return "detail/${encodeArgument(targetId)}$query"
     }
 
-    fun person(personId: String, name: String): String {
+    fun person(personId: String, name: String, imageTag: String? = null): String {
         val encodedName = encodeArgument(name)
-        return "person/$personId?name=$encodedName"
+        // long：人物卡片已有头像版本标记，随导航传入后可在详情请求返回前并发加载头像。
+        val encodedImageTag = imageTag?.let(::encodeArgument).orEmpty()
+        return "person/$personId?name=$encodedName&imageTag=$encodedImageTag"
     }
 
     fun player(itemId: String, title: String, sourceId: String? = null, restart: Boolean = false): String {
@@ -351,7 +353,7 @@ private fun AppDestinations(
                 onBack = goBack,
                 onOpenDetail = openDetail,
                 onPlay = { id, title, sourceId, restart -> navController.navigate(Routes.player(id, title, sourceId, restart)) },
-                onOpenPerson = { id, name -> navController.navigate(Routes.person(id, name)) },
+                onOpenPerson = { id, name, imageTag -> navController.navigate(Routes.person(id, name, imageTag)) },
                 onDownload = activeId?.let { { target, source -> download = target to source } },
                 onOpenCrossServer = open@{ targetId, item ->
                     val origin = repository.currentAccountId() ?: return@open false
@@ -378,14 +380,17 @@ private fun AppDestinations(
             arguments = listOf(
                 navArgument("personId") { type = NavType.StringType },
                 navArgument("name") { type = NavType.StringType; defaultValue = "" },
+                navArgument("imageTag") { type = NavType.StringType; nullable = true; defaultValue = null },
             ),
         ) { entry ->
             val personId = entry.arguments?.getString("personId").orEmpty()
             val name = entry.arguments?.getString("name").orEmpty()
+            val imageTag = entry.arguments?.getString("imageTag")
             com.yellowgm.emby.ui.person.PersonScreen(
                 repository = repository,
                 personId = personId,
                 personName = name,
+                primaryImageTag = imageTag,
                 onBack = { navController.popBackStack() },
                 onOpenDetail = openDetail,
             )

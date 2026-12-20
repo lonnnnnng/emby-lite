@@ -487,7 +487,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
     onPlay: (id: String, title: String, sourceId: String?, restart: Boolean) -> Unit,
-    onOpenPerson: (id: String, name: String) -> Unit = { _, _ -> },
+    onOpenPerson: (id: String, name: String, primaryImageTag: String?) -> Unit = { _, _, _ -> },
     onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)? = null,
 ) {
@@ -581,7 +581,7 @@ private fun DetailContent(
     onNotice: (String) -> Unit,
     onEditedItem: (String, Session) -> Unit,
     onDeletedEpisode: () -> Unit,
-    onOpenPerson: (String, String) -> Unit,
+    onOpenPerson: (String, String, String?) -> Unit,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)?,
     savedArtworkTone: Pair<String, Color?>?,
     onArtworkTone: (String, Color?) -> Unit,
@@ -768,7 +768,7 @@ private fun DetailContent(
                             modifier = Modifier
                                 .width(88.dp)
                                 .clickable(enabled = person.id != null) {
-                                    person.id?.let { onOpenPerson(it, person.name ?: "") }
+                                    person.id?.let { onOpenPerson(it, person.name ?: "", person.primaryImageTag) }
                                 },
                         ) {
                             val avatar = person.id?.let { repository.personImageUrl(it, person.primaryImageTag) }

@@ -112,11 +112,12 @@ fun PersonScreen(
     repository: EmbyRepository,
     personId: String,
     personName: String,
+    primaryImageTag: String? = null,
     onBack: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
 ) {
     var person by remember(personId) { mutableStateOf<EmbyItem?>(null) }
-    var works by remember(personId) { mutableStateOf<List<EmbyItem>>(emptyList()) }
+    var works by remember(personId) { mutableStateOf<List<PersonWorkSection>>(emptyList()) }
     var personLoading by remember(personId) { mutableStateOf(true) }
     var worksLoading by remember(personId) { mutableStateOf(true) }
     var personError by remember(personId) { mutableStateOf<String?>(null) }
@@ -132,15 +133,21 @@ fun PersonScreen(
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
-    val sections = remember(works) { personWorkSections(works) }
+    val sections = works
     val links = remember(person?.externalUrls, person?.providerIds) {
         person?.let { personExternalLinks(it.externalUrls, it.providerIds) }.orEmpty()
     }
-    val portraitUrl = repository.personImageUrl(personId, person?.primaryImageTag, maxHeight = 720)
+    val portraitUrl = repository.personImageUrl(
+        personId,
+        person?.primaryImageTag ?: primaryImageTag,
+        maxHeight = 400,
+        maxWidth = 300,
+        quality = 90,
+    )
     val portraitRequest = remember(context, portraitUrl) {
         portraitUrl?.let {
             // long：背景取色需要读取头像像素，固定软解码和目标尺寸避免硬件位图进入软件画布。
-            ImageRequest.Builder(context).data(it).size(360, 540).allowHardware(false).build()
+            ImageRequest.Builder(context).data(it).size(300, 400).allowHardware(false).build()
         }
     }
     val backdrop = artworkBackdrop(artworkTone)
@@ -162,7 +169,17 @@ fun PersonScreen(
         worksLoading = true
         worksError = null
         try {
-            works = repository.personItems(personId).items
+            val result = repository.personItems(personId)
+            works = personWorkSections(
+                movies = result.movies.items,
+                series = result.series.items,
+                episodes = result.episodes.items,
+            )
+            worksError = listOfNotNull(
+                result.movies.failure?.let { "电影：${it.userMessage()}" },
+                result.series.failure?.let { "剧：${it.userMessage()}" },
+                result.episodes.failure?.let { "集：${it.userMessage()}" },
+            ).takeIf { it.isNotEmpty() }?.joinToString("；")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -394,12 +411,30 @@ fun PersonScreen(
                     }
                     if (worksLoading && sections.isEmpty()) {
                         item(key = "person-works-loading") { LoadingState(Modifier.fillMaxWidth().height(112.dp)) }
-                    } else if (worksError != null) {
+                    } else if (sections.isEmpty() && worksError != null) {
                         item(key = "person-works-error") {
                             ErrorState(worksError!!, onRetry = { retry++ }, modifier = Modifier.fillMaxWidth())
                         }
-                    } else if (!worksLoading && works.isEmpty()) {
+                    } else if (!worksLoading && sections.isEmpty()) {
                         item(key = "person-works-empty") { EmptyState("暂无相关作品", Modifier.fillMaxWidth().height(100.dp)) }
+                    }
+                    if (!worksLoading && sections.isNotEmpty() && worksError != null) {
+                        item(key = "person-works-partial-error") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "部分作品类型加载失败：$worksError",
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                TextButton(onClick = { retry++ }) { Text("重试") }
+                            }
+                        }
                     }
                     if (links.isNotEmpty()) {
                         item(key = "person-links") {

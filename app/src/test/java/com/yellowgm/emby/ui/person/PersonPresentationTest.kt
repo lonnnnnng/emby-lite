@@ -2,6 +2,7 @@ package com.yellowgm.emby.ui.person
 
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.ExternalUrlInfo
+import com.yellowgm.emby.ui.Routes
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -10,23 +11,39 @@ import org.junit.Test
 
 class PersonPresentationTest {
     @Test
-    fun episodeCreditsCollapseIntoTheirSeriesAndKeepMoviesSeparate() {
+    fun personNavigationCarriesImageTagForConcurrentAvatarLoading() {
+        assertEquals("person/347?name=%E6%BC%94%E5%91%98&imageTag=tag%26one", Routes.person("347", "演员", "tag&one"))
+    }
+
+    @Test
+    fun personWorksKeepMovieSeriesAndEpisodeSectionsSeparate() {
         val sections = personWorkSections(
-            listOf(
-                EmbyItem(id = "series-1", name = "剑来", type = "Series", premiereDate = "2024-01-01"),
+            movies = listOf(EmbyItem(id = "movie-1", name = "电影", type = "Movie")),
+            series = listOf(EmbyItem(id = "series-1", name = "剑来", type = "Series")),
+            episodes = listOf(
                 EmbyItem(id = "episode-1", name = "第1集", type = "Episode", seriesId = "series-1", seriesName = "剑来"),
                 EmbyItem(id = "episode-2", name = "第2集", type = "Episode", seriesId = "series-1", seriesName = "剑来"),
-                EmbyItem(
-                    id = "episode-3", name = "第1集", type = "Episode", seriesId = "series-2",
-                    seriesName = "光阴之外", premiereDate = "2025-01-01",
-                ),
-                EmbyItem(id = "movie-1", name = "电影", type = "Movie"),
             ),
         )
 
-        assertEquals(listOf("剧", "电影"), sections.map { it.title })
-        assertEquals(listOf("series-2", "series-1"), sections.first().items.map { it.id })
-        assertEquals(listOf("movie-1"), sections.last().items.map { it.id })
+        assertEquals(listOf("电影", "剧", "集"), sections.map { it.title })
+        assertEquals(listOf("series-1"), sections[1].items.map { it.id })
+        assertEquals(listOf("episode-1", "episode-2"), sections[2].items.map { it.id })
+    }
+
+    @Test
+    fun personWorksHideEmptyTypeSectionsAndDeduplicateIds() {
+        val sections = personWorkSections(
+            movies = emptyList(),
+            series = listOf(
+                EmbyItem(id = "series-1", name = "剧集", type = "Series"),
+                EmbyItem(id = "series-1", name = "重复剧集", type = "Series"),
+            ),
+            episodes = emptyList(),
+        )
+
+        assertEquals(listOf("剧"), sections.map { it.title })
+        assertEquals(listOf("series-1"), sections.single().items.map { it.id })
     }
 
     @Test

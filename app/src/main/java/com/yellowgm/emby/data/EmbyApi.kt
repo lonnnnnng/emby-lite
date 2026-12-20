@@ -17,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.brotli.BrotliInterceptor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,6 +36,8 @@ class EmbyApi(
 
     private val apiClient by lazy {
         client.newBuilder()
+            // long：Hills 与部分 Emby 网关会返回 Brotli JSON，透明解压后再交给序列化器读取。
+            .addInterceptor(BrotliInterceptor)
             .addNetworkInterceptor(EmbyCredentialRedirectGuard())
             .build()
     }
@@ -613,32 +616,65 @@ class EmbyApi(
         runCatching { execute(request) }
     }
 
-    suspend fun personItems(session: Session, personId: String, limit: Int = 60): QueryResult {
+    suspend fun personItems(
+        session: Session,
+        personId: String,
+        itemType: String,
+        limit: Int = 20,
+        startIndex: Int = 0,
+    ): QueryResult {
+        // long：列表只允许文档定义的作品分类，避免调用方意外发出联合查询后再次折叠分类。
+        require(itemType in setOf("Movie", "Series", "Episode")) { "不支持的人物作品类型：$itemType" }
         val request = Request.Builder()
             .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items",
-                    "PersonIds" to personId,
-                    "Recursive" to "true",
-                    "IncludeItemTypes" to "Movie,Series,Episode",
-                    "SortBy" to "PremiereDate",
-                    "SortOrder" to "Descending",
-                    "Limit" to limit.toString(),
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
-                    "api_key" to session.token,
-                ),
+                personItemsUrl(session, personId, itemType, limit, startIndex),
             )
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
 
-    suspend fun personDetails(session: Session, personId: String): EmbyItem = item(
-        session = session,
-        itemId = personId,
-        // long：人物资料页要读取生日和出生地，独立字段请求避免影响常规影片详情的负载。
-        fields = "Overview,ProviderIds,ExternalUrls,PremiereDate,BirthDate,BirthPlace,ProductionLocations",
+    internal fun personItemsUrl(
+        session: Session,
+        personId: String,
+        itemType: String,
+        limit: Int = 20,
+        startIndex: Int = 0,
+    ) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items",
+        "Recursive" to "true",
+        "Fields" to "ProductionYear,EndDate,Status,PrimaryImageAspectRatio,CommunityRating,RecursiveItemCount,ProviderIds,CanDelete,Path,CanDownload,Trickplay",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        "Limit" to limit.toString(),
+        "StartIndex" to startIndex.toString(),
+        "SortBy" to "SortName",
+        "SortOrder" to "Ascending",
+        "IncludeItemTypes" to itemType,
+        "PersonIds" to personId,
+        "api_key" to session.token,
+    )
+
+    suspend fun personDetails(session: Session, personId: String): EmbyItem {
+        val request = Request.Builder()
+            .url(personDetailsUrl(session, personId))
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, EmbyItem.serializer())
+    }
+
+    internal fun personDetailsUrl(session: Session, personId: String) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items/$personId",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        "Fields" to "ProviderIds,ExternalUrls,Trickplay",
+        "api_key" to session.token,
     )
 
     suspend fun similar(session: Session, itemId: String, limit: Int = 12): QueryResult {

@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
 
     implementation(libs.okhttp)
+    implementation(libs.okhttp.brotli)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)

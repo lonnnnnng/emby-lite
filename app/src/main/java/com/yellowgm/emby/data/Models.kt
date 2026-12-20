@@ -2,6 +2,7 @@ package com.yellowgm.emby.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class PublicSystemInfo(
@@ -114,6 +115,9 @@ data class EmbyItem(
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
     @SerialName("Overview") val overview: String? = null,
     @SerialName("ProductionYear") val productionYear: Int? = null,
+    @SerialName("EndDate") val endDate: String? = null,
+    @SerialName("PrimaryImageAspectRatio") val primaryImageAspectRatio: Double? = null,
+    @SerialName("Trickplay") val trickplay: JsonElement? = null,
     @SerialName("ChildCount") val childCount: Int = 0,
     @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
     @SerialName("People") val people: List<PersonInfo> = emptyList(),
@@ -138,6 +142,7 @@ data class EmbyItem(
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("CanDownload") val canDownload: Boolean? = null,
     @SerialName("CanDelete") val canDelete: Boolean? = null,
+    @SerialName("Path") val path: String? = null,
     @SerialName("ParentId") val parentId: String? = null,
 ) {
     val isPlayable: Boolean

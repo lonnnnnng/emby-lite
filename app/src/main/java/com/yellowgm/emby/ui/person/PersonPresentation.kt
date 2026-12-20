@@ -2,7 +2,6 @@ package com.yellowgm.emby.ui.person
 
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.ExternalUrlInfo
-import com.yellowgm.emby.data.UserItemData
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -14,45 +13,19 @@ internal data class PersonWorkSection(val title: String, val items: List<EmbyIte
 
 internal data class PersonExternalLink(val name: String, val url: String)
 
-internal fun personWorkSections(items: List<EmbyItem>): List<PersonWorkSection> {
-    val movies = items.filter { it.type == "Movie" }.distinctBy { it.id }
-    val series = linkedMapOf<String, EmbyItem>()
-    items.filter { it.type == "Series" }.forEach { item ->
-        if (item.id !in series) series[item.id] = item
-    }
-
-    // long：人物出演信息常只挂在单集上，详情页按整剧归并，避免同一剧集在横排里重复出现。
-    val episodeGroups = items.filter { it.type == "Episode" }.groupBy { episode ->
-        episode.seriesId?.takeIf(String::isNotBlank) ?: "episode:${episode.id}"
-    }
-    episodeGroups.forEach { (_, episodes) ->
-        val first = episodes.first()
-        val parentId = first.seriesId?.takeIf(String::isNotBlank)
-        val id = parentId ?: first.id
-        val title = first.seriesName?.takeIf(String::isNotBlank) ?: first.name
-        if (id.isNotBlank() && title.isNotBlank()) {
-            val unplayedCount = episodes.sumOf { it.userData?.unplayedItemCount ?: 0 }
-            val posterTag = first.seriesPrimaryImageTag ?: first.primaryImageTag
-            if (id !in series) {
-                series[id] = EmbyItem(
-                    id = id,
-                    name = title,
-                    type = if (parentId == null) "Episode" else "Series",
-                    imageTags = posterTag?.let { mapOf("Primary" to it) }.orEmpty(),
-                    userData = UserItemData(unplayedItemCount = unplayedCount),
-                    premiereDate = episodes.maxOfOrNull { it.premiereDate.orEmpty() },
-                )
-            }
-        }
-    }
-
+internal fun personWorkSections(
+    movies: List<EmbyItem>,
+    series: List<EmbyItem>,
+    episodes: List<EmbyItem>,
+): List<PersonWorkSection> {
+    // long：分类型接口明确区分剧集条目和单集出演记录，保留各自区块才能与服务器结果及点击目标一致。
     return buildList {
-        if (series.isNotEmpty()) {
-            add(PersonWorkSection("剧", series.values.sortedByDescending { it.premiereDate.orEmpty() }))
-        }
-        if (movies.isNotEmpty()) {
-            add(PersonWorkSection("电影", movies))
-        }
+        movies.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+            ?.let { add(PersonWorkSection("电影", it)) }
+        series.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+            ?.let { add(PersonWorkSection("剧", it)) }
+        episodes.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+            ?.let { add(PersonWorkSection("集", it)) }
     }
 }
 
