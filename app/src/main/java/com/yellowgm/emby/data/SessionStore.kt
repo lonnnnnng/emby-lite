@@ -105,7 +105,6 @@ data class PlaybackPrefs(
     val subtitleDelayMs: Int = 0,
     val skipIntro: Boolean = false,
     val introSeconds: Int = 90,
-    val outroSeconds: Int = 90,
     /** 0 = auto (direct when possible), 1 = prefer direct play, 2 = always transcode. */
     val transcodeMode: Int = 0,
     /** Transcode target bitrate cap in Mbps; 0 = unlimited (direct play is never capped). */
@@ -258,7 +257,6 @@ class SessionStore internal constructor(
             subtitleDelayMs = prefs[Keys.PREF_SUBTITLE_DELAY_MS]?.toIntOrNull()?.coerceIn(-3000, 3000) ?: 0,
             skipIntro = prefs[Keys.PREF_SKIP_INTRO] ?: false,
             introSeconds = prefs[Keys.PREF_INTRO_SECONDS]?.toIntOrNull() ?: 90,
-            outroSeconds = prefs[Keys.PREF_OUTRO_SECONDS]?.toIntOrNull() ?: 90,
             transcodeMode = prefs[Keys.PREF_TRANSCODE_MODE]?.toIntOrNull() ?: 0,
             maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
             preferredHeight = prefs[Keys.PREF_PREFERRED_HEIGHT]?.toIntOrNull() ?: 0,
@@ -280,7 +278,8 @@ class SessionStore internal constructor(
             p[Keys.PREF_SUBTITLE_DELAY_MS] = prefs.subtitleDelayMs.coerceIn(-3000, 3000).toString()
             p[Keys.PREF_SKIP_INTRO] = prefs.skipIntro
             p[Keys.PREF_INTRO_SECONDS] = prefs.introSeconds.toString()
-            p[Keys.PREF_OUTRO_SECONDS] = prefs.outroSeconds.toString()
+            // long：旧版的片尾秒数没有设置入口或播放消费点，保存偏好时清掉遗留值，避免继续积累无效状态。
+            p.remove(Keys.PREF_OUTRO_SECONDS)
             p[Keys.PREF_TRANSCODE_MODE] = prefs.transcodeMode.toString()
             p[Keys.PREF_MAX_BITRATE] = prefs.maxBitrateMbps.toString()
             p[Keys.PREF_PREFERRED_HEIGHT] = prefs.preferredHeight.toString()

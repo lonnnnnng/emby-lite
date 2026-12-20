@@ -4,6 +4,7 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.ExternalUrlInfo
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.MediaStream
+import com.yellowgm.emby.data.mediaResolutionLabel
 import java.net.URI
 import java.util.Locale
 
@@ -46,25 +47,6 @@ private fun isWebUrl(value: String): Boolean = runCatching {
         !uri.host.isNullOrBlank() &&
         uri.userInfo == null
 }.getOrDefault(false)
-
-internal fun mediaResolutionLabel(width: Int?, height: Int?): String? {
-    val validWidth = width?.takeIf { it > 0 } ?: return null
-    val validHeight = height?.takeIf { it > 0 } ?: return null
-    val shortEdge = minOf(validWidth, validHeight)
-    val longEdge = maxOf(validWidth, validHeight)
-
-    // long：按常见片源的长边归入标准档位，兼容 960×538 与 720×404 这类压制尺寸。
-    return when {
-        longEdge >= 7680 || shortEdge >= 4320 -> "8K"
-        longEdge >= 3840 || shortEdge >= 2160 -> "4K"
-        longEdge >= 2880 -> "3K"
-        longEdge >= 2000 || shortEdge >= 1440 -> "2K"
-        longEdge >= 1800 || shortEdge >= 1080 -> "1080p"
-        longEdge >= 960 || shortEdge >= 720 -> "720p"
-        longEdge >= 720 -> "480p"
-        else -> "${shortEdge}p"
-    }
-}
 
 internal fun mediaStreamFields(stream: MediaStream?, source: MediaSource): List<DetailMediaField> = buildList {
     if (stream == null) {

@@ -28,6 +28,18 @@ class PlaybackPreferenceTest {
     }
 
     @Test
+    fun searchQualityUsesCommonBandForWideCompressedVideo() {
+        val video = MediaStream(type = "Video", width = 1280, height = 538, bitrate = 745_583)
+        assertEquals("720p · 745 kbps", EmbyItem(mediaStreams = listOf(video)).searchQualityLabel())
+    }
+
+    @Test
+    fun searchQualityOmitsResolutionWhenOneVideoDimensionIsMissing() {
+        val video = MediaStream(type = "Video", width = 1280, bitrate = 745_583)
+        assertEquals("745 kbps", EmbyItem(mediaStreams = listOf(video)).searchQualityLabel())
+    }
+
+    @Test
     fun introOnlyUsesCompleteEmbyChapterMarkers() {
         val intro = ChapterInfo(startPositionTicks = 50_000_000L, markerType = "IntroStart")
         val end = ChapterInfo(startPositionTicks = 950_000_000L, markerType = "IntroEnd")

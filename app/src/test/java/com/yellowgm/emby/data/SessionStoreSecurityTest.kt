@@ -201,7 +201,10 @@ class SessionStoreSecurityTest {
 
     @Test
     fun settingsKeepLegacyPlaybackValuesAndRememberNewControls() = runBlocking {
-        dataStore.edit { it[stringPreferencesKey("pref_audio_lang")] = "eng" }
+        dataStore.edit {
+            it[stringPreferencesKey("pref_audio_lang")] = "eng"
+            it[stringPreferencesKey("pref_outro_seconds")] = "90"
+        }
         val store = SessionStore(dataStore, cipher)
         val old = store.playbackPrefs()
         assertEquals("eng", old.audioLanguage)
@@ -216,6 +219,7 @@ class SessionStoreSecurityTest {
         )
         store.savePlaybackPrefs(updated)
         assertEquals(updated, SessionStore(dataStore, cipher).playbackPrefs())
+        assertNull(dataStore.data.first()[stringPreferencesKey("pref_outro_seconds")])
     }
 
     @Test

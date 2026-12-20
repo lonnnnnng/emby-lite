@@ -116,6 +116,13 @@ class EpisodeSelectionTest {
     }
 
     @Test
+    fun episodePickerCyclesThroughPreviewNumberGridAndEpisodeDetails() {
+        assertEquals(EpisodeDisplayMode.NUMBER_GRID, nextEpisodeDisplayMode(EpisodeDisplayMode.STRIP))
+        assertEquals(EpisodeDisplayMode.DETAIL_LIST, nextEpisodeDisplayMode(EpisodeDisplayMode.NUMBER_GRID))
+        assertEquals(EpisodeDisplayMode.STRIP, nextEpisodeDisplayMode(EpisodeDisplayMode.DETAIL_LIST))
+    }
+
+    @Test
     fun doesNotGuessTheFirstSeasonWhenAResumeTargetCannotBeMatched() {
         val first = DetailSeason("first", 1, "第一季", 10)
         val second = DetailSeason("second", 2, "第二季", 10)

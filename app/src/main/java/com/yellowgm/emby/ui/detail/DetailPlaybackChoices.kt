@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.defaultSubtitleTrackIndex
+import com.yellowgm.emby.data.mediaResolutionLabel
 import com.yellowgm.emby.data.video
 import com.yellowgm.emby.ui.player.AudioTrackGlyph
 import com.yellowgm.emby.ui.player.SubtitleGlyph

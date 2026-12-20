@@ -10,6 +10,19 @@ internal data class DetailSeason(
     val episodeIds: Set<String> = emptySet(),
 )
 
+internal enum class EpisodeDisplayMode {
+    STRIP,
+    NUMBER_GRID,
+    DETAIL_LIST,
+}
+
+// long：三个视图共享同一批分集和待播选择，循环切换避免在季标题行堆叠多个按钮。
+internal fun nextEpisodeDisplayMode(current: EpisodeDisplayMode): EpisodeDisplayMode = when (current) {
+    EpisodeDisplayMode.STRIP -> EpisodeDisplayMode.NUMBER_GRID
+    EpisodeDisplayMode.NUMBER_GRID -> EpisodeDisplayMode.DETAIL_LIST
+    EpisodeDisplayMode.DETAIL_LIST -> EpisodeDisplayMode.STRIP
+}
+
 internal data class LegacySeasonGroup(val id: String, val number: Int?, val episodes: List<EmbyItem>)
 
 internal fun initialSeriesSeason(

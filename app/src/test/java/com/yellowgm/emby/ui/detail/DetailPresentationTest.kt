@@ -3,6 +3,7 @@ package com.yellowgm.emby.ui.detail
 import com.yellowgm.emby.data.ExternalUrlInfo
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.MediaStream
+import com.yellowgm.emby.data.mediaResolutionLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

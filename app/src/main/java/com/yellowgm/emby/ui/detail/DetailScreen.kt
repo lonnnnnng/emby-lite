@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.key
@@ -96,6 +97,7 @@ import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.data.preferredVersion
 import com.yellowgm.emby.data.preferredLanguageTrack
+import com.yellowgm.emby.data.mediaResolutionLabel
 import com.yellowgm.emby.data.toTrackOption
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.data.isEmbeddedPgs
@@ -627,7 +629,7 @@ private fun DetailContent(
     val season = if (item.type == "Series") selectedSeriesSeason else seasons.firstOrNull()
     var selectedEpisodeId by rememberSaveable(item.id, season?.id, preferredEpisodeId) { mutableStateOf<String?>(null) }
     val visibleEpisodes = if (episodic) children else emptyList()
-    var episodeGridExpanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    var episodeDisplayMode by rememberSaveable(item.id) { mutableStateOf(EpisodeDisplayMode.STRIP) }
     val target = when {
         item.isPlayable -> item
         episodic -> visibleEpisodes.firstOrNull { it.id == selectedEpisodeId }
@@ -782,9 +784,10 @@ private fun DetailContent(
                         seasons = seasons,
                         selected = season,
                         count = if (episodesLoading || episodesError != null) season?.count else visibleEpisodes.size,
-                        episodeGridExpanded = episodeGridExpanded,
+                        displayMode = episodeDisplayMode,
+                        episodesAvailable = !episodesLoading && episodesError == null && visibleEpisodes.isNotEmpty(),
                         onSelect = onSelectSeriesSeason,
-                        onToggleEpisodeGrid = { episodeGridExpanded = !episodeGridExpanded },
+                        onCycleDisplayMode = { episodeDisplayMode = nextEpisodeDisplayMode(episodeDisplayMode) },
                     )
                 }
                 when {
@@ -799,7 +802,7 @@ private fun DetailContent(
                         EpisodeSelectorContent(
                             episodes = visibleEpisodes,
                             selectedEpisodeId = target?.id,
-                            gridExpanded = episodeGridExpanded,
+                            displayMode = episodeDisplayMode,
                             repository = repository,
                             onSelectEpisode = { selectedEpisodeId = it.id },
                         )
@@ -1149,9 +1152,10 @@ private fun SeasonSelector(
     seasons: List<DetailSeason>,
     selected: DetailSeason?,
     count: Int?,
-    episodeGridExpanded: Boolean,
+    displayMode: EpisodeDisplayMode,
+    episodesAvailable: Boolean,
     onSelect: (DetailSeason) -> Unit,
-    onToggleEpisodeGrid: () -> Unit,
+    onCycleDisplayMode: () -> Unit,
 ) {
     var seasonMenuExpanded by remember(seasons, selected) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -1202,13 +1206,19 @@ private fun SeasonSelector(
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant,
         )
-        IconButton(
-            onClick = onToggleEpisodeGrid,
-            modifier = Modifier.semantics {
-                contentDescription = if (episodeGridExpanded) "收起集数选择器" else "展开集数选择器"
-            },
-        ) {
-            EpisodePickerIcon(episodeGridExpanded)
+        if (episodesAvailable) {
+            IconButton(
+                onClick = onCycleDisplayMode,
+                modifier = Modifier.semantics {
+                    contentDescription = when (displayMode) {
+                        EpisodeDisplayMode.STRIP -> "展开集数选择器"
+                        EpisodeDisplayMode.NUMBER_GRID -> "显示分集简介列表"
+                        EpisodeDisplayMode.DETAIL_LIST -> "收起分集列表"
+                    }
+                },
+            ) {
+                EpisodePickerIcon(displayMode)
+            }
         }
     }
 }
@@ -1220,32 +1230,46 @@ private fun seasonName(number: Int?): String = when (number) {
 }
 
 @Composable
-private fun EpisodePickerIcon(expanded: Boolean) {
+private fun EpisodePickerIcon(displayMode: EpisodeDisplayMode) {
     val color = MaterialTheme.colorScheme.onSurface
     androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
-        if (expanded) {
-            val lineHeight = 2.dp.toPx()
-            val lineGap = 4.dp.toPx()
-            repeat(3) { row ->
-                drawRect(
-                    color = color,
-                    topLeft = androidx.compose.ui.geometry.Offset(1.dp.toPx(), row * lineGap + 2.dp.toPx()),
-                    size = androidx.compose.ui.geometry.Size(size.width - 2.dp.toPx(), lineHeight),
-                )
+        when (displayMode) {
+            EpisodeDisplayMode.STRIP -> {
+                val cell = 5.dp.toPx()
+                val gap = 3.dp.toPx()
+                val start = (size.width - cell * 2 - gap) / 2f
+                repeat(2) { row ->
+                    repeat(2) { column ->
+                        drawRect(
+                            color = color,
+                            topLeft = androidx.compose.ui.geometry.Offset(
+                                start + column * (cell + gap), start + row * (cell + gap),
+                            ),
+                            size = androidx.compose.ui.geometry.Size(cell, cell),
+                        )
+                    }
+                }
             }
-        } else {
-            val cell = 5.dp.toPx()
-            val gap = 3.dp.toPx()
-            val start = (size.width - cell * 2 - gap) / 2f
-            repeat(2) { row ->
-                repeat(2) { column ->
+            EpisodeDisplayMode.NUMBER_GRID -> {
+                val lineHeight = 2.dp.toPx()
+                val lineGap = 4.dp.toPx()
+                repeat(3) { row ->
                     drawRect(
-                        color = color,
-                        topLeft = androidx.compose.ui.geometry.Offset(
-                            start + column * (cell + gap),
-                            start + row * (cell + gap),
-                        ),
-                        size = androidx.compose.ui.geometry.Size(cell, cell),
+                        color, androidx.compose.ui.geometry.Offset(1.dp.toPx(), row * lineGap + 2.dp.toPx()),
+                        androidx.compose.ui.geometry.Size(size.width - 2.dp.toPx(), lineHeight),
+                    )
+                }
+            }
+            EpisodeDisplayMode.DETAIL_LIST -> {
+                val left = 1.dp.toPx()
+                val gap = 2.dp.toPx()
+                val width = (size.width - left * 2 - gap * 2) / 3
+                repeat(3) { column ->
+                    drawRoundRect(
+                        color,
+                        androidx.compose.ui.geometry.Offset(left + column * (width + gap), 2.dp.toPx()),
+                        androidx.compose.ui.geometry.Size(width, size.height - 4.dp.toPx()),
+                        androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()),
                     )
                 }
             }
@@ -1257,35 +1281,132 @@ private fun EpisodePickerIcon(expanded: Boolean) {
 private fun EpisodeSelectorContent(
     episodes: List<EmbyItem>,
     selectedEpisodeId: String?,
-    gridExpanded: Boolean,
+    displayMode: EpisodeDisplayMode,
     repository: EmbyRepository,
     onSelectEpisode: (EmbyItem) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(episodes, selectedEpisodeId, gridExpanded) {
+    LaunchedEffect(episodes, selectedEpisodeId, displayMode) {
         // long：从网格选集后折叠回横滑列表时，将已选分集带回视口供用户核对。
-        if (!gridExpanded) {
+        if (displayMode == EpisodeDisplayMode.STRIP) {
             val selectedIndex = episodes.indexOfFirst { it.id == selectedEpisodeId }
             if (selectedIndex >= 0) listState.animateScrollToItem(selectedIndex)
         }
     }
-    if (gridExpanded) {
-        EpisodeNumberGrid(episodes, selectedEpisodeId, onSelectEpisode)
-    } else {
-        LazyRow(
+    when (displayMode) {
+        EpisodeDisplayMode.STRIP -> LazyRow(
             modifier = Modifier.fillMaxWidth(),
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(episodes, key = { it.id }) { episode ->
-                EpisodeCard(
-                    episode,
-                    repository,
-                    Modifier.width(166.dp),
-                    isPlayTarget = episode.id == selectedEpisodeId,
-                ) { onSelectEpisode(episode) }
+                EpisodeCard(episode, repository, Modifier.width(166.dp), isPlayTarget = episode.id == selectedEpisodeId) {
+                    onSelectEpisode(episode)
+                }
             }
+        }
+        EpisodeDisplayMode.NUMBER_GRID -> EpisodeNumberGrid(episodes, selectedEpisodeId, onSelectEpisode)
+        EpisodeDisplayMode.DETAIL_LIST -> EpisodeDetailGrid(episodes, selectedEpisodeId, repository, onSelectEpisode)
+    }
+}
+
+@Composable
+private fun EpisodeDetailGrid(
+    episodes: List<EmbyItem>,
+    selectedEpisodeId: String?,
+    repository: EmbyRepository,
+    onSelectEpisode: (EmbyItem) -> Unit,
+) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gridState = rememberLazyGridState()
+        val spacing = 8.dp
+        val minimumCardWidth = 104.dp
+        val availableWidth = maxWidth - 32.dp
+        val columns = ((availableWidth + spacing) / (minimumCardWidth + spacing)).toInt().coerceAtLeast(1)
+        val rows = (episodes.size + columns - 1) / columns
+        val rowHeight = 184.dp
+        val gridHeight = rowHeight * rows + spacing * (rows - 1).coerceAtLeast(0)
+        val viewportHeight = gridHeight.coerceAtMost(480.dp)
+        LaunchedEffect(episodes, selectedEpisodeId) {
+            // long：选集后将对应卡片带入列表视口，同时保留季标题和详情页头部供用户确认上下文。
+            val selectedIndex = episodes.indexOfFirst { it.id == selectedEpisodeId }
+            if (selectedIndex >= 0) gridState.animateScrollToItem(selectedIndex)
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minimumCardWidth),
+            state = gridState,
+            modifier = Modifier.fillMaxWidth().height(viewportHeight).padding(horizontal = 16.dp),
+            userScrollEnabled = gridHeight > viewportHeight,
+            contentPadding = PaddingValues(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            items(episodes, key = { it.id }) { episode ->
+                EpisodeDetailCard(
+                    item = episode,
+                    repository = repository,
+                    selected = episode.id == selectedEpisodeId,
+                    onClick = { onSelectEpisode(episode) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeDetailCard(
+    item: EmbyItem,
+    repository: EmbyRepository,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().height(184.dp).clickable(
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "选择 ${item.indexNumber?.let { "第 ${it} 集 " }.orEmpty()}${item.name}",
+            onClick = onClick,
+        ),
+    ) {
+        val shape = RoundedCornerShape(8.dp)
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(shape)
+                .then(if (selected) Modifier.border(2.dp, colors.onSurface, shape) else Modifier),
+        ) {
+            MediaCover(item, repository.previewImageUrl(item, 300), Modifier.fillMaxSize())
+            when {
+                item.userData?.played == true -> Text(
+                    "✓",
+                    Modifier.align(Alignment.TopEnd).padding(4.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+                (item.userData?.playbackPositionTicks ?: 0L) > 0L -> Box(
+                    Modifier.align(Alignment.TopEnd).padding(7.dp).size(7.dp)
+                        .clip(CircleShape).background(colors.tertiary),
+                )
+            }
+        }
+        Text(
+            listOfNotNull(item.indexNumber?.toString(), item.name).joinToString(". "),
+            Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (selected) colors.primary else colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        item.overview?.takeIf(String::isNotBlank)?.let { overview ->
+            Text(
+                overview,
+                Modifier.padding(top = 2.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                color = colors.onSurfaceVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
