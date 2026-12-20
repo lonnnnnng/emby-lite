@@ -33,7 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun LoginScreen(repository: EmbyRepository, onOpenDownloads: () -> Unit) {
+fun LoginScreen(repository: EmbyRepository) {
     val accounts by repository.accounts.collectAsStateWithLifecycle()
     val busy by repository.busy.collectAsStateWithLifecycle()
     val authError by repository.authError.collectAsStateWithLifecycle()
@@ -101,8 +101,6 @@ fun LoginScreen(repository: EmbyRepository, onOpenDownloads: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(if (showForm) "登录你的 Emby 服务器" else "选择已保存的账号，继续观看", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = onOpenDownloads) { Text("下载") }
-
             if (!showForm && accounts.isNotEmpty()) {
                 AccountPicker(accounts, connecting, authError, accountRecoveryAvailable,
                     onRecoverAccounts = { confirmRecovery = true },

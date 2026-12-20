@@ -1052,6 +1052,8 @@ class EmbyRepository(
         // long：人物页必须使用带 PersonIds 的过滤请求；失败时向页面暴露错误，避免把全库作品误当成演员作品。
         api.personItems(requireSession(), personId, limit)
 
+    suspend fun personDetails(personId: String): EmbyItem = api.personDetails(requireSession(), personId)
+
     suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
         api.similar(requireSession(), itemId, limit)
 

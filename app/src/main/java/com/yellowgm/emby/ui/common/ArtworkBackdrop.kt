@@ -193,7 +193,7 @@ internal fun ArtworkTitle(title: String, logoUrl: String?, logoHeight: Dp, modif
     }
 }
 
-private fun sampleArtworkTone(source: Bitmap): Color? {
+internal fun sampleArtworkTone(source: Bitmap): Color? {
     val side = 32
     val sample = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
     val pixels = IntArray(side * side)

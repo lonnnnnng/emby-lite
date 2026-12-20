@@ -97,12 +97,26 @@ private class BrowseViewModel : ViewModel() {
     // long：返回首页时先按原高度排版，避免只有加载提示的短列表把纵向位置和各库横排进度重置。
     var state by mutableStateOf(BrowseUiState())
     var refresh by mutableIntStateOf(0)
+    var recommendationRetry by mutableIntStateOf(0)
+    private val requestTracker = BrowseRequestTracker()
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
     private val previewLocks = mutableMapOf<String, Mutex>()
     // long：从详情返回时列表可能已经滚过头图，保留本账号已取过的颜色供原位置使用。
     val artworkTones = mutableStateMapOf<String, Color?>()
+
+    fun shouldLoadHome(key: HomeRequestKey): Boolean = requestTracker.shouldLoadHome(key)
+
+    fun markHomeAttempted(key: HomeRequestKey) = requestTracker.markHomeAttempted(key)
+
+    fun shouldLoadCarousel(key: HomeCarouselRequestKey): Boolean = requestTracker.shouldLoadCarousel(key)
+
+    fun markCarouselAttempted(key: HomeCarouselRequestKey) = requestTracker.markCarouselAttempted(key)
+
+    fun retryRecommendations() {
+        recommendationRetry++
+    }
 
     private data class Preview(val items: List<EmbyItem>, val revision: Int, val loadedAt: Long)
 
@@ -189,6 +203,7 @@ private class BrowseViewModel : ViewModel() {
 @Composable
 fun BrowseScreen(
     repository: EmbyRepository,
+    sessionGeneration: Int,
     onOpenLibrary: (id: String, title: String, type: String) -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
     onOpenServers: () -> Unit,
@@ -217,7 +232,7 @@ fun BrowseScreen(
         // long：首页快捷卡和分库预览应用同一份顺序与显隐，其他入口仍可访问全部媒体库。
         val homeLibraries = libraryLayout.arrange(state.libraries).filterNot { it.id in libraryLayout.hidden }
         val refresh = vm.refresh
-        var recommendationRetry by remember { mutableIntStateOf(0) }
+        val recommendationRetry = vm.recommendationRetry
         val listState = rememberLazyListState()
         val hasResume = state.layout.showResume && state.resume.isNotEmpty()
         val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
@@ -252,11 +267,15 @@ fun BrowseScreen(
         val selectedArtwork = featuredArt.getOrNull(carouselItemIndex(pager.currentPage, featuredArt.size))
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
 
-        LaunchedEffect(server, refresh, recommendationRetry, media.showHomeArtwork, carouselSource) {
+        val carouselRequest = HomeCarouselRequestKey(refresh, sessionGeneration, carouselSource, recommendationRetry)
+        LaunchedEffect(server, carouselRequest, media.showHomeArtwork) {
             if (server == null || !media.showHomeArtwork) return@LaunchedEffect
+            if (!vm.shouldLoadCarousel(carouselRequest)) return@LaunchedEffect
             // long：轮播和分库/续播独立请求，任何一侧失败时首页仍可展示另一侧。
             val result = optionalMedia { repository.homeCarousel(server, carouselSource) }
             currentCoroutineContext().ensureActive()
+            // long：失败状态留在当前页等待用户重试，切换底栏回来不会重复打同一轮失败请求。
+            vm.markCarouselAttempted(carouselRequest)
             val current = vm.state
             vm.state = current.copy(
                 recommendations = if (result.error != null && current.recommendationsSource == carouselSource) {
@@ -273,8 +292,10 @@ fun BrowseScreen(
             }
         }
 
-        LaunchedEffect(refresh) {
+        val homeRequest = HomeRequestKey(refresh, sessionGeneration)
+        LaunchedEffect(homeRequest) {
             if (server == null) return@LaunchedEffect
+            if (!vm.shouldLoadHome(homeRequest)) return@LaunchedEffect
             vm.cancelFeedRetries()
             vm.state = vm.state.copy(loading = true, error = null)
             try {
@@ -305,10 +326,13 @@ fun BrowseScreen(
                     )
                 }
                 vm.updateHome(home)
+                vm.markHomeAttempted(homeRequest)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 vm.state = vm.state.copy(loading = false, error = error.userMessage())
+                // long：首页失败后保留显式错误与重试入口，底栏往返不应自动重复同一轮请求。
+                vm.markHomeAttempted(homeRequest)
             }
         }
 
@@ -355,7 +379,7 @@ fun BrowseScreen(
                                 FeedStatus(
                                     loading = false,
                                     error = state.recommendationsError,
-                                    onRetry = { recommendationRetry++ },
+                                    onRetry = { vm.retryRecommendations() },
                                 )
                             }
                         }

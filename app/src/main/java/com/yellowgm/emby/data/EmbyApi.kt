@@ -634,6 +634,13 @@ class EmbyApi(
         return decode(request, QueryResult.serializer())
     }
 
+    suspend fun personDetails(session: Session, personId: String): EmbyItem = item(
+        session = session,
+        itemId = personId,
+        // long：人物资料页要读取生日和出生地，独立字段请求避免影响常规影片详情的负载。
+        fields = "Overview,ProviderIds,ExternalUrls,PremiereDate,BirthDate,BirthPlace,ProductionLocations",
+    )
+
     suspend fun similar(session: Session, itemId: String, limit: Int = 12): QueryResult {
         val request = Request.Builder()
             .url(

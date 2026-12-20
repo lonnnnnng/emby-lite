@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -162,6 +163,16 @@ internal fun EmbyNavHost(
     val activeRoute = backStack?.destination?.route
     val session by repository.session.collectAsStateWithLifecycle()
     val media by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val sessionIdentity = session?.let { "${it.serverId}\u001f${it.serverUrl}\u001f${it.userId}" }
+    var observedSessionIdentity by remember { mutableStateOf(sessionIdentity) }
+    var sessionGeneration by remember { mutableIntStateOf(0) }
+    LaunchedEffect(sessionIdentity) {
+        if (observedSessionIdentity != sessionIdentity) {
+            // long：账号切换可能发生在首页离开组合期间，代数变化让旧账号首页恢复时重新校准数据。
+            observedSessionIdentity = sessionIdentity
+            sessionGeneration++
+        }
+    }
     val startRoute = rememberSaveable { if (session == null) Routes.LOGIN else media.startupPage.route() }
     var tabRoot by rememberSaveable { mutableStateOf(startRoute) }
     val selectTab: (String) -> Unit = remember(navController) { { navController.selectTab(it, tabRoot) } }
@@ -196,7 +207,7 @@ internal fun EmbyNavHost(
     }
 
     Box(Modifier.fillMaxSize()) {
-        AppDestinations(navController, repository, downloads, startRoute, selectTab)
+        AppDestinations(navController, repository, downloads, startRoute, selectTab, sessionGeneration)
         RootTabBar(activeRoute, selectTab)
     }
 }
@@ -208,6 +219,7 @@ private fun AppDestinations(
     downloads: OfflineDownloads,
     startRoute: String,
     selectTab: (String) -> Unit,
+    sessionGeneration: Int,
 ) {
     val transition = LocalAppearance.current.transition
     val openDetail: (EmbyItem) -> Unit = { item ->
@@ -239,7 +251,7 @@ private fun AppDestinations(
     ) {
         composable(Routes.LOGIN) {
             val ready by repository.ready.collectAsStateWithLifecycle()
-            if (ready) LoginScreen(repository) { navController.navigate(Routes.downloads()) }
+            if (ready) LoginScreen(repository)
             else Column(
                 Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -250,6 +262,7 @@ private fun AppDestinations(
         composable(Routes.BROWSE) {
             BrowseScreen(
                 repository = repository,
+                sessionGeneration = sessionGeneration,
                 onOpenLibrary = { id, title, type ->
                     navController.navigate(Routes.library(id, title, type))
                 },
@@ -375,7 +388,6 @@ private fun AppDestinations(
                 personName = name,
                 onBack = { navController.popBackStack() },
                 onOpenDetail = openDetail,
-                onPlay = { id, title -> navController.navigate(Routes.player(id, title)) },
             )
         }
         composable(
