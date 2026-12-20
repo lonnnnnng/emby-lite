@@ -119,9 +119,18 @@ private class BrowseViewModel : ViewModel() {
         recommendationRetry++
     }
 
-    private data class Preview(val items: List<EmbyItem>, val revision: Int, val loadedAt: Long)
+    private data class Preview(
+        val items: List<EmbyItem>?,
+        val error: String?,
+        val revision: Int,
+        val loadedAt: Long,
+    )
+
+    private var previewPreloadJob: Job? = null
 
     fun previewItems(id: String): List<EmbyItem>? = previews[id]?.items
+
+    fun previewFailed(id: String): Boolean = previews[id]?.error != null
 
     suspend fun loadPreview(repository: EmbyRepository, library: EmbyItem, revision: Int, retry: Boolean) {
         previewLocks.getOrPut(library.id) { Mutex() }.withLock {
@@ -130,10 +139,39 @@ private class BrowseViewModel : ViewModel() {
             if (!retry && cached != null && cached.revision == revision &&
                 SystemClock.elapsedRealtime() - cached.loadedAt < 60_000L
             ) return@withLock
-            val items = repository.libraryPreview(library.id)
-            currentCoroutineContext().ensureActive()
-            previews[library.id] = Preview(items, revision, SystemClock.elapsedRealtime())
+            try {
+                val items = repository.libraryPreview(library.id)
+                currentCoroutineContext().ensureActive()
+                previews[library.id] = Preview(items, null, revision, SystemClock.elapsedRealtime())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // long：预取和可见行共享错误结果，避免同一库失败后两个入口连续重复请求。
+                previews[library.id] = Preview(
+                    items = cached?.items,
+                    error = failure.userMessage(),
+                    revision = revision,
+                    loadedAt = SystemClock.elapsedRealtime(),
+                )
+            }
         }
+    }
+
+    fun preloadPreviews(repository: EmbyRepository, libraries: List<EmbyItem>, revision: Int) {
+        previewPreloadJob?.cancel()
+        // long：首页首屏的核心区块不等待海报，但各媒体库最新内容在同一轮并发预取。
+        previewPreloadJob = viewModelScope.launch {
+            coroutineScope {
+                libraries.forEach { library ->
+                    launch { loadPreview(repository, library, revision, retry = false) }
+                }
+            }
+        }
+    }
+
+    fun cancelPreviewPreload() {
+        previewPreloadJob?.cancel()
+        previewPreloadJob = null
     }
 
     fun updateHome(home: BrowseUiState) {
@@ -157,7 +195,7 @@ private class BrowseViewModel : ViewModel() {
         state = state.copy(resumeLoading = true, resumeError = null)
         resumeRetryJob = viewModelScope.launch {
             try {
-                val items = repository.resume(limit = 16).items
+                val items = repository.resume(limit = 50).items
                 val current = state
                 val resumedSeries = if (current.layout.showResume) items.mapNotNull { it.seriesId }.toSet() else emptySet()
                 state = current.copy(
@@ -179,7 +217,7 @@ private class BrowseViewModel : ViewModel() {
         state = state.copy(nextUpLoading = true, nextUpError = null)
         nextUpRetryJob = viewModelScope.launch {
             try {
-                val items = repository.nextUp(limit = 12).items
+                val items = repository.nextUp(limit = 30).items
                 val current = state
                 val resumedSeries = if (current.layout.showResume) {
                     current.resume.mapNotNull { it.seriesId }.toSet()
@@ -234,6 +272,14 @@ fun BrowseScreen(
         val homeLibraries = libraryLayout.arrange(state.libraries).filterNot { it.id in libraryLayout.hidden }
         val refresh = vm.refresh
         val recommendationRetry = vm.recommendationRetry
+        val previewLibraryIds = homeLibraries.map { it.id }
+        LaunchedEffect(refresh, sessionGeneration, state.loading, state.layout.showLatest, previewLibraryIds) {
+            if (state.loading || !state.layout.showLatest) {
+                vm.cancelPreviewPreload()
+                return@LaunchedEffect
+            }
+            vm.preloadPreviews(repository, homeLibraries, refresh)
+        }
         val listState = rememberLazyListState()
         val hasResume = state.layout.showResume && state.resume.isNotEmpty()
         val hasNext = state.layout.showNextUp && state.nextUp.isNotEmpty()
@@ -302,8 +348,8 @@ fun BrowseScreen(
             try {
                 val home = coroutineScope {
                     val libraries = async { repository.views(server) }
-                    val resume = async { optionalMedia { repository.resume(limit = 16).items } }
-                    val nextUp = async { optionalMedia { repository.nextUp(limit = 12).items } }
+                    val resume = async { optionalMedia { repository.resume(limit = 50).items } }
+                    val nextUp = async { optionalMedia { repository.nextUp(limit = 30).items } }
                     val layout = repository.homeLayout()
                     val libraryItems = libraries.await()
                     val resumeResult = resume.await()
@@ -899,19 +945,12 @@ private fun LibraryPreview(
 ) {
     val media by repository.mediaPreferences.collectAsStateWithLifecycle()
     val refresh = vm.refresh
-    var failed by remember(library.id) { mutableStateOf(false) }
     var retry by remember(library.id) { mutableIntStateOf(0) }
     LaunchedEffect(library.id, refresh, retry) {
-        failed = false
-        try {
-            vm.loadPreview(repository, library, refresh, retry > 0)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failed = true
-        }
+        vm.loadPreview(repository, library, refresh, retry > 0)
     }
     val items = vm.previewItems(library.id)
+    val failed = vm.previewFailed(library.id)
     // long：成功返回的空库继续保留入口卡片，省略没有可浏览内容的最新入库横排。
     if (items?.isEmpty() == true && !failed) return
     val posterWidth = 116.dp * media.posterSizeMultiplier

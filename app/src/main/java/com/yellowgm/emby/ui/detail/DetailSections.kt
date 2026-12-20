@@ -108,6 +108,21 @@ internal fun DetailSimilarSection(items: List<EmbyItem>, repository: EmbyReposit
 }
 
 @Composable
+internal fun DetailCollectionsSection(items: List<EmbyItem>, repository: EmbyRepository, onOpen: (EmbyItem) -> Unit) {
+    DetailShelf("所属合集") {
+        items(items, key = { it.id }) { collection ->
+            PosterCard(
+                item = collection,
+                posterUrl = repository.posterUrl(collection, maxHeight = 400),
+                width = 112.dp,
+                catalog = true,
+                onClick = { onOpen(collection) },
+            )
+        }
+    }
+}
+
+@Composable
 internal fun DetailStudiosSection(studios: List<String>) {
     DetailShelf("工作室") {
         items(studios, key = { it }) { studio ->

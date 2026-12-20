@@ -970,9 +970,9 @@ class EmbyRepository(
         return if (resumeMs > durationMs * 0.95) 0 else resumeMs
     }
 
-    suspend fun resume(limit: Int = 16): QueryResult = api.resume(requireSession(), limit)
+    suspend fun resume(limit: Int = 50): QueryResult = api.resume(requireSession(), limit)
 
-    suspend fun nextUp(limit: Int = 12): QueryResult = api.nextUp(requireSession(), limit)
+    suspend fun nextUp(limit: Int = 30): QueryResult = api.nextUp(requireSession(), limit)
 
     /** Primary image for a person (cast avatar). */
     fun personImageUrl(
@@ -1087,8 +1087,11 @@ class EmbyRepository(
 
     suspend fun personDetails(personId: String): EmbyItem = api.personDetails(requireSession(), personId)
 
-    suspend fun similar(itemId: String, limit: Int = 12): QueryResult =
+    suspend fun similar(itemId: String, limit: Int = 20): QueryResult =
         api.similar(requireSession(), itemId, limit)
+
+    suspend fun boxSetsContaining(itemId: String): List<EmbyItem> =
+        api.boxSetsContaining(requireSession(), itemId).items
 
     suspend fun item(itemId: String, session: Session = requireSession()): EmbyItem = api.item(session, itemId)
 

@@ -272,7 +272,8 @@ class EmbyApi(
             "Recursive" to "true",
             "StartIndex" to "0",
             "Limit" to "20",
-            "Fields" to "Overview,Genres,CommunityRating,ProductionYear,OfficialRating",
+            // long：轮播卡片与 Hills 首页需要评分、年份、封面比例和媒体 ID，缓存结果也供外链与下载能力读取。
+            "Fields" to "ProductionYear,PrimaryImageAspectRatio,CommunityRating,Overview,OfficialRating,Genres,ProviderIds,CanDownload",
             "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
             "ImageTypeLimit" to "1",
             "ImageTypes" to "Primary,Backdrop",
@@ -281,24 +282,25 @@ class EmbyApi(
 
     suspend fun latest(session: Session, parentId: String, limit: Int = 20): List<EmbyItem> {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items/Latest",
-                    "ParentId" to parentId,
-                    "limit" to limit.toString(),
-                    "Fields" to "ProductionYear,Status,CommunityRating,SeriesInfo",
-                    "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
-                    "ImageTypeLimit" to "1",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(latestUrl(session, parentId, limit))
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, ListSerializer(EmbyItem.serializer()))
     }
+
+    internal fun latestUrl(session: Session, parentId: String, limit: Int = 20) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items/Latest",
+        "ParentId" to parentId,
+        "limit" to limit.toString(),
+        "ImageTypeLimit" to "1",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        // long：媒体库预览卡片要同时显示年份、评分与海报，条目还需保留下载和外部识别字段。
+        "Fields" to "ProductionYear,EndDate,Status,PrimaryImageAspectRatio,CommunityRating,RecursiveItemCount,ProviderIds,CanDelete,Path,CanDownload",
+        "api_key" to session.token,
+    )
 
     suspend fun items(
         session: Session,
@@ -464,45 +466,51 @@ class EmbyApi(
     }
 
     /** Server-side "continue watching": more accurate than filtering playback positions. */
-    suspend fun resume(session: Session, limit: Int = 16): QueryResult {
+    suspend fun resume(session: Session, limit: Int = 50): QueryResult {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items/Resume",
-                    "MediaTypes" to "Video",
-                    "Limit" to limit.toString(),
-                    "Recursive" to "true",
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo,Genres,CommunityRating,ProductionYear",
-                    "EnableImageTypes" to "Primary,Thumb,Backdrop",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(resumeUrl(session, limit))
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
 
+    internal fun resumeUrl(session: Session, limit: Int = 50) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items/Resume",
+        "Fields" to "ProductionYear,EndDate,Status,ProviderIds,CanDelete,Path,CanDownload,Overview,RunTimeTicks,SeriesInfo,Genres,CommunityRating",
+        "ImageTypeLimit" to "1",
+        "MediaTypes" to "Video",
+        "Limit" to limit.toString(),
+        "StartIndex" to "0",
+        "api_key" to session.token,
+    ).newBuilder()
+        // long：Emby 将空 ParentId 作为首页续播范围提示，通用 URL 构造器会过滤空参数，需在此保留。
+        .addQueryParameter("ParentId", "")
+        .build()
+
     /** Next episode to watch for every in-progress series. */
-    suspend fun nextUp(session: Session, limit: Int = 12, seriesId: String? = null): QueryResult {
+    suspend fun nextUp(session: Session, limit: Int = 30, seriesId: String? = null): QueryResult {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Shows/NextUp",
-                    "UserId" to session.userId,
-                    "SeriesId" to seriesId,
-                    "Limit" to limit.toString(),
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
-                    "EnableImageTypes" to "Primary,Thumb,Backdrop",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(nextUpUrl(session, limit, seriesId))
             .tag(Session::class.java, session)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
+
+    internal fun nextUpUrl(session: Session, limit: Int = 30, seriesId: String? = null) = url(
+        session.serverUrl,
+        "/Shows/NextUp",
+        "UserId" to session.userId,
+        "SeriesId" to seriesId,
+        "Fields" to "ProductionYear,Width,Height,ProviderIds,Overview,ParentId,People,CommunityRating,Chapters,CanDelete,Path,CanDownload,DateCreated,RunTimeTicks,SeriesInfo",
+        "EnableResumable" to "false",
+        "Limit" to limit.toString(),
+        "StartIndex" to "0",
+        "EnableImageTypes" to "Primary,Thumb,Backdrop",
+        "ImageTypeLimit" to "1",
+        "api_key" to session.token,
+    )
 
     /** Items similar to the given one, used by the detail screen. */
     /** Trailers, theme songs and featurettes shown under the detail screen. */
@@ -677,22 +685,50 @@ class EmbyApi(
         "api_key" to session.token,
     )
 
-    suspend fun similar(session: Session, itemId: String, limit: Int = 12): QueryResult {
+    suspend fun similar(session: Session, itemId: String, limit: Int = 20): QueryResult {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Items/$itemId/Similar",
-                    "UserId" to session.userId,
-                    "Limit" to limit.toString(),
-                    "Fields" to "Overview,RunTimeTicks,ProductionYear,Status",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(similarUrl(session, itemId, limit))
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
+
+    internal fun similarUrl(session: Session, itemId: String, limit: Int = 20) = url(
+        session.serverUrl,
+        "/Items/$itemId/Similar",
+        "UserId" to session.userId,
+        "Fields" to "ProductionYear,EndDate,Status,CommunityRating,PrimaryImageAspectRatio,RecursiveItemCount,ProviderIds,CanDelete,Path,CanDownload,Overview,RunTimeTicks",
+        "Limit" to limit.toString(),
+        "ImageTypeLimit" to "1",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "api_key" to session.token,
+    )
+
+    suspend fun boxSetsContaining(session: Session, itemId: String): QueryResult {
+        val request = Request.Builder()
+            .url(boxSetsContainingUrl(session, itemId))
+            .tag(Session::class.java, session)
+            .header("X-Emby-Token", session.token)
+            .get()
+            .build()
+        return decode(request, QueryResult.serializer())
+    }
+
+    internal fun boxSetsContainingUrl(session: Session, itemId: String) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items",
+        "Recursive" to "true",
+        "Fields" to "ProductionYear,EndDate,Status,PrimaryImageAspectRatio,CommunityRating,RecursiveItemCount,ProviderIds,CanDelete,Path,CanDownload,Trickplay",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        "Limit" to "20",
+        "StartIndex" to "0",
+        "SortBy" to "SortName",
+        "SortOrder" to "Ascending",
+        "IncludeItemTypes" to "BoxSet",
+        "ListItemIds" to itemId,
+        "api_key" to session.token,
+    )
 
     suspend fun favorites(session: Session, limit: Int = 200): QueryResult {
         val request = Request.Builder()
@@ -736,11 +772,7 @@ class EmbyApi(
 
     suspend fun seasons(session: Session, seriesId: String, bounded: Boolean = false): List<EmbyItem> {
         val request = Request.Builder()
-            .url(url(session.serverUrl, "/Shows/$seriesId/Seasons",
-                "UserId" to session.userId,
-                "Fields" to "RecursiveItemCount",
-                "EnableImages" to "false",
-            ))
+            .url(seasonsUrl(session, seriesId))
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
@@ -748,21 +780,19 @@ class EmbyApi(
         return decode(request, QueryResult.serializer(), bounded).items
     }
 
+    internal fun seasonsUrl(session: Session, seriesId: String) = url(
+        session.serverUrl,
+        "/Shows/$seriesId/Seasons",
+        "UserId" to session.userId,
+        "Fields" to "PrimaryImageAspectRatio,RecursiveItemCount,ProviderIds,ExternalUrls,CanDelete,Path",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        "api_key" to session.token,
+    )
+
     suspend fun episodes(session: Session, seriesId: String, startIndex: Int = 0, limit: Int = 300, seasonId: String? = null, bounded: Boolean = false): QueryResult {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Shows/$seriesId/Episodes",
-                    "UserId" to session.userId,
-                    "SeasonId" to seasonId,
-                    "StartIndex" to startIndex.toString(),
-                    "Limit" to limit.toString(),
-                    "Fields" to "Overview,RunTimeTicks,SeriesInfo",
-                    "EnableImageTypes" to "Primary",
-                    "api_key" to session.token,
-                ),
-            )
+            .url(episodesUrl(session, seriesId, startIndex, limit, seasonId))
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
@@ -770,28 +800,54 @@ class EmbyApi(
         return decode(request, QueryResult.serializer(), bounded)
     }
 
+    internal fun episodesUrl(
+        session: Session,
+        seriesId: String,
+        startIndex: Int = 0,
+        limit: Int = 300,
+        seasonId: String? = null,
+    ) = url(
+        session.serverUrl,
+        "/Shows/$seriesId/Episodes",
+        "UserId" to session.userId,
+        "SeasonId" to seasonId,
+        "Fields" to "ProductionYear,Overview,Chapters,Width,Height,ProviderIds,ParentId,People,CommunityRating,CanDelete,Path,CanDownload,DateCreated,Trickplay,RunTimeTicks,SeriesInfo",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        // long：长季仍按分页游标完整读取，不让单次请求上限截断季末剧集。
+        "StartIndex" to startIndex.toString(),
+        "Limit" to limit.toString(),
+        "api_key" to session.token,
+    )
+
     suspend fun item(
         session: Session,
         itemId: String,
         // long：详情页一次读取所需字段，多版本统计可只请求媒体源。
-        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload,CanDelete",
+        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload,CanDelete,Trickplay",
         bounded: Boolean = false,
     ): EmbyItem {
         val request = Request.Builder()
-            .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items/$itemId",
-                    "Fields" to fields,
-                    "api_key" to session.token,
-                ),
-            )
+            .url(itemUrl(session, itemId, fields))
             .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, EmbyItem.serializer(), bounded)
     }
+
+    internal fun itemUrl(
+        session: Session,
+        itemId: String,
+        fields: String = "Overview,RunTimeTicks,SeriesInfo,People,Studios,ExternalUrls,ProviderIds,Taglines,OfficialRating,CommunityRating,MediaSources,Chapters,Genres,Status,PremiereDate,DateCreated,CanDownload,CanDelete,Trickplay",
+    ) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items/$itemId",
+        "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
+        "ImageTypeLimit" to "1",
+        "Fields" to fields,
+        "api_key" to session.token,
+    )
 
     internal fun originalDownloadRequest(session: Session, itemId: String, sourceId: String): Request {
         // long：合并版本需要同时指定详情条目和片源 ID，只传条目会下载默认版本。

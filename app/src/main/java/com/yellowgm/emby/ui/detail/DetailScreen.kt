@@ -164,6 +164,7 @@ internal class DetailViewModel(
         val episodesLoading: Boolean = false,
         val episodesError: String? = null,
         val similar: List<EmbyItem> = emptyList(),
+        val collections: List<EmbyItem> = emptyList(),
         val attachments: List<com.yellowgm.emby.data.MediaAttachment> = emptyList(),
         val pendingActions: Set<DetailAction> = emptySet(),
         val hiddenResumeItemIds: Set<String> = emptySet(),
@@ -321,7 +322,23 @@ internal class DetailViewModel(
         detailJob = viewModelScope.launch {
             try {
                 val session = repository.requireSession()
+                // long：条目读取不必等待相似内容和附加媒体，三个已知路径先并发请求缩短详情首屏等待。
+                launch {
+                    val similar = optional { repository.similar(itemId, limit = 20) }
+                    state.value = state.value.copy(similar = similar?.items.orEmpty().distinctBy { it.id })
+                }
+                launch {
+                    val extras = optional { repository.attachments(itemId) }
+                    state.value = state.value.copy(
+                        attachments = extras.orEmpty().filterNot { it.id.isNullOrBlank() }.distinctBy { it.id },
+                    )
+                }
                 val item = repository.item(itemId, session)
+                if (item.type == "Movie" || item.type == "Series") launch {
+                    val collections = optional { repository.boxSetsContaining(itemId) }
+                    // long：合集归属只对电影和整剧显示，避免对每集都重复扫描合集关系。
+                    state.value = state.value.copy(collections = collections.orEmpty().distinctBy { it.id })
+                }
                 val children = when (item.type) {
                     "Season" -> repository.allItems(
                         parentId = item.id,
@@ -334,17 +351,19 @@ internal class DetailViewModel(
                     ).items
                     else -> emptyList()
                 }
-                state.value = UiState(loading = false, item = item, children = children, episodesLoading = item.type == "Series")
+                state.value = state.value.copy(
+                    loading = false,
+                    error = null,
+                    item = item,
+                    children = children,
+                    seasons = emptyList(),
+                    selectedSeason = null,
+                    initialEpisodeId = null,
+                    episodesLoading = item.type == "Series",
+                    episodesError = null,
+                )
                 // long：头图和简介先展示，选集加载失败仍可浏览详情和独立返回的推荐。
                 if (item.type == "Series") launch { loadSeasonDirectory(session) }
-                launch {
-                    val similar = optional { repository.similar(itemId, limit = 12) }
-                    state.value = state.value.copy(similar = similar?.items.orEmpty().distinctBy { it.id })
-                }
-                launch {
-                    val extras = optional { repository.attachments(itemId) }
-                    state.value = state.value.copy(attachments = extras.orEmpty().filterNot { it.id.isNullOrBlank() }.distinctBy { it.id })
-                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -527,6 +546,7 @@ fun DetailScreen(
                     onSelectSeriesSeason = vm::selectSeason,
                     onRetryEpisodes = vm::retryEpisodes,
                     similar = state.similar,
+                    collections = state.collections,
                     attachments = state.attachments,
                     pendingActions = state.pendingActions,
                     hiddenResumeItemIds = state.hiddenResumeItemIds,
@@ -567,6 +587,7 @@ private fun DetailContent(
     onSelectSeriesSeason: (DetailSeason) -> Unit,
     onRetryEpisodes: () -> Unit,
     similar: List<EmbyItem>,
+    collections: List<EmbyItem>,
     attachments: List<com.yellowgm.emby.data.MediaAttachment>,
     pendingActions: Set<DetailViewModel.DetailAction>,
     hiddenResumeItemIds: Set<String>,
@@ -801,6 +822,10 @@ private fun DetailContent(
                     }
                 }
             }
+        }
+
+        if (collections.isNotEmpty()) {
+            item(key = "collections") { DetailCollectionsSection(collections, repository, onOpenDetail) }
         }
 
         if (detailGallery.isNotEmpty()) {
