@@ -121,6 +121,19 @@ internal fun TrackOption.menuLabel(): String {
     return if (default) "$label (默认)" else label
 }
 
+internal fun List<TrackOption>.menuLabels(): Map<Int, String> {
+    // long：常见单轨无需暴露 Emby 内部索引，只有同名轨道才追加索引，便于用户区分重复音轨或字幕。
+    val labels = associate { track ->
+        track.index to track.label.replace(Regex(""" \[\d+]$"""), "")
+    }
+    val duplicateCounts = labels.values.groupingBy { it }.eachCount()
+    return associate { track ->
+        val base = labels.getValue(track.index)
+        val label = track.copy(label = base).menuLabel()
+        track.index to if ((duplicateCounts[base] ?: 0) > 1) "$label [${track.index}]" else label
+    }
+}
+
 @Composable
 internal fun TrackPanelContent(
     modifier: Modifier,
@@ -141,6 +154,8 @@ internal fun TrackPanelContent(
     onClose: () -> Unit,
 ) {
     var secondary by remember(panel) { mutableStateOf(false) }
+    val audioLabels = remember(plan.audioTracks) { plan.audioTracks.menuLabels() }
+    val subtitleLabels = remember(plan.subtitleTracks) { plan.subtitleTracks.menuLabels() }
     BackHandler(secondary) { secondary = false }
     PlayerMenu(modifier, panel to secondary, width = if (panel == TrackPanel.AUDIO) 210.dp else 192.dp) {
         when (panel) {
@@ -153,9 +168,9 @@ internal fun TrackPanelContent(
                     .padding(vertical = 10.dp), color = if (audioDelayMs == 0) Color.White.copy(.38f) else Color.White,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontSize = 13.sp)
             } else {
-                MenuChoice("关闭", selectedAudio == null) { onAudio(null) }
+                TrackMenuChoice("关闭", selectedAudio == null) { onAudio(null) }
                 plan.audioTracks.forEach { track ->
-                    MenuChoice(track.menuLabel(), selectedAudio == track.index) { onAudio(track.index) }
+                    TrackMenuChoice(audioLabels[track.index] ?: track.menuLabel(), selectedAudio == track.index) { onAudio(track.index) }
                 }
                 MenuDivider()
                 MenuAction("音画同步", { MenuGlyph(MenuIcon.CLOCK, it) }, next = true) { secondary = true }
@@ -164,16 +179,16 @@ internal fun TrackPanelContent(
                 MenuBack("添加字幕") { secondary = false }
                 MenuAction("本地导入", { MenuGlyph(MenuIcon.FILE, it) }, onClick = onAddSubtitleFile)
             } else {
-                MenuChoice("关闭", selectedSubtitle == null && !localSubtitleSelected) { onSubtitle(null) }
-                if (localSubtitleSelected) MenuChoice("本地字幕文件", true, onClick = onClose)
+                TrackMenuChoice("关闭", selectedSubtitle == null && !localSubtitleSelected) { onSubtitle(null) }
+                if (localSubtitleSelected) TrackMenuChoice("本地字幕文件", true, onClick = onClose)
                 plan.subtitleTracks.forEach { track ->
                     val supported = track.index in plan.subtitleUrls || track.index in availableEmbeddedSubtitles
                     val label = when {
-                        supported -> track.menuLabel()
+                        supported -> subtitleLabels[track.index] ?: track.menuLabel()
                         track.isPgs -> "${track.label}（需 MKV 直连且可解码）"
                         else -> "${track.label}（暂不支持）"
                     }
-                    MenuChoice(label, track.index == selectedSubtitle, supported) { onSubtitle(track.index) }
+                    TrackMenuChoice(label, track.index == selectedSubtitle, supported) { onSubtitle(track.index) }
                 }
                 MenuDivider()
                 MenuAction("添加字幕", { Icon(Icons.Filled.Add, null, Modifier.size(18.dp), tint = it) }, next = true) {

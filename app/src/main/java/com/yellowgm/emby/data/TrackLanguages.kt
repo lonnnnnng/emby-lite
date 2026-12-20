@@ -37,3 +37,15 @@ internal fun languageMatch(preferred: String, actual: String?): Int {
 internal fun <T> preferredLanguageTrack(tracks: Iterable<T>, preferred: String, language: (T) -> String?): T? =
     tracks.maxByOrNull { languageMatch(preferred, language(it)) }
         ?.takeIf { languageMatch(preferred, language(it)) > 0 }
+
+internal fun defaultSubtitleTrackIndex(
+    tracks: Iterable<TrackOption>,
+    preferredLanguage: String,
+    serverDefaultIndex: Int?,
+): Int? {
+    val available = tracks.toList()
+    // long：字幕菜单和 Emby 协商采用同一顺序，先满足语言偏好，再匹配服务端索引，最后回退轨道默认标记。
+    return preferredLanguageTrack(available, preferredLanguage, TrackOption::language)?.index
+        ?: serverDefaultIndex?.takeIf { index -> available.any { it.index == index } }
+        ?: available.firstOrNull { it.isDefault }?.index
+}

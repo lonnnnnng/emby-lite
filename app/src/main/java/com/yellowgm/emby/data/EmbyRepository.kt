@@ -1282,8 +1282,7 @@ class EmbyRepository(
             val defaultSubtitle = if (subtitleStreamIndex != null) {
                 selectableSubtitles.firstOrNull { it.index == subtitleStreamIndex }?.index
             } else {
-                preferredLanguageTrack(selectableSubtitles, prefs.subtitleLanguage, TrackOption::language)?.index
-                    ?: selectableSubtitles.firstOrNull { it.index == source.defaultSubtitleStreamIndex }?.index
+                defaultSubtitleTrackIndex(selectableSubtitles, prefs.subtitleLanguage, source.defaultSubtitleStreamIndex)
             }
 
             val itemChapters = item.chapters.takeIf { item.mediaSources.isEmpty() || item.mediaSources.first().id == source.id }

@@ -3,6 +3,7 @@ package com.yellowgm.emby.ui.detail
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EpisodeDestination
 import com.yellowgm.emby.data.UserItemData
+import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.ui.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,6 +42,41 @@ class EpisodeSelectionTest {
     fun movieAndStandaloneEpisodeOpenTheirOwnDetails() {
         assertEquals("detail/movie", Routes.detail(EmbyItem(id = "movie", type = "Movie")))
         assertEquals("detail/single", Routes.detail(EmbyItem(id = "single", type = "Episode")))
+    }
+
+    @Test
+    fun playerRouteCarriesTheChosenMediaSourceAndTracks() {
+        assertEquals(
+            "player/item-1?title=Test%20Movie&restart=false&sourceId=source-2&audioIndex=2&subtitleIndex=4",
+            Routes.player("item-1", "Test Movie", "source-2", audioIndex = 2, subtitleIndex = 4),
+        )
+        assertEquals(
+            "player/item-1?title=Test%20Movie&restart=false&audioDisabled=true",
+            Routes.player("item-1", "Test Movie", audioDisabled = true),
+        )
+        assertEquals(
+            "player/item-1?title=Test%20Movie&restart=false&subtitleDisabled=true",
+            Routes.player("item-1", "Test Movie", subtitleDisabled = true),
+        )
+        assertEquals(
+            "player/item-1?title=Test%20Movie&restart=true&sourceId=source-2&audioIndex=2&subtitleDisabled=true",
+            Routes.player("item-1", "Test Movie", "source-2", restart = true,
+                audioIndex = 2, subtitleDisabled = true),
+        )
+    }
+
+    @Test
+    fun detailSubtitleChoiceMatchesLanguageAndServerPlaybackDefaults() {
+        val tracks = listOf(
+            TrackOption(2, "English", language = "eng", isDefault = true),
+            TrackOption(4, "中文", language = "chi"),
+        )
+        assertEquals(4, detailDefaultSubtitleIndex(tracks, "zh", 2))
+        assertEquals(2, detailDefaultSubtitleIndex(tracks, "", 2))
+        assertEquals(2, detailDefaultSubtitleIndex(tracks, "", null))
+        assertEquals(2, detailDefaultSubtitleIndex(tracks, "", -1))
+        assertNull(detailDefaultSubtitleIndex(emptyList(), "zh", 4))
+        assertNull(detailDefaultSubtitleIndex(listOf(TrackOption(5, "Optional", language = "eng")), "", null))
     }
 
     @Test

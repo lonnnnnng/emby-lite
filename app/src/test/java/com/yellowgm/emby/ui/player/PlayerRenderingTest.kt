@@ -76,4 +76,16 @@ class PlayerRenderingTest {
         assertEquals("国语（默认）", audio.copy(label = "国语（默认）").menuLabel())
         assertEquals("国语 [3]", audio.copy(label = "国语 [3]", isDefault = false).menuLabel())
     }
+
+    @Test
+    fun trackChoiceLabelsHideInternalIndicesUnlessNamesAreDuplicated() {
+        val single = listOf(TrackOption(3, "Chinese (默认 MOV_TEXT) [3]", isDefault = true))
+        assertEquals(mapOf(3 to "Chinese (默认 MOV_TEXT)"), single.menuLabels())
+
+        val duplicates = listOf(
+            TrackOption(3, "国语 [3]"),
+            TrackOption(4, "国语 [4]"),
+        )
+        assertEquals(mapOf(3 to "国语 [3]", 4 to "国语 [4]"), duplicates.menuLabels())
+    }
 }

@@ -51,6 +51,10 @@ internal class PlayerViewModel(
     private var sourceId: String? = null,
     private val offlineDownloads: OfflineDownloads? = null,
     restart: Boolean = false,
+    private val initialAudioIndex: Int? = null,
+    private val initialSubtitleIndex: Int? = null,
+    private val initialAudioDisabled: Boolean = false,
+    private val initialSubtitleDisabled: Boolean = false,
 ) : ViewModel() {
 
     // long：从头播放仅覆盖进入时的这一集，正常续播和后续切集仍使用各自进度。
@@ -86,7 +90,9 @@ internal class PlayerViewModel(
         val canPlayNextEpisode: Boolean = false,
     )
 
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(
+        UiState(selectedAudioIndex = initialAudioIndex, selectedSubtitleIndex = initialSubtitleIndex),
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var item: EmbyItem? = null
@@ -99,6 +105,8 @@ internal class PlayerViewModel(
     private var activeCache: PrefetchedEpisode? = null
     private var playbackLoop: Job? = null
     private var switchingEpisode = false
+    private var audioSelectionDisabled = initialAudioDisabled
+    private var subtitleSelectionDisabled = initialSubtitleDisabled
     private var preloadAttempted = false
     private var preloadJob: Job? = null
     private var nextPreparedId = Long.MIN_VALUE
@@ -203,7 +211,7 @@ internal class PlayerViewModel(
                 val detail = item ?: repository.item(itemId, session).also { item = it }
                 diagnostics.record("协商播放 转码=$forceTranscode")
                 if (change == null) loadEpisodeQueue(detail, session)
-                val plan = repository.resolvePlayback(
+                val resolvedPlan = repository.resolvePlayback(
                     item = detail,
                     forceTranscode = forceTranscode,
                     audioStreamIndex = audioIndex,
@@ -215,6 +223,10 @@ internal class PlayerViewModel(
                     session = session,
                     mediaSourceId = _state.value.plan?.takeIf { it.itemId == detail.id }?.mediaSourceId ?: sourceId,
                 )
+                // long：关闭选择属于当前集，直连失败重协商也必须保留，切到下一集才重新应用字幕偏好。
+                val plan = if (change == null && subtitleSelectionDisabled) {
+                    resolvedPlan.copy(defaultSubtitleIndex = null)
+                } else resolvedPlan
                 // long：切换中旧流继续播放，等服务器返回后再读取实际进度，避免回跳到点菜单的时刻。
                 val readyPlan = if (change != null) {
                     plan.copy(startPositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L,
@@ -425,6 +437,8 @@ internal class PlayerViewModel(
         cancelPreload()
         itemId = episode.id
         restartPlayback = false
+        audioSelectionDisabled = false
+        subtitleSelectionDisabled = false
         item = prepared?.episode
         sourceId = null
         forceTranscodeNext = repository.shouldForceTranscode()
@@ -464,6 +478,8 @@ internal class PlayerViewModel(
         pending = null
         val (handle, cache) = prepared
         val change = prepared.replacement
+        val disableAudioOnOpen = change?.let { audioOutputDisabledAfterStreamChange(it.audio, it.audioDisabled) }
+            ?: audioSelectionDisabled
         val previous = _state.value.player
         val wasPlaying = previous?.playWhenReady
         val speed = previous?.playbackParameters?.speed
@@ -476,22 +492,28 @@ internal class PlayerViewModel(
             _state.value = _state.value.copy(loading = false, error = error.userMessage())
             return
         }
+        if (change != null) {
+            audioSelectionDisabled = disableAudioOnOpen
+            subtitleSelectionDisabled = change.subtitle == null && change.localSubtitle == null
+        }
         activeCache?.discard()
         activeCache = cache
         cancelPreload()
         preloadAttempted = false
         switchingEpisode = false
         startedHandleId = null
-        if (audioOnly || change != null) {
+        if (audioOnly || change != null || disableAudioOnOpen) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,
-                    change?.let { audioOutputDisabledAfterStreamChange(it.audio, it.audioDisabled) } ?: false).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disableAudioOnOpen).build()
         }
         if (change != null) forceTranscodeNext = handle.plan.transcode
         _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle,
             player = player, notice = null, bitrateMbps = change?.bitrate,
-            selectedAudioIndex = change?.audio, selectedSubtitleIndex = change?.subtitle)
+            // long：初次开播后保留已解析的轨道，回退转码才能继续协商同一条音轨和字幕。
+            selectedAudioIndex = (if (change != null) change.audio else initialAudioIndex(handle.plan))
+                .takeUnless { disableAudioOnOpen },
+            selectedSubtitleIndex = if (change != null) change.subtitle else handle.plan.defaultSubtitleIndex)
         val prefs = repository.playbackPrefs.value
         val savedSpeed = prefs.lastSpeed.takeIf { prefs.rememberSpeed && it.isFinite() } ?: 1f
         player.setPlaybackSpeed((if (change != null && speed != null) speed else savedSpeed).coerceIn(0.1f, 8f))

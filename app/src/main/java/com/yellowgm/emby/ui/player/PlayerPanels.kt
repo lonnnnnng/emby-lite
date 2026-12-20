@@ -106,6 +106,22 @@ internal fun MenuChoice(title: String, selected: Boolean, enabled: Boolean = tru
 }
 
 @Composable
+internal fun TrackMenuChoice(title: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    // long：轨道名与选中底色在同一行呈现，避免勾选图标挤窄长语言标签并增加视觉噪声。
+    val color = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(.48f)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (selected) highlight else Color.Transparent)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, color = color)
+    }
+}
+
+@Composable
 internal fun MenuAction(
     title: String,
     icon: @Composable (Color) -> Unit,

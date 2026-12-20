@@ -91,10 +91,14 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.EmbyException
 import com.yellowgm.emby.data.MediaSource
+import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.UserItemData
 import com.yellowgm.emby.data.preferredVersion
+import com.yellowgm.emby.data.preferredLanguageTrack
+import com.yellowgm.emby.data.toTrackOption
 import com.yellowgm.emby.data.versionLabel
+import com.yellowgm.emby.data.isEmbeddedPgs
 import com.yellowgm.emby.ui.common.ArtPlaceholder
 import com.yellowgm.emby.ui.common.ArtworkTitle
 import com.yellowgm.emby.ui.common.ArtworkHero
@@ -102,8 +106,6 @@ import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.artworkBackdrop
 import com.yellowgm.emby.ui.common.ArtworkPageBackground
-import com.yellowgm.emby.ui.common.HillsChoiceRow
-import com.yellowgm.emby.ui.common.HillsGroup
 import com.yellowgm.emby.ui.theme.BackgroundStyle
 import com.yellowgm.emby.ui.theme.LocalAppearance
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -505,7 +507,7 @@ fun DetailScreen(
     preferredEpisodeId: String?,
     onBack: () -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
-    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean, audioIndex: Int?, subtitleIndex: Int?, audioDisabled: Boolean, subtitleDisabled: Boolean) -> Unit,
     onOpenPerson: (id: String, name: String, primaryImageTag: String?) -> Unit = { _, _, _ -> },
     onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)? = null,
@@ -593,7 +595,7 @@ private fun DetailContent(
     hiddenResumeItemIds: Set<String>,
     repository: EmbyRepository,
     onBack: () -> Unit,
-    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean) -> Unit,
+    onPlay: (id: String, title: String, sourceId: String?, restart: Boolean, audioIndex: Int?, subtitleIndex: Int?, audioDisabled: Boolean, subtitleDisabled: Boolean) -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
     onToggleFavorite: () -> Unit,
     onTogglePlayed: () -> Unit,
@@ -663,8 +665,36 @@ private fun DetailContent(
     var selectedSourceId by rememberSaveable(actionTarget?.id) { mutableStateOf<String?>(null) }
     val mediaSource = sources.firstOrNull { selectedSourceId != null && it.id == selectedSourceId }
         ?: sources.preferredVersion(playback.options.versionPreference)
+    val audioTracks = remember(mediaSource?.id, mediaSource?.mediaStreams) {
+        mediaSource?.mediaStreams.orEmpty().filter { it.type.equals("Audio", true) }
+            .mapIndexed { index, stream -> stream.toTrackOption(index + 1) }
+    }
+    val forceTranscode = repository.shouldForceTranscode()
+    val subtitleTracks = remember(mediaSource?.id, mediaSource?.mediaStreams, forceTranscode) {
+        mediaSource?.mediaStreams.orEmpty().filter { it.type.equals("Subtitle", true) }
+            .mapIndexed { index, stream -> stream.toTrackOption(index + 1) }
+            .filter { it.isText || it.isEmbeddedPgs(mediaSource?.container, forceTranscode, false) }
+    }
+    // long：音轨和字幕随片源各自索引，切换版本时重新按语言偏好选轨，避免把旧索引套到新文件。
+    var selectedAudioIndex by rememberSaveable(actionTarget?.id, mediaSource?.id) {
+        mutableStateOf(preferredLanguageTrack(audioTracks, playback.audioLanguage, TrackOption::language)?.index
+            ?: audioTracks.firstOrNull { it.isDefault }?.index ?: audioTracks.firstOrNull()?.index)
+    }
+    var selectedSubtitleIndex by rememberSaveable(actionTarget?.id, mediaSource?.id) {
+        mutableStateOf(detailDefaultSubtitleIndex(subtitleTracks, playback.subtitleLanguage,
+            mediaSource?.defaultSubtitleStreamIndex))
+    }
+    var selectedAudioDisabled by rememberSaveable(actionTarget?.id, mediaSource?.id) { mutableStateOf(false) }
+    var selectedSubtitleDisabled by rememberSaveable(actionTarget?.id, mediaSource?.id) { mutableStateOf(false) }
     val playTarget: (String, String) -> Unit = { id, title ->
-        onPlay(id, title, selectedSourceId?.takeIf { id == actionTarget?.id && mediaSource?.id == it }, false)
+        onPlay(
+            // long：轨道索引属于当前片源，即使未手动切换版本也要固定源 ID，避免播放协商改选另一个文件。
+            id, title, mediaSource?.id?.takeIf { id == actionTarget?.id }, false,
+            selectedAudioIndex.takeIf { id == actionTarget?.id },
+            selectedSubtitleIndex.takeIf { id == actionTarget?.id },
+            selectedAudioDisabled && id == actionTarget?.id,
+            selectedSubtitleDisabled && id == actionTarget?.id,
+        )
     }
     var menu by remember(item.id) { mutableStateOf<DetailMenuTarget?>(null) }
     var cast by remember(item.id) { mutableStateOf<DetailCastSession?>(null) }
@@ -673,7 +703,13 @@ private fun DetailContent(
             repository = repository,
             selection = selection,
             onDismiss = { menu = null },
-            onRestart = { media, source -> onPlay(media.id, media.name, source?.id, true) },
+            onRestart = { media, source ->
+                val sameSelection = media.id == actionTarget?.id && source?.id == mediaSource?.id
+                // long：从头播放仅改变起播位置，当前片源的音轨、字幕和关闭选择仍需保留。
+                onPlay(media.id, media.name, source?.id, true,
+                    selectedAudioIndex.takeIf { sameSelection }, selectedSubtitleIndex.takeIf { sameSelection },
+                    selectedAudioDisabled && sameSelection, selectedSubtitleDisabled && sameSelection)
+            },
             onDownload = onDownload,
             onOpenCrossServer = onOpenCrossServer,
             onHideFromResume = onHideFromResume,
@@ -702,20 +738,21 @@ private fun DetailContent(
             DetailHeader(item, artwork, titleLogo,
                 onTone = { tone -> if (artwork != null) onArtworkTone(artwork, tone) },
                 onUnavailable = { episodeArtwork?.unavailable(it) })
-            val versions = sources.withIndex().filter { !it.value.id.isNullOrBlank() }
-            if (versions.size > 1 && mediaSource != null) {
-                Box(Modifier.padding(horizontal = 16.dp)) {
-                    HillsGroup {
-                        HillsChoiceRow("播放版本", mediaSource.versionLabel(sources.indexOf(mediaSource)),
-                            versions.map { it.value.versionLabel(it.index) }) { index ->
-                            selectedSourceId = versions[index].value.id
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
             DetailActions(
                 item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
+                audioTracks = audioTracks,
+                selectedAudioIndex = selectedAudioIndex,
+                onSelectAudio = {
+                    selectedAudioIndex = it
+                    selectedAudioDisabled = it == null
+                },
+                subtitleTracks = subtitleTracks,
+                selectedSubtitleIndex = selectedSubtitleIndex,
+                onSelectSubtitle = {
+                    selectedSubtitleIndex = it
+                    selectedSubtitleDisabled = it == null
+                },
+                onSelectSource = { selectedSourceId = it.id },
                 pendingActions = pendingActions,
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
@@ -859,7 +896,7 @@ private fun DetailContent(
                         name = attachment.name ?: "附加内容",
                         type = attachment.type ?: "Video",
                     ),
-                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null, false) } },
+                    onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null, false, null, null, false, false) } },
                 )
             }
         }
@@ -955,6 +992,13 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
+    audioTracks: List<TrackOption>,
+    selectedAudioIndex: Int?,
+    onSelectAudio: (Int?) -> Unit,
+    subtitleTracks: List<TrackOption>,
+    selectedSubtitleIndex: Int?,
+    onSelectSubtitle: (Int?) -> Unit,
+    onSelectSource: (MediaSource) -> Unit,
     pendingActions: Set<DetailViewModel.DetailAction>,
     episodesLoading: Boolean,
     episodesFailed: Boolean,
@@ -1048,6 +1092,11 @@ private fun DetailActions(
                     )
                 }
             }
+            if (source != null && source.id != null && target != null) {
+                VersionChoiceButton(target.mediaSources, source, onSelectSource)
+            }
+            AudioChoiceButton(audioTracks, selectedAudioIndex, onSelectAudio)
+            SubtitleChoiceButton(subtitleTracks, selectedSubtitleIndex, onSelectSubtitle)
             IconButton(onClick = onMore) {
                 Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
             }

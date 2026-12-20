@@ -167,11 +167,20 @@ internal fun PlayerScreen(
     onBack: () -> Unit,
     offlineDownloads: OfflineDownloads? = null,
     restart: Boolean = false,
+    audioIndex: Int? = null,
+    subtitleIndex: Int? = null,
+    audioDisabled: Boolean = false,
+    subtitleDisabled: Boolean = false,
 ) {
     val appContext = LocalContext.current.applicationContext
     val vm: PlayerViewModel = viewModel(
         key = "player-$itemId",
-        factory = viewModelFactory { initializer { PlayerViewModel(appContext, repository, itemId, sourceId, offlineDownloads, restart) } },
+        factory = viewModelFactory {
+            initializer {
+                PlayerViewModel(appContext, repository, itemId, sourceId, offlineDownloads, restart,
+                    audioIndex, subtitleIndex, audioDisabled, subtitleDisabled)
+            }
+        },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
@@ -352,16 +361,17 @@ private fun PlayerStage(
         subtitleDelayMs = prefs.subtitleDelayMs.coerceIn(-3000, 3000)
         rendering.subtitleDelayMs = subtitleDelayMs
     }
-    var audioOnly by remember { mutableStateOf(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes) }
-    var audioDisabled by remember { mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) }
-    var selectedAudio by remember(handle.id) { mutableStateOf(initialAudioIndex(plan)) }
+    var audioOnly by remember(player) { mutableStateOf(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes) }
+    var audioDisabled by remember(player) { mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) }
+    var selectedAudio by remember(handle.id) { mutableStateOf(initialAudioIndex(plan).takeUnless { audioDisabled }) }
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
     var availableTextTracks by remember(handle.id, player) { mutableStateOf(player.currentTracks.supportedTextTracks()) }
     val pgsTracks = remember(plan, availableTextTracks) { embeddedPgsTracks(plan, availableTextTracks) }
     val availableEmbeddedSubtitles = remember(plan, availableTextTracks, pgsTracks) {
-        pgsTracks.keys + if (plan.isOffline) plan.subtitleTracks.mapNotNull { track ->
+        // long：内嵌文本字幕和 PGS 都由本机解码，纳入可用集合后 HUD 才能准确反映首选字幕状态。
+        pgsTracks.keys + plan.subtitleTracks.mapNotNull { track ->
             track.index.takeIf { embeddedTextTrack(plan, availableTextTracks, it) != null }
-        } else emptyList()
+        }
     }
     val attachedServerSubtitleIndices = player.currentMediaItem?.localConfiguration?.subtitleConfigurations.orEmpty()
         .mapNotNull { configuration -> configuration.id?.removePrefix("emby-subtitle-")?.toIntOrNull() }.toSet()
