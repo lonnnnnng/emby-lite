@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -913,10 +914,17 @@ private fun LibraryPreview(
     val items = vm.previewItems(library.id)
     // long：成功返回的空库继续保留入口卡片，省略没有可浏览内容的最新入库横排。
     if (items?.isEmpty() == true && !failed) return
+    val posterWidth = 116.dp * media.posterSizeMultiplier
+    val density = LocalDensity.current
+    val titleLineHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+    val subtitleLineHeight = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+    // long：首页首屏先展示媒体库再取预览，按最终两行标题和副标题的高度预留卡片轨道，避免海报返回后把下方内容推走。
+    val previewTrackMinHeight = posterWidth / .68f + 7.dp + titleLineHeight * 2 + subtitleLineHeight
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         HomeHeading(library.name, onClick = onOpenLibrary)
         if (!items.isNullOrEmpty()) {
             LazyRow(
+                modifier = Modifier.heightIn(min = previewTrackMinHeight),
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -928,13 +936,62 @@ private fun LibraryPreview(
                     )
                 }
             }
+        } else if (!failed) {
+            LibraryPreviewSkeleton(posterWidth, previewTrackMinHeight, titleLineHeight)
+        } else {
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = previewTrackMinHeight).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "预览加载失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { retry++ }) { Text("重试") }
+                }
+            }
         }
-        when {
-            failed -> TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("预览加载失败，重试") }
-            items == null -> Text(
-                "正在加载预览…", Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    }
+}
+
+@Composable
+private fun LibraryPreviewSkeleton(
+    posterWidth: androidx.compose.ui.unit.Dp,
+    trackMinHeight: androidx.compose.ui.unit.Dp,
+    titleLineHeight: androidx.compose.ui.unit.Dp,
+) {
+    LazyRow(
+        modifier = Modifier.heightIn(min = trackMinHeight),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(4) { index ->
+            Column(Modifier.width(posterWidth).heightIn(min = trackMinHeight)) {
+                ImageSkeleton(
+                    Modifier.fillMaxWidth().aspectRatio(.68f).clip(RoundedCornerShape(12.dp)),
+                )
+                Spacer(Modifier.height(7.dp))
+                Box(Modifier.fillMaxWidth().height(titleLineHeight * 2)) {
+                    Column(
+                        Modifier.align(Alignment.CenterStart),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        ImageSkeleton(
+                            Modifier.fillMaxWidth(if (index % 2 == 0) .84f else .72f)
+                                .height(11.dp).clip(CircleShape),
+                        )
+                        ImageSkeleton(
+                            Modifier.fillMaxWidth(if (index % 2 == 0) .58f else .66f)
+                                .height(11.dp).clip(CircleShape),
+                        )
+                    }
+                }
+                ImageSkeleton(
+                    Modifier.fillMaxWidth(.48f).height(9.dp).clip(CircleShape),
+                )
+            }
         }
     }
 }
