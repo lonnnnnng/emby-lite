@@ -51,12 +51,25 @@ class ItemsCacheKeyTest {
     @Test
     fun facetSelectionsUseStableOrderAndDifferentServerSeparators() {
         val base = key("http://one", "user-a")
-        val facets = LibraryFacets(setOf("9", "2"), setOf("2026", "2024"), setOf("TV-PG", "TV-14"))
-        val reordered = LibraryFacets(setOf("2", "9"), setOf("2024", "2026"), setOf("TV-14", "TV-PG"))
+        val facets = LibraryFacets(
+            setOf("9", "2"), setOf("2026", "2024"), setOf("TV-PG", "TV-14"), setOf("studio-b", "studio-a"), setOf("Drama", "Sci-Fi"),
+        )
+        val reordered = LibraryFacets(
+            setOf("2", "9"), setOf("2024", "2026"), setOf("TV-14", "TV-PG"), setOf("studio-a", "studio-b"), setOf("Sci-Fi", "Drama"),
+        )
 
         assertNotEquals(base, base.copy(facets = facets))
         assertEquals(base.copy(facets = facets), base.copy(facets = reordered))
-        assertEquals(mapOf("GenreIds" to "2,9", "Years" to "2024,2026", "OfficialRatings" to "TV-14|TV-PG"),
+        assertEquals(mapOf(
+            "GenreIds" to "2,9", "Years" to "2024,2026", "OfficialRatings" to "TV-14|TV-PG",
+            "StudioIds" to "studio-a|studio-b", "Tags" to "Drama|Sci-Fi",
+        ),
             facets.queryParameters().toMap())
+    }
+
+    @Test
+    fun studioAndTagFacetsUseEmbyCollectionEndpoints() {
+        assertEquals("/Studios", LibraryFacet.STUDIO.path)
+        assertEquals("/Tags", LibraryFacet.TAG.path)
     }
 }

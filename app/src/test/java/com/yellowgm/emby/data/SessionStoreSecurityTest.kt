@@ -209,6 +209,7 @@ class SessionStoreSecurityTest {
         assertEquals(PlayerOptions(), old.options)
         val updated = old.copy(
             orientationMode = PlaybackOrientation.FULL_SENSOR.id,
+            subtitleDelayMs = 450,
             controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true),
             options = old.options.copy(autoSkipIntro = true, versionPreference = VersionPreference.HIGHEST,
                 subtitles = SubtitleAppearance(style = SubtitleStyle.OUTLINE, scalePercent = 125)),

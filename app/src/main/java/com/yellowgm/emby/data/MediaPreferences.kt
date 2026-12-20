@@ -47,6 +47,8 @@ data class MediaPreferences(
     val detailUsePoster: Boolean = false,
     val hideDetailGallery: Boolean = false,
     val imageQuality: ImageQuality = ImageQuality.HIGH,
+    /** long：图片磁盘与内存缓存按整库有效期清理，0 表示不自动清理。 */
+    val imageCacheTtlDays: Int = 7,
     val searchHistoryEnabled: Boolean = false,
     val episodeDestination: EpisodeDestination = EpisodeDestination.SERIES,
     val episodeArtwork: EpisodeArtwork = EpisodeArtwork.EPISODE,
@@ -67,6 +69,7 @@ data class LibraryViewPreference(
 
 enum class LibraryFacet(val title: String, internal val path: String) {
     GENRE("类型", "/Genres"), YEAR("年份", "/Years"), RATING("官方分级", "/OfficialRatings"),
+    STUDIO("工作室", "/Studios"), TAG("标签", "/Tags"),
 }
 
 @Serializable
@@ -74,19 +77,25 @@ data class LibraryFacets(
     val genreIds: Set<String> = emptySet(),
     val years: Set<String> = emptySet(),
     val ratings: Set<String> = emptySet(),
+    val studioIds: Set<String> = emptySet(),
+    val tags: Set<String> = emptySet(),
 ) {
-    val count: Int get() = genreIds.size + years.size + ratings.size
+    val count: Int get() = genreIds.size + years.size + ratings.size + studioIds.size + tags.size
 
     operator fun get(facet: LibraryFacet): Set<String> = when (facet) {
         LibraryFacet.GENRE -> genreIds
         LibraryFacet.YEAR -> years
         LibraryFacet.RATING -> ratings
+        LibraryFacet.STUDIO -> studioIds
+        LibraryFacet.TAG -> tags
     }
 
     fun with(facet: LibraryFacet, values: Set<String>): LibraryFacets = when (facet) {
         LibraryFacet.GENRE -> copy(genreIds = values)
         LibraryFacet.YEAR -> copy(years = values)
         LibraryFacet.RATING -> copy(ratings = values)
+        LibraryFacet.STUDIO -> copy(studioIds = values)
+        LibraryFacet.TAG -> copy(tags = values)
     }
 
     // long：Emby 的年份参数按逗号解析，分级按竖线解析。排序后同一组条件生成稳定的请求。
@@ -94,6 +103,8 @@ data class LibraryFacets(
         "GenreIds" to genreIds.encodedValues(","),
         "Years" to years.encodedValues(","),
         "OfficialRatings" to ratings.encodedValues("|"),
+        "StudioIds" to studioIds.encodedValues("|"),
+        "Tags" to tags.encodedValues("|"),
     )
 
     private fun Set<String>.encodedValues(separator: String): String? =

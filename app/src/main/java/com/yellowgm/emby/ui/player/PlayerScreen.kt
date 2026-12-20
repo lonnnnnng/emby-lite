@@ -346,7 +346,12 @@ private fun PlayerStage(
     var trackPanel by remember { mutableStateOf(TrackPanel.NONE) }
     val rendering = vm.rendering
     var audioDelayMs by remember { mutableIntStateOf(rendering.audioDelayMs) }
-    var subtitleDelayMs by remember { mutableIntStateOf(rendering.subtitleDelayMs) }
+    var subtitleDelayMs by remember(handle.id) { mutableIntStateOf(prefs.subtitleDelayMs) }
+    LaunchedEffect(handle.id, prefs.subtitleDelayMs) {
+        // long：切换播放项时同步全局偏好，避免上一部影片临时修改的时间校准泄漏到新片。
+        subtitleDelayMs = prefs.subtitleDelayMs.coerceIn(-3000, 3000)
+        rendering.subtitleDelayMs = subtitleDelayMs
+    }
     var audioOnly by remember { mutableStateOf(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes) }
     var audioDisabled by remember { mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) }
     var selectedAudio by remember(handle.id) { mutableStateOf(initialAudioIndex(plan)) }
@@ -691,9 +696,9 @@ private fun PlayerStage(
     LaunchedEffect(vm.timerDeadlineMs, morePanel) {
         if (!morePanel || timerMinutes == 0) return@LaunchedEffect
         while (true) {
-            val remaining = (vm.timerDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            timerRemainingMinutes = ((remaining + 59_999) / 60_000).toInt()
-            if (remaining == 0L) break
+            val now = SystemClock.elapsedRealtime()
+            timerRemainingMinutes = sleepTimerRemainingMinutes(vm.timerDeadlineMs, now)
+            if (sleepTimerExpired(vm.timerDeadlineMs, now)) break
             delay(1_000)
         }
     }
@@ -1607,6 +1612,7 @@ private fun PlayerStage(
                     delayMs = subtitleDelayMs, onDelay = {
                         subtitleDelayMs = it
                         rendering.subtitleDelayMs = it
+                        vm.updatePrefs { prefs -> prefs.copy(subtitleDelayMs = it.coerceIn(-3000, 3000)) }
                     }, onPrefs = vm::updatePrefs, onClose = ::closeDrawer,
                 )
                 TrackPanel.SKIP_SETTINGS -> SkipSettingsDrawer(drawerModifier, prefs, vm::updatePrefs, ::closeDrawer)

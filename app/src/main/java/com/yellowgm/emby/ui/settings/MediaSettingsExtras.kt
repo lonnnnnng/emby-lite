@@ -16,6 +16,7 @@ import coil3.SingletonImageLoader
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.SubtitleAppearance
 import com.yellowgm.emby.data.SubtitleStyle
+import com.yellowgm.emby.di.ImageCacheExpiryManager
 import com.yellowgm.emby.ui.common.HillsChoiceRow
 import com.yellowgm.emby.ui.common.HillsDivider
 import com.yellowgm.emby.ui.common.HillsGroup
@@ -25,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ImageCacheOptions() {
+internal fun ImageCacheOptions(repository: EmbyRepository, ttlDays: Int) {
     val context = LocalContext.current
     val loader = remember(context) { SingletonImageLoader.get(context) }
     val scope = rememberCoroutineScope()
@@ -35,7 +36,16 @@ internal fun ImageCacheOptions() {
     fun currentSizes() = (loader.diskCache?.size ?: 0L) to (loader.memoryCache?.size ?: 0L)
     LaunchedEffect(loader) { sizes = withContext(Dispatchers.IO) { currentSizes() } }
     HillsGroup {
+        val ttlOptions = listOf(1 to "1 天", 3 to "3 天", 7 to "7 天", 14 to "14 天", 30 to "30 天", 0 to "不自动过期")
+        HillsChoiceRow("缓存有效期", ttlOptions.firstOrNull { it.first == ttlDays }?.second ?: "7 天",
+            ttlOptions.map { it.second }) { index ->
+            val days = ttlOptions[index].first
+            repository.updateMediaPreferences { it.copy(imageCacheTtlDays = days) }
+        }
+        HillsDivider()
         Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Text("缓存到期后会自动清空图片内存和磁盘缓存。", Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val size = sizes
             val label = if (size == null) "正在统计占用…" else
                 "磁盘 ${Formatter.formatShortFileSize(context, size.first)} · 内存 ${Formatter.formatShortFileSize(context, size.second)}"
@@ -60,6 +70,7 @@ internal fun ImageCacheOptions() {
                         runCatching {
                             loader.memoryCache?.clear()
                             loader.diskCache?.clear()
+                            ImageCacheExpiryManager.markCacheCleared(context)
                             currentSizes()
                         }
                     }

@@ -38,5 +38,6 @@ class AppContainer(context: Context, scope: CoroutineScope) {
     private val store = SessionStore(applicationContext)
 
     val repository = EmbyRepository(api, store, scope, httpClient, sessionHolder)
+    private val imageCacheExpiryManager = ImageCacheExpiryManager(applicationContext, repository, scope)
     internal val downloads = OfflineDownloads(applicationContext, repository, api, httpClient, json, scope)
 }

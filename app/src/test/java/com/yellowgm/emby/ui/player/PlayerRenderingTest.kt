@@ -16,6 +16,16 @@ class PlayerRenderingTest {
     }
 
     @Test
+    fun sleepTimerRoundsRemainingTimeUpAndExpiresAtItsDeadline() {
+        assertEquals(2, sleepTimerRemainingMinutes(120_001L, 60_000L))
+        assertEquals(1, sleepTimerRemainingMinutes(120_000L, 60_000L))
+        assertEquals(0, sleepTimerRemainingMinutes(120_000L, 120_000L))
+        assertFalse(sleepTimerExpired(0L, 500L))
+        assertFalse(sleepTimerExpired(120_000L, 119_999L))
+        assertTrue(sleepTimerExpired(120_000L, 120_000L))
+    }
+
+    @Test
     fun subtitleSelectionNoOpsOnlyWhenTheTrackIsActuallyAvailableOrAttached() {
         assertTrue(subtitleSelectionAlreadyApplied(3, 3, false, setOf(3), emptySet()))
         assertTrue(subtitleSelectionAlreadyApplied(3, 3, false, emptySet(), setOf(3)))

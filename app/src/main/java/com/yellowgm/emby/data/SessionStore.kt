@@ -101,6 +101,8 @@ data class PlaybackPrefs(
     /** Empty = auto (container default). */
     val audioLanguage: String = "",
     val subtitleLanguage: String = "",
+    /** long：字幕时间校准值跨媒体保留，播放器同步抽屉仍以毫秒为单位修改。 */
+    val subtitleDelayMs: Int = 0,
     val skipIntro: Boolean = false,
     val introSeconds: Int = 90,
     val outroSeconds: Int = 90,
@@ -212,6 +214,7 @@ class SessionStore internal constructor(
         val PREF_LONG_PRESS_SPEED = stringPreferencesKey("pref_long_press_speed")
         val PREF_AUDIO_LANG = stringPreferencesKey("pref_audio_lang")
         val PREF_SUB_LANG = stringPreferencesKey("pref_sub_lang")
+        val PREF_SUBTITLE_DELAY_MS = stringPreferencesKey("pref_subtitle_delay_ms")
         val PREF_SKIP_INTRO = booleanPreferencesKey("pref_skip_intro")
         val PREF_INTRO_SECONDS = stringPreferencesKey("pref_intro_seconds")
         val PREF_OUTRO_SECONDS = stringPreferencesKey("pref_outro_seconds")
@@ -252,6 +255,7 @@ class SessionStore internal constructor(
             longPressSpeed = prefs[Keys.PREF_LONG_PRESS_SPEED]?.toFloatOrNull() ?: 2f,
             audioLanguage = prefs[Keys.PREF_AUDIO_LANG].orEmpty(),
             subtitleLanguage = prefs[Keys.PREF_SUB_LANG].orEmpty(),
+            subtitleDelayMs = prefs[Keys.PREF_SUBTITLE_DELAY_MS]?.toIntOrNull()?.coerceIn(-3000, 3000) ?: 0,
             skipIntro = prefs[Keys.PREF_SKIP_INTRO] ?: false,
             introSeconds = prefs[Keys.PREF_INTRO_SECONDS]?.toIntOrNull() ?: 90,
             outroSeconds = prefs[Keys.PREF_OUTRO_SECONDS]?.toIntOrNull() ?: 90,
@@ -273,6 +277,7 @@ class SessionStore internal constructor(
             p[Keys.PREF_LONG_PRESS_SPEED] = prefs.longPressSpeed.toString()
             p[Keys.PREF_AUDIO_LANG] = prefs.audioLanguage
             p[Keys.PREF_SUB_LANG] = prefs.subtitleLanguage
+            p[Keys.PREF_SUBTITLE_DELAY_MS] = prefs.subtitleDelayMs.coerceIn(-3000, 3000).toString()
             p[Keys.PREF_SKIP_INTRO] = prefs.skipIntro
             p[Keys.PREF_INTRO_SECONDS] = prefs.introSeconds.toString()
             p[Keys.PREF_OUTRO_SECONDS] = prefs.outroSeconds.toString()

@@ -549,7 +549,7 @@ internal class PlayerViewModel(
             while (!handle.isFinished) {
                 delay(1_000)
                 if (_state.value.handle !== handle || handle.isFinished) break
-                if (timerDeadlineMs > 0 && android.os.SystemClock.elapsedRealtime() >= timerDeadlineMs) {
+                if (sleepTimerExpired(timerDeadlineMs, android.os.SystemClock.elapsedRealtime())) {
                     setTimer(0)
                     player.pause()
                     _state.value = _state.value.copy(notice = "定时关闭已执行")

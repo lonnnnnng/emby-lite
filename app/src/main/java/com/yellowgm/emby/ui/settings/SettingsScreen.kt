@@ -358,7 +358,7 @@ private fun MediaOptions(repository: EmbyRepository) {
         }
     }
     HillsSectionTitle("图片缓存")
-    ImageCacheOptions()
+    ImageCacheOptions(repository, prefs.imageCacheTtlDays)
 }
 
 @Composable

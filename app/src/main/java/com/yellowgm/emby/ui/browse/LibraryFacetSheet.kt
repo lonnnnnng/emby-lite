@@ -53,7 +53,8 @@ internal fun LibraryFacetSheet(vm: LibraryViewModel, level: LibraryLevel, onDism
         try {
             // long：独立读取当前库的分面，单个请求失败时仍可使用其余筛选及媒体列表。
             options[facet] = vm.facetOptions(facet).mapNotNull { item ->
-                val value = if (facet == LibraryFacet.GENRE) item.id else item.name
+                // long：工作室和类型由 Emby 的稳定 ID 筛选，标签参数则必须使用标签名称。
+                val value = if (facet == LibraryFacet.GENRE || facet == LibraryFacet.STUDIO) item.id else item.name
                 if (value.isBlank() || item.name.isBlank()) null else value to item.name
             }.distinctBy { it.first }
         } catch (cancelled: CancellationException) {

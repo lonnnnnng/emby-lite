@@ -55,6 +55,13 @@ internal fun subtitleSelectionAlreadyApplied(
 
 internal fun renderTimeUs(positionUs: Long, offsetMs: Int): Long = positionUs + offsetMs * 1_000L
 
+internal fun sleepTimerExpired(deadlineMs: Long, nowMs: Long): Boolean = deadlineMs > 0L && nowMs >= deadlineMs
+
+internal fun sleepTimerRemainingMinutes(deadlineMs: Long, nowMs: Long): Int {
+    val remainingMs = (deadlineMs - nowMs).coerceAtLeast(0L)
+    return ((remainingMs + 59_999L) / 60_000L).toInt()
+}
+
 private class TimedRenderer(
     private val target: Renderer,
     private val offsetMs: () -> Int,
