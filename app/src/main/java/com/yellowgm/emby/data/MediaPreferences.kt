@@ -45,6 +45,8 @@ data class MediaPreferences(
     val posterScale: Float = 1f,
     val preferTitleLogo: Boolean = false,
     val detailUsePoster: Boolean = false,
+    // long：默认展示播放选择摘要，用户能在启动播放前直接核对当前片源与轨道。
+    val showCurrentVersionAndTracks: Boolean = true,
     val hideDetailGallery: Boolean = false,
     val imageQuality: ImageQuality = ImageQuality.HIGH,
     /** long：图片磁盘与内存缓存按整库有效期清理，0 表示不自动清理。 */

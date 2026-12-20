@@ -130,22 +130,22 @@ internal fun playbackPositionLabel(positionTicks: Long): String {
 }
 
 internal fun mediaFileSizeLabel(bytes: Long): String {
-    // long：Hills 的片源信息以 1024 进位并沿用 MB/GB 标签，保持 Emby 两端读数一致。
+    // long：片源大小从 MB 升级到 GB 时继续使用 1024 进位，避免版本列表在单位切换处偏大。
     val megabytes = bytes / (1_024.0 * 1_024)
-    return if (megabytes >= 1_000) {
-        String.format(Locale.US, "%.1f GB", megabytes / 1_000)
+    return if (megabytes >= 1_024) {
+        String.format(Locale.US, "%.1f GB", megabytes / 1_024)
     } else {
         String.format(Locale.US, "%.1f MB", megabytes)
     }
 }
 
 internal fun mediaBitrateLabel(bitsPerSecond: Long): String {
-    // long：码率按 1024² 换算，避免同一服务端片源在两个客户端显示不同数字。
+    // long：码率按 1024 换算并固定一位小数，与片源菜单的精度保持一致。
     val megabitsPerSecond = bitsPerSecond / (1_024.0 * 1_024)
     return if (megabitsPerSecond >= 1) {
         String.format(Locale.US, "%.1f Mbps", megabitsPerSecond)
     } else {
-        String.format(Locale.US, "%.0f Kbps", bitsPerSecond / 1_024.0)
+        String.format(Locale.US, "%.1f Kbps", bitsPerSecond / 1_024.0)
     }
 }
 
@@ -740,6 +740,7 @@ private fun DetailContent(
                 onUnavailable = { episodeArtwork?.unavailable(it) })
             DetailActions(
                 item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
+                showCurrentVersionAndTracks = media.showCurrentVersionAndTracks,
                 audioTracks = audioTracks,
                 selectedAudioIndex = selectedAudioIndex,
                 onSelectAudio = {
@@ -992,6 +993,7 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
+    showCurrentVersionAndTracks: Boolean,
     audioTracks: List<TrackOption>,
     selectedAudioIndex: Int?,
     onSelectAudio: (Int?) -> Unit,
@@ -1092,14 +1094,30 @@ private fun DetailActions(
                     )
                 }
             }
-            if (source != null && source.id != null && target != null) {
-                VersionChoiceButton(target.mediaSources, source, onSelectSource)
+            if (!showCurrentVersionAndTracks) {
+                if (source != null && source.id != null && target != null) {
+                    VersionChoiceButton(target.mediaSources, source, onSelectSource)
+                }
+                AudioChoiceButton(audioTracks, selectedAudioIndex, onSelectAudio)
+                SubtitleChoiceButton(subtitleTracks, selectedSubtitleIndex, onSelectSubtitle)
             }
-            AudioChoiceButton(audioTracks, selectedAudioIndex, onSelectAudio)
-            SubtitleChoiceButton(subtitleTracks, selectedSubtitleIndex, onSelectSubtitle)
             IconButton(onClick = onMore) {
                 Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
             }
+        }
+        if (showCurrentVersionAndTracks) {
+            DetailPlaybackChoiceGroup(
+                selectionKey = target?.id.orEmpty(),
+                sources = target?.mediaSources.orEmpty(),
+                selectedSource = source,
+                onSelectSource = onSelectSource,
+                audioTracks = audioTracks,
+                selectedAudioIndex = selectedAudioIndex,
+                onSelectAudio = onSelectAudio,
+                subtitleTracks = subtitleTracks,
+                selectedSubtitleIndex = selectedSubtitleIndex,
+                onSelectSubtitle = onSelectSubtitle,
+            )
         }
         item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             var expanded by rememberSaveable(item.id) { mutableStateOf(false) }

@@ -1,14 +1,22 @@
 package com.yellowgm.emby.ui.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -20,8 +28,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -42,21 +54,32 @@ internal fun detailDefaultSubtitleIndex(tracks: List<TrackOption>, language: Str
     // long：详情页与播放协商使用相同优先级，避免界面显示关闭而开播后启用服务器默认字幕。
     defaultSubtitleTrackIndex(tracks, language, serverDefault)
 
+private enum class DetailInlineChoice { VERSION, AUDIO, SUBTITLE }
+
 @Composable
 internal fun VersionChoiceButton(
     sources: List<MediaSource>,
     selectedSource: MediaSource,
     onSelect: (MediaSource) -> Unit,
+    inline: Boolean = false,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val choices = remember(sources) { sources.filter { !it.id.isNullOrBlank() } }
     if (choices.size < 2) return
     val currentIndex = choices.indexOfFirst { it.id == selectedSource.id }.coerceAtLeast(0)
-    var expanded by remember(selectedSource.id) { mutableStateOf(false) }
+    var localExpanded by remember(choices.map { it.id }, selectedSource.id) { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val setExpanded: (Boolean) -> Unit = { value ->
+        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+    }
     // long：版本项同时展示片源规格，让用户在启动播放前能区分同一集的不同编码文件。
     ChoiceIconAnchor(
         description = "播放版本，当前 ${selectedSource.versionLabel(currentIndex)}",
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
+        rowValue = selectedSource.versionLabel(currentIndex).takeIf { inline },
+        inline = inline,
+        expanded = isExpanded,
+        onExpandedChange = setExpanded,
         icon = { VersionGlyph(it) },
     ) {
         choices.forEachIndexed { index, source ->
@@ -74,7 +97,7 @@ internal fun VersionChoiceButton(
                     }
                 },
                 modifier = choiceItemModifier(selected),
-                onClick = { expanded = false; onSelect(source) },
+                onClick = { setExpanded(false); onSelect(source) },
             )
         }
     }
@@ -85,21 +108,30 @@ internal fun AudioChoiceButton(
     tracks: List<TrackOption>,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
+    inline: Boolean = false,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
     val labels = remember(tracks) { tracks.menuLabels() }
     val selectedLabel = labels[selectedIndex] ?: "关闭"
-    var expanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
+    var localExpanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val setExpanded: (Boolean) -> Unit = { value ->
+        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+    }
     ChoiceIconAnchor(
         description = "音轨，当前 $selectedLabel",
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
+        rowValue = selectedLabel.takeIf { inline },
+        inline = inline,
+        expanded = isExpanded,
+        onExpandedChange = setExpanded,
         icon = { AudioTrackGlyph(Modifier.size(19.dp), it) },
     ) {
-        TrackChoiceItem("关闭", selectedIndex == null) { expanded = false; onSelect(null) }
+        TrackChoiceItem("关闭", selectedIndex == null) { setExpanded(false); onSelect(null) }
         tracks.forEach { track ->
             TrackChoiceItem(labels[track.index] ?: track.label, track.index == selectedIndex) {
-                expanded = false
+                setExpanded(false)
                 onSelect(track.index)
             }
         }
@@ -111,21 +143,30 @@ internal fun SubtitleChoiceButton(
     tracks: List<TrackOption>,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
+    inline: Boolean = false,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
     val labels = remember(tracks) { tracks.menuLabels() }
     val selectedLabel = labels[selectedIndex] ?: "关闭"
-    var expanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
+    var localExpanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val setExpanded: (Boolean) -> Unit = { value ->
+        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+    }
     ChoiceIconAnchor(
         description = "字幕，当前 $selectedLabel",
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
+        rowValue = selectedLabel.takeIf { inline },
+        inline = inline,
+        expanded = isExpanded,
+        onExpandedChange = setExpanded,
         icon = { SubtitleGlyph(Modifier.size(20.dp), it) },
     ) {
-        TrackChoiceItem("关闭", selectedIndex == null) { expanded = false; onSelect(null) }
+        TrackChoiceItem("关闭", selectedIndex == null) { setExpanded(false); onSelect(null) }
         tracks.forEach { track ->
             TrackChoiceItem(labels[track.index] ?: track.label, track.index == selectedIndex) {
-                expanded = false
+                setExpanded(false)
                 onSelect(track.index)
             }
         }
@@ -133,31 +174,159 @@ internal fun SubtitleChoiceButton(
 }
 
 @Composable
+internal fun DetailPlaybackChoiceGroup(
+    selectionKey: String,
+    sources: List<MediaSource>,
+    selectedSource: MediaSource?,
+    onSelectSource: (MediaSource) -> Unit,
+    audioTracks: List<TrackOption>,
+    selectedAudioIndex: Int?,
+    onSelectAudio: (Int?) -> Unit,
+    subtitleTracks: List<TrackOption>,
+    selectedSubtitleIndex: Int?,
+    onSelectSubtitle: (Int?) -> Unit,
+) {
+    val choices = remember(sources) { sources.filter { !it.id.isNullOrBlank() } }
+    val hasVersions = selectedSource?.id != null && choices.size > 1
+    val hasAudio = audioTracks.isNotEmpty()
+    val hasSubtitles = subtitleTracks.isNotEmpty()
+    if (!hasVersions && !hasAudio && !hasSubtitles) return
+
+    var expandedChoice by remember(
+        selectionKey,
+        selectedSource?.id,
+        audioTracks.map { it.index },
+        subtitleTracks.map { it.index },
+    ) { mutableStateOf<DetailInlineChoice?>(null) }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(top = 4.dp)
+            .background(colors.surfaceContainer, RoundedCornerShape(10.dp)),
+    ) {
+        if (hasVersions) {
+            VersionChoiceButton(
+                sources = choices,
+                selectedSource = requireNotNull(selectedSource),
+                onSelect = onSelectSource,
+                inline = true,
+                expanded = expandedChoice == DetailInlineChoice.VERSION,
+                onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.VERSION else null },
+            )
+        }
+        if (hasAudio) {
+            if (hasVersions) ChoiceRowDivider()
+            AudioChoiceButton(
+                tracks = audioTracks,
+                selectedIndex = selectedAudioIndex,
+                onSelect = onSelectAudio,
+                inline = true,
+                expanded = expandedChoice == DetailInlineChoice.AUDIO,
+                onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.AUDIO else null },
+            )
+        }
+        if (hasSubtitles) {
+            if (hasVersions || hasAudio) ChoiceRowDivider()
+            SubtitleChoiceButton(
+                tracks = subtitleTracks,
+                selectedIndex = selectedSubtitleIndex,
+                onSelect = onSelectSubtitle,
+                inline = true,
+                expanded = expandedChoice == DetailInlineChoice.SUBTITLE,
+                onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.SUBTITLE else null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChoiceRowDivider() {
+    HorizontalDivider(
+        Modifier.padding(horizontal = 12.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+    )
+}
+
+@Composable
 private fun ChoiceIconAnchor(
     description: String,
+    rowValue: String?,
+    inline: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     icon: @Composable (Color) -> Unit,
     menu: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Box {
-        IconButton(
-            onClick = { onExpandedChange(!expanded) },
-            modifier = Modifier.size(44.dp).semantics { contentDescription = description },
-        ) {
-            icon(colors.onSurface)
+    Box(
+        if (inline) Modifier.fillMaxWidth() else Modifier,
+    ) {
+        if (inline) {
+            Box(
+                Modifier.fillMaxWidth().height(36.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .height(36.dp)
+                        .clickable(role = Role.Button) { onExpandedChange(!expanded) }
+                        .semantics { contentDescription = description }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    icon(colors.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        rowValue.orEmpty(),
+                        Modifier.weight(1f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ChoiceChevron(expanded, colors.onSurfaceVariant)
+                }
+                // long：详情页是可滚动的懒列表，菜单必须由独立 Popup 绘制，避免被简介或后续卡片裁切。
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { onExpandedChange(false) },
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    containerColor = colors.surfaceContainerHigh,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 4.dp,
+                    shape = RoundedCornerShape(9.dp),
+                    content = menu,
+                )
+            }
+        } else {
+            IconButton(
+                onClick = { onExpandedChange(!expanded) },
+                modifier = Modifier.size(44.dp).semantics { contentDescription = description },
+            ) {
+                icon(colors.onSurface)
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { onExpandedChange(false) },
+                modifier = Modifier.widthIn(min = 164.dp, max = 220.dp).heightIn(max = 360.dp),
+                containerColor = colors.surfaceContainer,
+                tonalElevation = 0.dp,
+                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(12.dp),
+                content = menu,
+            )
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { onExpandedChange(false) },
-            modifier = Modifier.widthIn(min = 164.dp, max = 220.dp).heightIn(max = 360.dp),
-            containerColor = colors.surfaceContainer,
-            tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
-            shape = RoundedCornerShape(12.dp),
-            content = menu,
-        )
+    }
+}
+
+@Composable
+private fun ChoiceChevron(expanded: Boolean, tint: Color) {
+    Canvas(Modifier.size(16.dp)) {
+        val offset = 2.dp.toPx()
+        val edgeY = if (expanded) center.y + offset else center.y - offset
+        val tipY = if (expanded) center.y - offset else center.y + offset
+        val halfWidth = 3.dp.toPx()
+        val stroke = 1.4.dp.toPx()
+        drawLine(tint, Offset(center.x - halfWidth, edgeY), Offset(center.x, tipY), stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(center.x, tipY), Offset(center.x + halfWidth, edgeY), stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -208,5 +377,5 @@ private fun versionDetails(source: MediaSource): String? {
         videoDescription,
         source.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
         source.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel),
-    ).joinToString(" · ").ifBlank { null }
+    ).joinToString(" / ").ifBlank { null }
 }

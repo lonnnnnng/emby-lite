@@ -53,14 +53,15 @@ internal fun mediaResolutionLabel(width: Int?, height: Int?): String? {
     val shortEdge = minOf(validWidth, validHeight)
     val longEdge = maxOf(validWidth, validHeight)
 
-    // long：按长短边识别常用清晰度，避免把单条边长直接误标成“1920p”。
+    // long：按常见片源的长边归入标准档位，兼容 960×538 与 720×404 这类压制尺寸。
     return when {
         longEdge >= 7680 || shortEdge >= 4320 -> "8K"
         longEdge >= 3840 || shortEdge >= 2160 -> "4K"
         longEdge >= 2880 -> "3K"
         longEdge >= 2000 || shortEdge >= 1440 -> "2K"
-        shortEdge >= 1080 -> "1080p"
-        shortEdge >= 720 -> "720p"
+        longEdge >= 1800 || shortEdge >= 1080 -> "1080p"
+        longEdge >= 960 || shortEdge >= 720 -> "720p"
+        longEdge >= 720 -> "480p"
         else -> "${shortEdge}p"
     }
 }

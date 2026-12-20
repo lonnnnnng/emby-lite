@@ -11,6 +11,8 @@ class DetailPresentationTest {
     @Test
     fun mediaResolutionUsesCommonLabelsAndIgnoresDimensionOrientation() {
         assertEquals("720p", mediaResolutionLabel(1280, 720))
+        assertEquals("720p", mediaResolutionLabel(960, 538))
+        assertEquals("480p", mediaResolutionLabel(720, 404))
         assertEquals("1080p", mediaResolutionLabel(1920, 1080))
         assertEquals("1080p", mediaResolutionLabel(1080, 1920))
         assertEquals("2K", mediaResolutionLabel(2560, 1440))

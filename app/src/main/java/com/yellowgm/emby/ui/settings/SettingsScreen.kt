@@ -339,6 +339,11 @@ private fun MediaOptions(repository: EmbyRepository) {
             update { it.copy(detailUsePoster = index == 1) }
         }
         HillsDivider()
+        HillsToggleRow("显示当前版本与轨道", prefs.showCurrentVersionAndTracks,
+            "开启后详情页将列出当前版本、音频和字幕") { enabled ->
+            update { it.copy(showCurrentVersionAndTracks = enabled) }
+        }
+        HillsDivider()
         HillsToggleRow("隐藏详情页相册", prefs.hideDetailGallery) { enabled -> update { it.copy(hideDetailGallery = enabled) } }
         HillsDivider()
         HillsChoiceRow("图片质量", prefs.imageQuality.title, ImageQuality.entries.map { it.title }) { index ->
