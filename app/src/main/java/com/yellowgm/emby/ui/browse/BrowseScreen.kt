@@ -101,11 +101,8 @@ private class BrowseViewModel : ViewModel() {
     var pullRefreshing by mutableStateOf(false)
     var recommendationRetry by mutableIntStateOf(0)
     private val requestTracker = BrowseRequestTracker()
-    private val startupGate = HomeStartupGate()
     private var activePullRefresh: HomeRequestKey? = null
     private var homeLayoutLoaded = false
-    var initialStartupDataReady by mutableStateOf(false)
-        private set
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
@@ -116,21 +113,6 @@ private class BrowseViewModel : ViewModel() {
     fun shouldLoadHome(key: HomeRequestKey): Boolean = requestTracker.shouldLoadHome(key)
 
     fun markHomeAttempted(key: HomeRequestKey) = requestTracker.markHomeAttempted(key)
-
-    fun beginStartupData(sessionGeneration: Int, required: Set<HomeStartupPart>) {
-        startupGate.begin(sessionGeneration, required)
-        initialStartupDataReady = startupGate.isReady
-    }
-
-    fun completeStartupData(sessionGeneration: Int, part: HomeStartupPart) {
-        startupGate.complete(sessionGeneration, part)
-        initialStartupDataReady = startupGate.isReady
-    }
-
-    fun failStartupData(sessionGeneration: Int) {
-        startupGate.fail(sessionGeneration)
-        initialStartupDataReady = startupGate.isReady
-    }
 
     fun refreshFromPull(sessionGeneration: Int) {
         refresh++
@@ -325,13 +307,6 @@ fun BrowseScreen(
         val showResumeSection = state.layout.showResume &&
             (hasResume || state.resumeLoading || state.resumeError != null)
         val carouselSource = media.homeCarouselSource
-        val startupRequiredParts = buildSet {
-            add(HomeStartupPart.LIBRARIES)
-            add(HomeStartupPart.RESUME)
-            add(HomeStartupPart.NEXT_UP)
-            add(HomeStartupPart.LAYOUT)
-            if (media.showHomeArtwork) add(HomeStartupPart.CAROUSEL)
-        }
         val showCarousel = media.showHomeArtwork && state.recommendationsSource == carouselSource
         val showRecommendationError = showCarousel && state.recommendationsError != null
         val showNextSection = state.layout.showNextUp &&
@@ -359,27 +334,10 @@ fun BrowseScreen(
         }
         val selectedArtwork = featuredArt.getOrNull(carouselItemIndex(pager.currentPage, featuredArt.size))
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
-        var initialHomePresented by remember(sessionGeneration) { mutableStateOf(false) }
-        var initialHeroArtworkReady by remember(sessionGeneration) { mutableStateOf<String?>(null) }
-        val initialArtwork = featuredArt.firstOrNull()
-        val carouselReady = !media.showHomeArtwork || state.recommendationsSource == carouselSource
-        val initialHeroReady = !media.showHomeArtwork || featured.isEmpty() || initialArtwork == null ||
-            initialHeroArtworkReady == initialArtwork
-        val initialContentReady = vm.initialStartupDataReady && carouselReady && initialHeroReady
-        LaunchedEffect(initialContentReady) {
-            if (initialContentReady) initialHomePresented = true
-        }
-        val showStartupSkeleton = shouldShowHomeStartupSkeleton(
-            alreadyPresented = initialHomePresented,
-            isPullRefreshing = vm.pullRefreshing,
-            initialContentReady = initialContentReady,
-        )
 
         val carouselRequest = HomeCarouselRequestKey(sessionGeneration, carouselSource, recommendationRetry)
         LaunchedEffect(server, carouselRequest, media.showHomeArtwork) {
-            if (server == null) return@LaunchedEffect
-            vm.beginStartupData(sessionGeneration, startupRequiredParts)
-            if (!media.showHomeArtwork) return@LaunchedEffect
+            if (server == null || !media.showHomeArtwork) return@LaunchedEffect
             if (!vm.shouldLoadCarousel(carouselRequest)) return@LaunchedEffect
             // long：轮播和分库/续播独立请求，任何一侧失败时首页仍可展示另一侧。
             val result = optionalMedia {
@@ -393,7 +351,6 @@ fun BrowseScreen(
                         recommendationsSource = carouselSource,
                         recommendationsError = null,
                     )
-                    vm.completeStartupData(sessionGeneration, HomeStartupPart.CAROUSEL)
                 }
             }
             currentCoroutineContext().ensureActive()
@@ -409,7 +366,6 @@ fun BrowseScreen(
                 recommendationsSource = carouselSource,
                 recommendationsError = result.error,
             )
-            vm.completeStartupData(sessionGeneration, HomeStartupPart.CAROUSEL)
             // long：来源变更后回到新轮播，避免列表按续播区的旧位置锚定而把轮播滚出屏幕。
             if (current.recommendationsSource != null && current.recommendationsSource != carouselSource) {
                 listState.requestScrollToItem(0)
@@ -422,7 +378,6 @@ fun BrowseScreen(
                 vm.finishPullRefresh(homeRequest)
                 return@LaunchedEffect
             }
-            vm.beginStartupData(sessionGeneration, startupRequiredParts)
             vm.cancelFeedRetries()
             vm.state = vm.state.copy(loading = true, error = null)
             try {
@@ -437,7 +392,6 @@ fun BrowseScreen(
                         repository.views(server) { cachedItems ->
                             // long：首页媒体库条目在总刷新结束前可以先承担入口布局与预览预取。
                             vm.state = vm.state.copy(libraries = cachedItems)
-                            vm.completeStartupData(sessionGeneration, HomeStartupPart.LIBRARIES)
                         }
                     }
                     val resume = async {
@@ -454,7 +408,6 @@ fun BrowseScreen(
                                     resumeError = null,
                                     nextUp = current.nextUp.filterNot { it.seriesId in resumedSeries },
                                 )
-                                vm.completeStartupData(sessionGeneration, HomeStartupPart.RESUME)
                             }.items
                         }
                     }
@@ -471,19 +424,14 @@ fun BrowseScreen(
                                     nextUp = cached.items.filterNot { it.seriesId in resumedSeries },
                                     nextUpError = null,
                                 )
-                                vm.completeStartupData(sessionGeneration, HomeStartupPart.NEXT_UP)
                             }.items
                         }
                     }
                     val libraryItems = libraries.await()
-                    vm.completeStartupData(sessionGeneration, HomeStartupPart.LIBRARIES)
                     val resumeResult = resume.await()
-                    vm.completeStartupData(sessionGeneration, HomeStartupPart.RESUME)
                     val nextUpResult = nextUp.await()
-                    vm.completeStartupData(sessionGeneration, HomeStartupPart.NEXT_UP)
                     // long：布局偏好只在本账号首次进入时读取，下拉刷新只更新 Hills 首页内容分区。
                     val homeLayout = layout?.await()?.also { vm.markHomeLayoutLoaded() } ?: vm.state.layout
-                    vm.completeStartupData(sessionGeneration, HomeStartupPart.LAYOUT)
                     vm.state = vm.state.copy(layout = homeLayout)
                     val current = vm.state
                     val resumable = if (resumeResult.error == null) resumeResult.items else current.resume
@@ -509,7 +457,6 @@ fun BrowseScreen(
                 throw cancelled
             } catch (error: Exception) {
                 vm.state = vm.state.copy(loading = false, error = error.userMessage())
-                vm.failStartupData(sessionGeneration)
                 // long：首页失败后保留显式错误与重试入口，底栏往返不应自动重复同一轮请求。
                 vm.markHomeAttempted(homeRequest)
             } finally {
@@ -530,9 +477,8 @@ fun BrowseScreen(
                 onRefresh = { vm.refreshFromPull(sessionGeneration) },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    // long：首页分库轨道按需进入组合，库很多时只为临近屏幕的轨道请求数据。
-                    LazyColumn(
+                // long：首页分库轨道按需进入组合，库很多时只为临近屏幕的轨道请求数据。
+                LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     // long：轮播铺进状态栏，空态和纯列表则为悬浮工具栏留出完整触控区域。
@@ -560,9 +506,6 @@ fun BrowseScreen(
                                     repository = repository,
                                     onTone = { url, tone -> vm.artworkTones[url] = tone },
                                     onOpenDetail = onOpenDetail,
-                                    onCurrentArtworkReady = { readyUrl ->
-                                        if (readyUrl == initialArtwork) initialHeroArtworkReady = readyUrl
-                                    },
                                 )
                             }
                         }
@@ -663,16 +606,6 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                    }
-                    }
-                    if (showStartupSkeleton) {
-                        HomeStartupSkeleton(
-                            Modifier.fillMaxSize().clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            ),
-                        )
                     }
                 }
             }
@@ -896,78 +829,6 @@ private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun HomeStartupSkeleton(modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val config = LocalConfiguration.current
-    val heroHeight = (config.screenHeightDp.dp * 0.63f).coerceIn(300.dp, 680.dp)
-    Column(modifier.fillMaxSize().background(colors.background)) {
-        Box(Modifier.fillMaxWidth().height(heroHeight)) {
-            ImageSkeleton(Modifier.fillMaxSize(), animated = false)
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 28.dp, vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                HomeStartupBlock(Modifier.width(180.dp).height(28.dp))
-                HomeStartupBlock(Modifier.fillMaxWidth(0.66f).height(8.dp))
-                HomeStartupBlock(Modifier.fillMaxWidth(0.88f).height(8.dp))
-                HomeStartupBlock(Modifier.fillMaxWidth(0.76f).height(8.dp))
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp),
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            repeat(5) { index ->
-                HomeStartupBlock(
-                    Modifier.padding(horizontal = 2.dp).size(if (index == 0) 14.dp else 5.dp, 5.dp)
-                        .clip(CircleShape),
-                )
-            }
-        }
-        Text(
-            "继续观看",
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(3) {
-                Column(Modifier.width(160.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HomeStartupBlock(Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(9.dp)))
-                    HomeStartupBlock(Modifier.fillMaxWidth(0.84f).height(10.dp))
-                    HomeStartupBlock(Modifier.fillMaxWidth(0.48f).height(8.dp))
-                }
-            }
-        }
-        Text(
-            "媒体库",
-            Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(4) {
-                HomeStartupBlock(Modifier.width(112.dp).height(142.dp).clip(RoundedCornerShape(10.dp)))
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeStartupBlock(modifier: Modifier = Modifier) {
-    Box(modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape(5.dp)))
-}
-
-@Composable
 private fun FeaturedCarousel(
     items: List<EmbyItem>,
     artwork: List<String?>,
@@ -975,14 +836,12 @@ private fun FeaturedCarousel(
     repository: EmbyRepository,
     onTone: (String, Color?) -> Unit,
     onOpenDetail: (EmbyItem) -> Unit,
-    onCurrentArtworkReady: (String?) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val presses = remember { MutableInteractionSource() }
     val pressed by presses.collectIsPressedAsState()
     val dragging by pager.interactionSource.collectIsDraggedAsState()
     val accessibility = LocalAccessibilityManager.current
-    var readyArtwork by remember { mutableStateOf<String?>(null) }
     // long：手指停留、拖动或切到后台时暂停计时，防止点击时轮播自动换片。
     if (items.size > 1 && !dragging && !pressed) {
         LaunchedEffect(pager, lifecycle, items.size, accessibility) {
@@ -1032,8 +891,6 @@ private fun FeaturedCarousel(
             val heroTitle = seriesDetails?.name?.takeIf { it.isNotBlank() }
                 ?: item.seriesName?.takeIf { it.isNotBlank() }
                 ?: item.name
-            val url = artwork[itemIndex]
-            val artworkReady = url == null || readyArtwork == url
             Box(
                 Modifier.fillMaxWidth().height(height).clickable(
                     interactionSource = presses,
@@ -1042,17 +899,14 @@ private fun FeaturedCarousel(
                     onClickLabel = "查看详情",
                 ) { onOpenDetail(item) },
             ) {
+                val url = artwork[itemIndex]
                 ArtworkHero(
                     item = item,
                     url = url,
                     modifier = Modifier.matchParentSize(),
                     onTone = { tone -> if (url != null) onTone(url, tone) },
-                    onImageReady = {
-                        readyArtwork = url
-                        if (pager.currentPage == page) onCurrentArtworkReady(url)
-                    },
                 )
-                if (artworkReady) Column(
+                Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {

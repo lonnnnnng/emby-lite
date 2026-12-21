@@ -119,7 +119,6 @@ internal fun ArtworkHero(
     modifier: Modifier,
     onTone: (Color?) -> Unit,
     onUnavailable: (String) -> Unit = {},
-    onImageReady: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val base = MaterialTheme.colorScheme.background
@@ -157,14 +156,8 @@ internal fun ArtworkHero(
             contentDescription = null,
             alignment = Alignment.TopCenter,
             modifier = Modifier.fillMaxSize(),
-            onSuccess = {
-                image = (it.result.image as? BitmapImage)?.bitmap
-                onImageReady()
-            },
-            onError = {
-                if (url != null) onUnavailable(url)
-                onImageReady()
-            },
+            onSuccess = { image = (it.result.image as? BitmapImage)?.bitmap },
+            onError = { if (url != null) onUnavailable(url) },
         ) { ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 40.sp) }
         Box(
             Modifier.matchParentSize().background(
