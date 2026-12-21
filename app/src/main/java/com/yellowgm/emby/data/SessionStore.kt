@@ -104,6 +104,7 @@ data class PlaybackPrefs(
     /** long：字幕时间校准值跨媒体保留，播放器同步抽屉仍以毫秒为单位修改。 */
     val subtitleDelayMs: Int = 0,
     val skipIntro: Boolean = false,
+    val skipCredits: Boolean = false,
     val introSeconds: Int = 90,
     /** 0 = auto (direct when possible), 1 = prefer direct play, 2 = always transcode. */
     val transcodeMode: Int = 0,
@@ -151,6 +152,8 @@ data class PlayerOptions(
     val autoSkipIntro: Boolean = false,
     val autoSkipCredits: Boolean = false,
     val preloadNextEpisode: Boolean = false,
+    // long：较大的预读片段能覆盖高码率视频的起播数据，容量仍由用户按流量与空间取舍。
+    val nextEpisodePreloadMb: Int = 16,
     // long：缓冲目标落在播放器设置里，旧版 JSON 缺少字段时沿用 Hills Exo 默认值。
     val bufferSizeMb: Int = 200,
     val bufferDurationSeconds: Int = 300,
@@ -227,6 +230,7 @@ class SessionStore internal constructor(
         val PREF_SUB_LANG = stringPreferencesKey("pref_sub_lang")
         val PREF_SUBTITLE_DELAY_MS = stringPreferencesKey("pref_subtitle_delay_ms")
         val PREF_SKIP_INTRO = booleanPreferencesKey("pref_skip_intro")
+        val PREF_SKIP_CREDITS = booleanPreferencesKey("pref_skip_credits")
         val PREF_INTRO_SECONDS = stringPreferencesKey("pref_intro_seconds")
         val PREF_OUTRO_SECONDS = stringPreferencesKey("pref_outro_seconds")
         val PREF_TRANSCODE_MODE = stringPreferencesKey("pref_transcode_mode")
@@ -268,6 +272,7 @@ class SessionStore internal constructor(
             subtitleLanguage = prefs[Keys.PREF_SUB_LANG].orEmpty(),
             subtitleDelayMs = prefs[Keys.PREF_SUBTITLE_DELAY_MS]?.toIntOrNull()?.coerceIn(-3000, 3000) ?: 0,
             skipIntro = prefs[Keys.PREF_SKIP_INTRO] ?: false,
+            skipCredits = prefs[Keys.PREF_SKIP_CREDITS] ?: false,
             introSeconds = prefs[Keys.PREF_INTRO_SECONDS]?.toIntOrNull() ?: 90,
             transcodeMode = prefs[Keys.PREF_TRANSCODE_MODE]?.toIntOrNull() ?: 0,
             maxBitrateMbps = prefs[Keys.PREF_MAX_BITRATE]?.toIntOrNull() ?: 120,
@@ -289,6 +294,7 @@ class SessionStore internal constructor(
             p[Keys.PREF_SUB_LANG] = prefs.subtitleLanguage
             p[Keys.PREF_SUBTITLE_DELAY_MS] = prefs.subtitleDelayMs.coerceIn(-3000, 3000).toString()
             p[Keys.PREF_SKIP_INTRO] = prefs.skipIntro
+            p[Keys.PREF_SKIP_CREDITS] = prefs.skipCredits
             p[Keys.PREF_INTRO_SECONDS] = prefs.introSeconds.toString()
             // long：旧版的片尾秒数没有设置入口或播放消费点，保存偏好时清掉遗留值，避免继续积累无效状态。
             p.remove(Keys.PREF_OUTRO_SECONDS)

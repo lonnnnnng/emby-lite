@@ -665,7 +665,13 @@ internal class PlayerViewModel(
                 val plan = repository.resolvePlayback(detail, forceTranscode = false, session = owner, prefs = prefs)
                 val target = makeHandle(++nextPreparedId, owner, plan).also { candidate = it }
                 if (!NextEpisodeCache.supports(target)) return@launch
-                cached = NextEpisodeCache.write(context, target, repository.streamClient(), diagnostics)
+                cached = NextEpisodeCache.write(
+                    context = context,
+                    handle = target,
+                    client = repository.streamClient(),
+                    diagnostics = diagnostics,
+                    maxSizeMb = prefs.options.nextEpisodePreloadMb,
+                )
                 if (cached != null && _state.value.handle === handle && repository.playbackPrefs.value == prefs &&
                     samePlaybackIdentity(owner, repository.session.value)
                 ) {

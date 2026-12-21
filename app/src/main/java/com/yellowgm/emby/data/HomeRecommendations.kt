@@ -59,4 +59,8 @@ internal class DailyRecommendationCache {
             if (entries[source]?.items?.any { it.id == itemId } == true) entries.remove(source)
         }
     }
+
+    suspend fun clear() {
+        mutex.withLock { entries.clear() }
+    }
 }

@@ -15,6 +15,13 @@ class MediaPreferencesCompatibilityTest {
         )
 
         assertEquals(7, restored.imageCacheTtlDays)
+        assertEquals(true, restored.dataCacheEnabled)
+        assertEquals(7, restored.dataCacheTtlDays)
         assertEquals(LibraryFacets(), oldLibraryView.facets)
+    }
+
+    @Test
+    fun mediaCacheExpiryChoicesMatchTheHillsSettingsPage() {
+        assertEquals(listOf(1, 7, 30, 0), mediaCacheTtlOptions.map { it.first })
     }
 }

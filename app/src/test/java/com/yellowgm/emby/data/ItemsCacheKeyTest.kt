@@ -8,6 +8,7 @@ class ItemsCacheKeyTest {
     private fun key(serverUrl: String, userId: String, sortOrder: String = "Ascending") = ItemsCacheKey(
         serverUrl = serverUrl,
         userId = userId,
+        tokenFingerprint = "token-$userId",
         parentId = "same-library-id",
         includeItemTypes = "Movie",
         startIndex = 0,
@@ -46,6 +47,12 @@ class ItemsCacheKeyTest {
     @Test
     fun sortOrderIsPartOfTheCachedQuery() {
         assertNotEquals(key("http://one", "user-a"), key("http://one", "user-a", "Descending"))
+    }
+
+    @Test
+    fun rotatedTokensDoNotReusePersistedItemsFromThePreviousCredential() {
+        val key = key("http://one", "user-a")
+        assertNotEquals(key, key.copy(tokenFingerprint = "rotated-token"))
     }
 
     @Test

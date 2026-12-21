@@ -168,7 +168,9 @@ class LibraryViewModel(
         val keepVisibleItems = reset && forceRefresh &&
             _state.value.level == level && _state.value.items.isNotEmpty()
         if (reset) {
-            val cached = levelCache[level]?.takeIf { !forceRefresh }
+            val cached = levelCache[level]?.takeIf {
+                !forceRefresh && repository.mediaPreferences.value.dataCacheEnabled
+            }
             if (cached != null) {
                 startIndex = cached.startIndex
                 _state.value = _state.value.copy(
@@ -215,6 +217,7 @@ class LibraryViewModel(
             )
         }
         job = viewModelScope.launch {
+            var cachedWasShown = false
             try {
                 val result = repository.items(
                     parentId = level.id,
@@ -227,6 +230,31 @@ class LibraryViewModel(
                     forceRefresh = forceRefresh,
                     filters = level.requestFilters,
                     facets = level.facets,
+                    onCachedResult = { cachedResult ->
+                        if (currentRequestId == requestId && reset && !keepVisibleItems) {
+                            // long：磁盘缓存先恢复可见网格，服务端刷新继续进行，网络慢时也不让页面空白。
+                            cachedWasShown = true
+                            startIndex = cachedResult.items.size
+                            val cachedCanLoadMore = startIndex < cachedResult.totalRecordCount && cachedResult.items.isNotEmpty()
+                            _state.value = _state.value.copy(
+                                loading = false,
+                                refreshing = true,
+                                loadingMore = false,
+                                error = null,
+                                refreshError = null,
+                                items = cachedResult.items,
+                                total = cachedResult.totalRecordCount,
+                                canLoadMore = cachedCanLoadMore,
+                                pageCursor = startIndex,
+                            )
+                            levelCache[level] = CachedLevel(
+                                items = cachedResult.items,
+                                total = cachedResult.totalRecordCount,
+                                startIndex = startIndex,
+                                canLoadMore = cachedCanLoadMore,
+                            )
+                        }
+                    },
                 )
                 if (currentRequestId != requestId) return@launch
                 // long：同层刷新保留未变化的已加载尾页，避免刷新中断用户停留位置。
@@ -279,8 +307,8 @@ class LibraryViewModel(
                     loading = false,
                     refreshing = false,
                     loadingMore = false,
-                    error = if (reset && !keepVisibleItems) error.userMessage() else null,
-                    refreshError = if (keepVisibleItems) error.userMessage() else null,
+                    error = if (reset && !keepVisibleItems && !cachedWasShown) error.userMessage() else null,
+                    refreshError = if (keepVisibleItems || cachedWasShown) error.userMessage() else null,
                     loadMoreError = if (reset) null else error.userMessage(),
                 )
             }

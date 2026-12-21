@@ -860,6 +860,9 @@ private fun PlayerStage(
     val introEnd = plan.introEndMs ?: (prefs.introSeconds * 1000L)
     val introUsable = introEnd > introStart && durationMs > introEnd + 15_000L
     val introWindow = prefs.skipIntro && !prefs.options.autoSkipIntro && !introSkipped && introUsable && positionMs in introStart..introEnd
+    // long：片尾按钮只在服务器给出有效片尾标记后出现，避免猜测片尾位置误跳正文。
+    val creditsWindow = prefs.skipCredits && !prefs.options.autoSkipCredits && !creditsSkipped &&
+        inCredits(plan.creditsStartMs, durationMs, positionMs)
     LaunchedEffect(player, prefs.options.autoSkipIntro, positionMs, playing, durationMs, seekPreview) {
         // long：自动跳过只认完整且有效的服务器片头区间，手动按钮的秒数不能触发自动定位。
         val end = autoIntroTarget(plan, durationMs, positionMs)
@@ -1015,6 +1018,20 @@ private fun PlayerStage(
                     .then(gestureSafety.control()),
                 onClick = {
                     if (seekToPosition(introEnd)) introSkipped = true
+                },
+            )
+        }
+
+        if (creditsWindow && !locked && !inPip && !panelOpen) {
+            SkipChip(
+                text = "跳过片尾",
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.systemGestures)
+                    .padding(end = 18.dp, bottom = 190.dp)
+                    .then(gestureSafety.control()),
+                onClick = {
+                    if (seekToPosition(durationMs)) creditsSkipped = true
                 },
             )
         }

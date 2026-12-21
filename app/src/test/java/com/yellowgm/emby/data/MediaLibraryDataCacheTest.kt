@@ -1,0 +1,80 @@
+package com.yellowgm.emby.data
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MediaLibraryDataCacheTest {
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    private fun key(startIndex: Int = 0, tokenFingerprint: String = "user-token") = ItemsCacheKey(
+        serverUrl = "http://emby.local:8096",
+        userId = "user-1",
+        tokenFingerprint = tokenFingerprint,
+        parentId = "library-1",
+        includeItemTypes = "Movie",
+        startIndex = startIndex,
+        limit = 100,
+        sortBy = "SortName",
+        sortOrder = "Ascending",
+        recursive = true,
+        filters = null,
+    )
+
+    @Test
+    fun persistedListsAreServedFreshUntilTheirSelectedExpiry() = runBlocking {
+        val cache = MediaLibraryDataCache(temporaryFolder.newFolder("data-cache"), json)
+        val result = QueryResult(items = listOf(EmbyItem(id = "movie-1", name = "电影")), totalRecordCount = 1)
+        val savedAt = 1_000_000L
+        cache.write(key(), result, nowMs = savedAt)
+
+        val fresh = cache.read(key(), ttlDays = 7, allowExpired = true, nowMs = savedAt + 6L * DAY_MS)
+        val stale = cache.read(key(), ttlDays = 7, allowExpired = true, nowMs = savedAt + 7L * DAY_MS)
+
+        assertEquals(result, fresh?.result)
+        assertTrue(fresh?.fresh == true)
+        assertEquals(result, stale?.result)
+        assertFalse(stale?.fresh == true)
+        assertTrue(cache.sizeBytes() > 0L)
+    }
+
+    @Test
+    fun disabledExpiryKeepsStoredListsAndAccountsRemainIsolated() = runBlocking {
+        val cache = MediaLibraryDataCache(temporaryFolder.newFolder("data-cache"), json)
+        val result = QueryResult(items = listOf(EmbyItem(id = "movie-1")))
+        cache.write(key(), result, nowMs = 10L)
+
+        assertTrue(cache.read(key(), ttlDays = 0, allowExpired = false, nowMs = 90L * DAY_MS)?.fresh == true)
+        assertNull(cache.read(key(tokenFingerprint = "another-token"), ttlDays = 30, allowExpired = true, nowMs = 20L))
+    }
+
+    @Test
+    fun refreshingFirstPageRemovesPersistedLaterPagesAndClearReportsZeroBytes() = runBlocking {
+        val root = temporaryFolder.newFolder("data-cache")
+        val cache = MediaLibraryDataCache(root, json)
+        val result = QueryResult(items = listOf(EmbyItem(id = "movie-1")))
+        cache.write(key(), result)
+        cache.write(key(startIndex = 100), result)
+
+        cache.invalidateLaterPages(key())
+        assertNull(cache.read(key(startIndex = 100), ttlDays = 7, allowExpired = true))
+        assertTrue(cache.sizeBytes() > 0L)
+
+        cache.clear()
+        assertEquals(0L, cache.sizeBytes())
+        assertTrue(root.listFiles().orEmpty().isEmpty())
+    }
+
+    private companion object {
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+    }
+}

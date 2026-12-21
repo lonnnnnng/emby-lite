@@ -49,6 +49,10 @@ data class MediaPreferences(
     val showCurrentVersionAndTracks: Boolean = true,
     val hideDetailGallery: Boolean = false,
     val imageQuality: ImageQuality = ImageQuality.HIGH,
+    // long：媒体库列表响应按登录账号落盘缓存，关闭后不读写这些本地副本。
+    val dataCacheEnabled: Boolean = true,
+    /** 数据列表缓存保留天数，0 表示不按时间自动过期。 */
+    val dataCacheTtlDays: Int = 7,
     /** long：图片磁盘与内存缓存按整库有效期清理，0 表示不自动清理。 */
     val imageCacheTtlDays: Int = 7,
     val searchHistoryEnabled: Boolean = false,
@@ -57,6 +61,13 @@ data class MediaPreferences(
     val showSearchQuality: Boolean = false,
 ) {
     val posterSizeMultiplier: Float get() = posterScale.coerceIn(0.7f, 1.5f)
+}
+
+internal val mediaCacheTtlOptions = listOf(1 to "1 天", 7 to "7 天", 30 to "30 天", 0 to "永不过期")
+
+internal fun mediaCacheEntryExpired(storedAtMs: Long, nowMs: Long, ttlDays: Int): Boolean {
+    if (ttlDays <= 0 || storedAtMs <= 0 || nowMs < storedAtMs) return false
+    return nowMs - storedAtMs >= ttlDays.toLong() * 24L * 60L * 60L * 1000L
 }
 
 @Serializable

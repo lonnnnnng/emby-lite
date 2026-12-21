@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 
 internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>): EmbyItem? {
     val currentIndex = episodes.indexOfFirst { it.id == currentItemId }
@@ -30,9 +31,11 @@ internal fun selectNextEpisode(currentItemId: String, episodes: List<EmbyItem>):
         .firstOrNull()
 }
 
+@Serializable
 internal data class ItemsCacheKey(
     val serverUrl: String,
     val userId: String,
+    val tokenFingerprint: String,
     val parentId: String?,
     val includeItemTypes: String?,
     val startIndex: Int,
@@ -49,6 +52,9 @@ internal fun isLaterPageOfItemsQuery(candidate: ItemsCacheKey, refreshedFirstPag
 
 internal fun isCurrentItemsCacheGeneration(requestGeneration: Long, currentGeneration: Long): Boolean =
     requestGeneration == currentGeneration
+
+internal fun String.sha256Fingerprint(): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(toByteArray()).joinToString("") { "%02x".format(it) }
 
 // long：退出后没有活动账号时必须保持空会话，不能用保存列表中的第一项偷偷恢复登录。
 internal fun startupAccount(accounts: List<StoredAccount>, activeId: String?): StoredAccount? =
@@ -80,6 +86,7 @@ class EmbyRepository(
     private val scope: CoroutineScope,
     private val httpClient: okhttp3.OkHttpClient,
     private val sessionHolder: java.util.concurrent.atomic.AtomicReference<Session?>? = null,
+    private val mediaDataCache: MediaLibraryDataCache,
 ) {
     private val aggregateFeedCache = AggregateFeedCache()
     internal val aggregateFeedRevision = aggregateFeedCache.revision
@@ -144,6 +151,9 @@ class EmbyRepository(
     init {
         scope.launch {
             _mediaPreferences.value = runCatching { store.mediaPreferences() }.getOrDefault(MediaPreferences())
+            if (_mediaPreferences.value.dataCacheEnabled) {
+                mediaDataCache.removeExpired(_mediaPreferences.value.dataCacheTtlDays)
+            }
             val stored = try {
                 store.read()
             } catch (cancelled: CancellationException) {
@@ -789,9 +799,13 @@ class EmbyRepository(
     fun updateMediaPreferences(transform: (MediaPreferences) -> MediaPreferences) {
         scope.launch {
             preferenceWrites.withLock {
+                val previous = _mediaPreferences.value
                 val next = transform(_mediaPreferences.value)
                 store.saveMediaPreferences(next)
                 _mediaPreferences.value = next
+                if (previous.dataCacheTtlDays != next.dataCacheTtlDays) {
+                    mediaDataCache.removeExpired(next.dataCacheTtlDays)
+                }
             }
         }
     }
@@ -854,7 +868,11 @@ class EmbyRepository(
     suspend fun libraryPreview(libraryId: String): List<EmbyItem> =
         api.latest(requireSession(), libraryId).distinctBy { it.id }
 
-    private class ItemsCacheEntry(val result: QueryResult, val at: Long = System.currentTimeMillis())
+    private class ItemsCacheEntry(
+        val result: QueryResult,
+        val createdAtMs: Long = System.currentTimeMillis(),
+        @Volatile var lastAccessedAtMs: Long = createdAtMs,
+    )
 
     /** Short-lived list cache so browsing back and forth does not re-query the server. */
     private val itemsCache = ConcurrentHashMap<ItemsCacheKey, ItemsCacheEntry>()
@@ -872,11 +890,13 @@ class EmbyRepository(
         filters: String? = null,
         facets: LibraryFacets = LibraryFacets(),
         session: Session = requireSession(),
+        onCachedResult: (QueryResult) -> Unit = {},
     ): QueryResult {
         // long：不同账号可能拥有相同媒体库 ID；分页、排序、筛选不同的结果也不能共用缓存。
         val key = ItemsCacheKey(
             serverUrl = session.serverUrl,
             userId = session.userId,
+            tokenFingerprint = session.token.sha256Fingerprint(),
             parentId = parentId,
             includeItemTypes = includeItemTypes,
             startIndex = startIndex,
@@ -895,9 +915,30 @@ class EmbyRepository(
         } else {
             itemsCacheGeneration.get()
         }
-        if (!forceRefresh) {
-            itemsCache[key]?.takeIf { System.currentTimeMillis() - it.at < ITEMS_CACHE_TTL_MS }?.let {
-                return it.result
+        val mediaPrefs = _mediaPreferences.value
+        if (forceRefresh && startIndex == 0) {
+            mediaDataCache.invalidateLaterPages(key)
+        }
+        if (mediaPrefs.dataCacheEnabled) {
+            val nowMs = System.currentTimeMillis()
+            val memoryCached = itemsCache[key]
+            val memoryIsFresh = memoryCached != null &&
+                !mediaCacheEntryExpired(memoryCached.createdAtMs, nowMs, mediaPrefs.dataCacheTtlDays)
+            if (memoryCached != null && memoryIsFresh) {
+                val cached = memoryCached
+                cached.lastAccessedAtMs = nowMs
+                mediaDataCache.touch(key, nowMs)
+                if (startIndex > 0 && !forceRefresh) return cached.result
+                // long：首屏命中缓存后仍继续向服务器复核，缓存只负责先填充界面以减少等待感。
+                onCachedResult(cached.result)
+            } else {
+                if (memoryCached != null) itemsCache.remove(key, memoryCached)
+                val cached = mediaDataCache.read(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)
+                if (cached != null) {
+                    cacheItemsResult(key, cached.result, cached.savedAtMs, nowMs)
+                    if (startIndex > 0 && !forceRefresh) return cached.result
+                    onCachedResult(cached.result)
+                }
             }
         }
         val result = api.items(
@@ -913,9 +954,27 @@ class EmbyRepository(
             facets = facets,
         )
         if (isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())) {
-            itemsCache[key] = ItemsCacheEntry(result)
+            cacheItemsResult(key, result)
+            mediaDataCache.write(key, result) {
+                isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
+            }
         }
         return result
+    }
+
+    private fun cacheItemsResult(
+        key: ItemsCacheKey,
+        result: QueryResult,
+        createdAtMs: Long = System.currentTimeMillis(),
+        lastAccessedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        itemsCache[key] = ItemsCacheEntry(result, createdAtMs, lastAccessedAtMs)
+        // long：网格分页与筛选会生成许多查询键，内存层保持固定数量并按最近访问时间淘汰。
+        if (itemsCache.size > ITEMS_MEMORY_CACHE_MAX_ENTRIES) {
+            itemsCache.entries.sortedBy { it.value.lastAccessedAtMs }
+                .take(itemsCache.size - ITEMS_MEMORY_CACHE_MAX_ENTRIES)
+                .forEach { itemsCache.remove(it.key, it.value) }
+        }
     }
 
     suspend fun allItems(
@@ -942,6 +1001,18 @@ class EmbyRepository(
     fun invalidateItemsCache() {
         itemsCacheGeneration.incrementAndGet()
         itemsCache.clear()
+        // long：服务端标记变化只让旧列表退出快速展示范围，物理删除留给设置页的独立清空按钮。
+        scope.launch { mediaDataCache.markInvalidated() }
+    }
+
+    suspend fun mediaDataCacheSizeBytes(): Long = mediaDataCache.sizeBytes()
+
+    suspend fun clearMediaDataCache() {
+        itemsCacheGeneration.incrementAndGet()
+        itemsCache.clear()
+        mediaDataCache.clear()
+        aggregateFeedCache.clear()
+        dailyRecommendationCache.clear()
     }
 
     private fun invalidateAggregateFeeds(accountId: String, vararg feeds: Feed) {
@@ -1513,12 +1584,17 @@ class EmbyRepository(
     internal enum class Feed { RESUME, FAVORITES, LIBRARIES, RECENT }
 
     internal fun cachedFeedItems(accountId: String, feed: Feed): List<EmbyItem>? =
-        aggregateFeedCache.cached(AggregateFeedCache.Key(accountId, feed))
+        if (_mediaPreferences.value.dataCacheEnabled) {
+            aggregateFeedCache.cached(AggregateFeedCache.Key(accountId, feed), _mediaPreferences.value.dataCacheTtlDays)
+        } else null
 
     // long：聚合分段在进程内复用结果，用户下拉刷新时才绕过缓存重新访问对应服务器。
     internal suspend fun feedItems(accountId: String, feed: Feed, forceRefresh: Boolean = false): List<EmbyItem> {
         val cacheKey = AggregateFeedCache.Key(accountId, feed)
-        if (!forceRefresh) aggregateFeedCache.cached(cacheKey)?.let { return it }
+        val useCache = _mediaPreferences.value.dataCacheEnabled
+        if (!forceRefresh && useCache) {
+            aggregateFeedCache.cached(cacheKey, _mediaPreferences.value.dataCacheTtlDays)?.let { return it }
+        }
         val request = aggregateFeedCache.beginRequest(cacheKey)
         val session = imageSessionFor(accountId, _session.value, _accounts.value)
             ?: error("账号已失效，请重新登录")
@@ -1538,8 +1614,7 @@ class EmbyRepository(
     companion object {
         const val PAGE_SIZE = 100
 
-        /** How long a queried list stays fresh in memory. */
-        private const val ITEMS_CACHE_TTL_MS = 60_000L
+        private const val ITEMS_MEMORY_CACHE_MAX_ENTRIES = 100
 
         fun ticksToMs(ticks: Long): Long = ticks / 10_000
         fun msToTicks(ms: Long): Long = ms * 10_000

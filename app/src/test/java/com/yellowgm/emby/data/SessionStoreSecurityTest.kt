@@ -213,8 +213,10 @@ class SessionStoreSecurityTest {
         val updated = old.copy(
             orientationMode = PlaybackOrientation.FULL_SENSOR.id,
             subtitleDelayMs = 450,
+            skipCredits = true,
             controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true),
-            options = old.options.copy(autoSkipIntro = true, versionPreference = VersionPreference.HIGHEST,
+            options = old.options.copy(autoSkipIntro = true, nextEpisodePreloadMb = 32,
+                versionPreference = VersionPreference.HIGHEST,
                 bufferSizeMb = 512, bufferDurationSeconds = 180, diskCacheSizeGb = 4,
                 clearDiskCacheOnPlaybackEnd = true, videoDecoderPreference = DecoderPreference.HARDWARE,
                 audioDecoderPreference = DecoderPreference.SOFTWARE,

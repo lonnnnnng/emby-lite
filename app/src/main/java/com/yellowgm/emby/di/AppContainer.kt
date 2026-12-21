@@ -4,11 +4,13 @@ import android.content.Context
 import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.RetryInterceptor
 import com.yellowgm.emby.data.EmbyRepository
+import com.yellowgm.emby.data.MediaLibraryDataCache
 import com.yellowgm.emby.data.SessionStore
 import com.yellowgm.emby.data.offline.OfflineDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context, scope: CoroutineScope) {
@@ -37,7 +39,8 @@ class AppContainer(context: Context, scope: CoroutineScope) {
     private val api = EmbyApi(httpClient, json, sessionHolder::get, appContext = applicationContext)
     private val store = SessionStore(applicationContext)
 
-    val repository = EmbyRepository(api, store, scope, httpClient, sessionHolder)
+    private val mediaDataCache = MediaLibraryDataCache(File(applicationContext.cacheDir, "media-library-data"), json)
+    val repository = EmbyRepository(api, store, scope, httpClient, sessionHolder, mediaDataCache)
     private val imageCacheExpiryManager = ImageCacheExpiryManager(applicationContext, repository, scope)
     internal val downloads = OfflineDownloads(applicationContext, repository, api, httpClient, json, scope)
 }

@@ -370,8 +370,8 @@ private fun MediaOptions(repository: EmbyRepository) {
             SettingsLink(Icons.Outlined.Delete, "清空搜索历史") { repository.clearSearchHistory(accountId) }
         }
     }
-    HillsSectionTitle("图片缓存")
-    ImageCacheOptions(repository, prefs.imageCacheTtlDays)
+    HillsSectionTitle("缓存")
+    MediaCacheOptions(repository, prefs)
 }
 
 @Composable
@@ -483,6 +483,10 @@ private fun PlaybackOptions(repository: EmbyRepository, onOpenExoSettings: () ->
     HillsGroup {
         HillsToggleRow("显示跳过片头按钮", prefs.skipIntro) { enabled -> update { it.copy(skipIntro = enabled) } }
         HillsDivider()
+        HillsToggleRow("显示跳过片尾按钮", prefs.skipCredits, "需要服务器提供有效的片尾时间段") { enabled ->
+            update { it.copy(skipCredits = enabled) }
+        }
+        HillsDivider()
         HillsToggleRow("自动跳过片头", prefs.options.autoSkipIntro, "需要服务器提供有效的片头时间段") { enabled ->
             update { it.copy(options = it.options.copy(autoSkipIntro = enabled)) }
         }
@@ -491,8 +495,17 @@ private fun PlaybackOptions(repository: EmbyRepository, onOpenExoSettings: () ->
             update { it.copy(options = it.options.copy(autoSkipCredits = enabled)) }
         }
         HillsDivider()
-        HillsToggleRow("预加载下一集", prefs.options.preloadNextEpisode, "临近片尾时为下一集直连视频缓存最多 2 MiB") { enabled ->
+        HillsToggleRow("预加载下一集", prefs.options.preloadNextEpisode, "临近片尾时预读下一集直连视频片段") { enabled ->
             update { it.copy(options = it.options.copy(preloadNextEpisode = enabled)) }
+        }
+        if (prefs.options.preloadNextEpisode) {
+            ExoIntegerSlider(
+                title = "预加载大小",
+                detail = "只对同源直连资源生效，较大值会增加网络流量与本机缓存占用",
+                selected = prefs.options.nextEpisodePreloadMb.coerceIn(2, 64),
+                values = listOf(2, 4, 8, 16, 32, 64),
+                displayValue = { "$it MB" },
+            ) { size -> update { it.copy(options = it.options.copy(nextEpisodePreloadMb = size)) } }
         }
         HillsDivider()
         HillsToggleRow("进度缩略图", prefs.controls.showProgressThumbnails, "需要服务器提供视频预览图") { enabled ->

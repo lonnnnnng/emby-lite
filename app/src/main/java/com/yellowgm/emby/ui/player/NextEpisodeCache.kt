@@ -22,7 +22,12 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private const val PRELOAD_BYTES = 2L * 1024 * 1024
+internal const val MIN_EPISODE_PRELOAD_MB = 2
+internal const val MAX_EPISODE_PRELOAD_MB = 64
+private const val EPISODE_PRELOAD_CACHE_LIMIT_BYTES = 128L * 1024 * 1024
+
+internal fun episodePreloadLimitBytes(sizeMb: Int): Long =
+    sizeMb.coerceIn(MIN_EPISODE_PRELOAD_MB, MAX_EPISODE_PRELOAD_MB).toLong() * 1024L * 1024L
 
 internal class PrefetchedEpisode internal constructor(
     private val cache: Cache,
@@ -57,7 +62,7 @@ internal object NextEpisodeCache {
     @Synchronized
     private fun cache(context: Context): Cache = cache ?: SimpleCache(
         File(context.cacheDir, "next-episode"),
-        LeastRecentlyUsedCacheEvictor(PRELOAD_BYTES * 2),
+        LeastRecentlyUsedCacheEvictor(EPISODE_PRELOAD_CACHE_LIMIT_BYTES),
         StandaloneDatabaseProvider(context),
     ).also { cache = it }
 
@@ -70,22 +75,29 @@ internal object NextEpisodeCache {
             stream.scheme == server.scheme && stream.host == server.host && stream.port == server.port
     }
 
-    suspend fun write(context: Context, handle: PlaybackHandle, client: OkHttpClient, diagnostics: PlaybackDiagnostics): PrefetchedEpisode? {
+    suspend fun write(
+        context: Context,
+        handle: PlaybackHandle,
+        client: OkHttpClient,
+        diagnostics: PlaybackDiagnostics,
+        maxSizeMb: Int,
+    ): PrefetchedEpisode? {
         val cacheKey = UUID.randomUUID().toString()
+        val preloadBytes = episodePreloadLimitBytes(maxSizeMb)
         var entry: PrefetchedEpisode? = null
         try {
             return runInterruptible(Dispatchers.IO) {
                 val cache = cache(context)
                 val url = handle.plan.url
                 val artifact = PrefetchedEpisode(cache, url, cacheKey).also { entry = it }
-                val range = DataSpec.Builder().setUri(url).setKey(cacheKey).setLength(PRELOAD_BYTES).build()
-                // long：只把有限的直连字节写到实际播放器会读取的缓存，慢请求也不能拖住切集。
+                val range = DataSpec.Builder().setUri(url).setKey(cacheKey).setLength(preloadBytes).build()
+                // long：用户选择的上限只用于同源直连片段，避免预读把流量消耗扩散到转码和外部源。
                 val limitedClient = client.newBuilder().callTimeout(5, TimeUnit.SECONDS)
                     .followRedirects(false).followSslRedirects(false).build()
                 val dataSource = CacheDataSource.Factory().setCache(cache)
                     .setUpstreamDataSourceFactory(streamDataSource(limitedClient, requireNotNull(handle.session))).createDataSource()
                 CacheWriter(dataSource, range, null, null).cache()
-                val bytes = cache.getCachedBytes(cacheKey, 0, PRELOAD_BYTES)
+                val bytes = cache.getCachedBytes(cacheKey, 0, preloadBytes)
                 diagnostics.record("下一集预加载完成 item=${handle.plan.itemId} bytes=$bytes")
                 artifact.takeIf { bytes > 0 }
             }.also { if (it == null) entry?.discard() }

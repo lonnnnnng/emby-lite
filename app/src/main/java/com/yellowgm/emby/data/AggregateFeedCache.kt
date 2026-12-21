@@ -6,15 +6,24 @@ import kotlinx.coroutines.flow.asStateFlow
 internal class AggregateFeedCache {
     internal data class Key(val accountId: String, val feed: EmbyRepository.Feed)
     internal data class Request(val generation: Long, val revision: Long)
+    private data class Entry(val items: List<EmbyItem>, val savedAtMs: Long)
 
     private val lock = Any()
-    private val items = mutableMapOf<Key, List<EmbyItem>>()
+    private val items = mutableMapOf<Key, Entry>()
     private val revisions = mutableMapOf<Key, Long>()
     private val requests = mutableMapOf<Key, Long>()
     private val _revision = MutableStateFlow(0L)
     val revision = _revision.asStateFlow()
 
-    fun cached(key: Key): List<EmbyItem>? = synchronized(lock) { items[key] }
+    fun cached(key: Key, ttlDays: Int = 7): List<EmbyItem>? = synchronized(lock) {
+        val entry = items[key] ?: return@synchronized null
+        if (mediaCacheEntryExpired(entry.savedAtMs, System.currentTimeMillis(), ttlDays)) {
+            invalidateLocked(key)
+            _revision.value += 1L
+            return@synchronized null
+        }
+        entry.items
+    }
 
     fun revision(key: Key): Long = synchronized(lock) { revisions[key] ?: 0L }
 
@@ -31,7 +40,7 @@ internal class AggregateFeedCache {
             if (!accountExists || requests[key] != request.generation || (revisions[key] ?: 0L) != request.revision) {
                 return@synchronized false
             }
-            items[key] = result
+            items[key] = Entry(result, System.currentTimeMillis())
             true
         }
 
@@ -48,6 +57,14 @@ internal class AggregateFeedCache {
             val keys = (items.keys + revisions.keys + requests.keys).filter { it.accountId == accountId }.toSet()
             keys.forEach(::invalidateLocked)
             // long：账号移除后即使当前没有已缓存分段，也要让页面丢弃该账号持有的旧快照。
+            _revision.value += 1L
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            val keys = (items.keys + revisions.keys + requests.keys).toSet()
+            keys.forEach(::invalidateLocked)
             _revision.value += 1L
         }
     }

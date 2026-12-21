@@ -50,4 +50,11 @@ class PlaybackBufferPolicyTest {
         assertEquals(MIN_BUFFER_DURATION_SECONDS * 1_000, policy.maxBufferMs)
         assertEquals(MAX_BUFFER_SIZE_MB * 1024 * 1024, policy.targetBufferBytes)
     }
+
+    @Test
+    fun nextEpisodePreloadSizeIsClampedAndConvertedToBytes() {
+        assertEquals(16L * 1024 * 1024, episodePreloadLimitBytes(16))
+        assertEquals(2L * 1024 * 1024, episodePreloadLimitBytes(Int.MIN_VALUE))
+        assertEquals(64L * 1024 * 1024, episodePreloadLimitBytes(Int.MAX_VALUE))
+    }
 }
