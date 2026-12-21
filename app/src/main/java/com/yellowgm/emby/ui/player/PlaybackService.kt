@@ -5,6 +5,7 @@ package com.yellowgm.emby.ui.player
 import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
@@ -46,22 +47,28 @@ class PlaybackService : MediaSessionService() {
         localSubtitle: androidx.media3.common.MediaItem.SubtitleConfiguration? = null,
     ): ExoPlayer {
         val plan = handle.plan
+        val isLowRamDevice = getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
+        val bufferPolicy = playbackBufferPolicy(isLowRamDevice)
         // long：本地文件只交给文件数据源，离线播放无需构造携带 Emby 身份的 HTTP 请求。
         val dataSource = if (handle.session == null) DefaultDataSource.Factory(this) else {
             val httpFactory = streamDataSource(client, handle.session)
             DefaultDataSource.Factory(this, cache?.playbackFactory(httpFactory, diagnostics) ?: httpFactory)
         }
         val loadControl = DefaultLoadControl.Builder()
+            .apply {
+                // long：延长时间窗口时同步提高压缩样本预算，避免高码率片源仍先撞上默认字节上限。
+                bufferPolicy.targetBufferBytes?.let(::setTargetBufferBytes)
+            }
             .setBufferDurationsMs(
-                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-                1_000,
-                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                bufferPolicy.minBufferMs,
+                bufferPolicy.maxBufferMs,
+                bufferPolicy.bufferForPlaybackMs,
+                bufferPolicy.bufferForPlaybackAfterRebufferMs,
             )
             .apply {
-                // long：直连保留关键帧，短距离回退可复用已下载的视频样本。
-                if (!plan.transcode && getSystemService(ActivityManager::class.java)?.isLowRamDevice == false) {
-                    setBackBuffer(15_000, true)
+                // long：直连和转码都保留短时回看样本，缩短回退后重新读取数据的等待。
+                if (bufferPolicy.backBufferDurationMs > 0) {
+                    setBackBuffer(bufferPolicy.backBufferDurationMs, bufferPolicy.retainBackBufferFromKeyframe)
                 }
             }
             .build()
@@ -73,7 +80,16 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(if (handle.session == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             .build()
         diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
-        player.addAnalyticsListener(diagnostics.analyticsListener(plan.itemId, plan.transcode))
+        diagnostics.record("缓冲策略 目标=${bufferPolicy.minBufferMs}..${bufferPolicy.maxBufferMs}ms " +
+            "起播=${bufferPolicy.bufferForPlaybackMs}ms 恢复=${bufferPolicy.bufferForPlaybackAfterRebufferMs}ms " +
+            "回看=${bufferPolicy.backBufferDurationMs}ms 字节预算=${bufferPolicy.targetBufferBytes ?: "按轨道默认"} 低内存=$isLowRamDevice")
+        player.addAnalyticsListener(
+            diagnostics.analyticsListener(
+                plan.itemId,
+                plan.transcode,
+                logToSystem = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+            ),
+        )
         player.setMediaItem(buildMediaItem(plan, localSubtitle ?: plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }))
         if (plan.startPositionMs > 0) player.seekTo(plan.startPositionMs)
 

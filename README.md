@@ -24,11 +24,13 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 
 播放器设置支持版本偏好、章节显示策略、自动跳过片头、可选的下一集预加载、文本字幕样式与字号、自定义字体，以及 Exo 播放诊断导出。媒体库设置可查看和清空 Coil 磁盘与内存图片缓存，默认有效期为 7 天，也可选 1、3、14、30 天或关闭自动过期。
 
+当前视频使用 Exo 内存缓冲，普通设备的前方缓冲目标为 60–120 秒、单播放器压缩样本预算为 256 MiB，低内存设备为 50 秒并沿用 Media3 的按轨道预算。实际缓冲量也受网速和服务端输出速度限制。起播及定位后恢复的门槛为 0.5 秒，播放中缓冲耗尽后的恢复门槛为 2 秒。普通设备保留约 15 秒回看数据，直连和转码均生效。诊断导出会记录缓冲策略与加载启停时的前方缓冲量，便于区分客户端停止加载和数据源供给不足。
+
 PGS 字幕可用于内核能解码的直连 MKV。弹幕入口当前显示暂不支持提示。HDR、解码、转码和缩略图的实际表现取决于设备、片源和服务器能力。
 
 ## 安装与连接
 
-当前正式版为 `v1.25.0`（`versionCode 43`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+当前正式版为 `v1.26.0`（`versionCode 44`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
 
 设置项与 Hills 的对照、实现链路、已验证范围及当前差异见[设置核验记录](docs/hills-settings-verification.md)。
 

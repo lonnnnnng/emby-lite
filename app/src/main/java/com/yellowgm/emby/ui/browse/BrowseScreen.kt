@@ -622,7 +622,7 @@ private fun HomeToolbar(
                             },
                             trailingIcon = {
                                 when {
-                                    switching && account.id != activeAccountId -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    switching && account.id != activeAccountId -> LoadingIndicator(size = 16.dp)
                                     account.id == activeAccountId -> Icon(Icons.Filled.Check, "当前服务器")
                                 }
                             },
@@ -708,14 +708,7 @@ private fun FeedStatus(
             )
             TextButton(onClick = onRetry) { Text("重试") }
         }
-        loading -> Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            Text("正在加载…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        loading -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
         else -> Unit
     }
 }

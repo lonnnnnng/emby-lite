@@ -293,7 +293,7 @@ fun AggregateScreen(
                         if (entries.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
-                                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                    loading -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                                     failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = {
@@ -309,7 +309,7 @@ fun AggregateScreen(
                         } else {
                             if (loading) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                    LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                                 }
                             }
                             items(entries, key = { "libraries:${group.key}:${it.item.id}" }) { entry ->
@@ -351,7 +351,7 @@ fun AggregateScreen(
                         if (entries.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
-                                    section == null || section.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                    section == null || section.loading -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                                     section.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = { retrySection(id) }) { Text("重试") }

@@ -54,6 +54,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.libraryItemTypes
 import com.yellowgm.emby.data.EmbyRepository
@@ -694,10 +695,7 @@ private fun LaunchedMore(loading: Boolean, error: String?, count: Int, cursor: I
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
         if (loading) {
-            androidx.compose.material3.CircularProgressIndicator(
-                modifier = Modifier.height(22.dp),
-                color = MaterialTheme.colorScheme.primary,
-            )
+            LoadingIndicator()
         } else if (error != null) {
             TextButton(onClick = onTrigger) { Text("加载失败，点击重试") }
         } else {

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.R
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.ServerDiscovery
@@ -175,7 +176,7 @@ fun LoginScreen(repository: EmbyRepository) {
                         Button(onClick = ::submit, enabled = !connecting, shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(52.dp)) {
                             if (connecting) {
-                                CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                                LoadingIndicator(size = 18.dp, color = MaterialTheme.colorScheme.onPrimary)
                                 Spacer(Modifier.width(10.dp))
                             }
                             Text(if (connecting) "正在连接…" else "登录", fontSize = 16.sp)
@@ -312,7 +313,7 @@ private fun AccountPicker(
                     )
                 }
                 if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    LoadingIndicator(size = 16.dp)
                 } else if (account.routes.isNotEmpty()) {
                     // long：启动线路全部失败时仍能在账号选择页切换已保存线路。
                     TextButton(onClick = { onPickRoute(account) }) { Text("选线") }

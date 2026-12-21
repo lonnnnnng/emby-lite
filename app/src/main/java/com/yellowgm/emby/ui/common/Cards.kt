@@ -315,18 +315,28 @@ fun SectionHeader(
     }
 }
 
+// long：尚未完成的数据请求统一显示圆形等待动画，避免聚合分段与全屏加载采用相反的进度样式。
 @Composable
-fun LoadingState(modifier: Modifier = Modifier) {
+fun LoadingIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
     Box(
-        modifier = modifier.fillMaxSize().heightIn(min = 240.dp),
+        modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
         CircularProgressIndicator(
-            modifier = Modifier.size(40.dp),
-            color = MaterialTheme.colorScheme.primary,
-            strokeWidth = 3.dp,
+            modifier = Modifier.size(size),
+            color = color,
+            strokeWidth = if (size < 24.dp) 2.dp else 3.dp,
         )
     }
+}
+
+@Composable
+fun LoadingState(modifier: Modifier = Modifier) {
+    LoadingIndicator(modifier.fillMaxSize().heightIn(min = 240.dp))
 }
 
 @Composable

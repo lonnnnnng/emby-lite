@@ -13,7 +13,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -43,6 +42,7 @@ import com.yellowgm.emby.data.value
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.common.HillsChoiceRow
 import com.yellowgm.emby.ui.common.MediaCover
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +86,7 @@ internal fun rememberDetailTask(): DetailTask {
 
 @Composable
 internal fun TaskFeedback(task: DetailTask) {
-    if (task.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (task.busy) LoadingIndicator(Modifier.fillMaxWidth())
     task.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
 }
 

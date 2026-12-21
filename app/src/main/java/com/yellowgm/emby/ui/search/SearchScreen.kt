@@ -42,6 +42,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StoredAccount
@@ -380,7 +381,7 @@ internal fun SearchScreen(
                                             Modifier.fillMaxWidth().height(48.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            CircularProgressIndicator(Modifier.size(22.dp))
+                                            LoadingIndicator()
                                         }
                                         group.loadMoreError != null -> Row(
                                             Modifier.fillMaxWidth(),

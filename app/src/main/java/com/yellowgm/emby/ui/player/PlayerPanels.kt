@@ -16,7 +16,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.ui.common.formatClock
@@ -211,7 +211,7 @@ internal fun EpisodeQueuePanel(
     PlayerDrawer("播放列表", modifier, onClose) {
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(28.dp), color = PlayerHudColors.primary)
+                LoadingIndicator(color = PlayerHudColors.primary)
             }
             error != null || episodes.isEmpty() -> Column(Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

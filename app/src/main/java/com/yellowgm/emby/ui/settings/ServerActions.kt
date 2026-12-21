@@ -18,6 +18,7 @@ import com.yellowgm.emby.ui.accounts.ServerConnectionDialog
 import com.yellowgm.emby.ui.accounts.ServerPasswordField
 import com.yellowgm.emby.ui.common.HillsDivider
 import com.yellowgm.emby.ui.common.HillsToggleRow
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -142,7 +143,7 @@ private fun ServerEditActionDialog(
                     else -> Unit
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy) LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
             }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text("取消") } },
@@ -176,7 +177,7 @@ private fun ServerCountsDialog(repository: EmbyRepository, accountId: String, on
                 val data = counts
                 when {
                     error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    data == null -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                     else -> {
                         listOf(
                             Triple("电影", data.movies, versions?.movies),
@@ -188,7 +189,7 @@ private fun ServerCountsDialog(repository: EmbyRepository, accountId: String, on
                                 Text(if (withVersions == null) "$count" else "$count · 含版本 $withVersions")
                             }
                         }
-                        if (loadingVersions) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (loadingVersions) LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                         versionsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (versions == null && !loadingVersions) TextButton(onClick = {
                             scope.launch {

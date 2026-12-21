@@ -23,7 +23,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -51,6 +50,7 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.ui.common.MediaCover
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.player.ExternalPlayer
 import kotlinx.coroutines.CancellationException
 
@@ -155,7 +155,7 @@ internal fun DetailMenuFlow(
                 MenuRow("刷新元数据", rememberVectorPainter(Icons.Outlined.Refresh)) { panel = MenuPanel.REFRESH }
             }
             if (canDelete && managed != null) MenuRow("删除", rememberVectorPainter(Icons.Outlined.Delete), destructive = true) { panel = MenuPanel.DELETE }
-            if (permissionLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+            if (permissionLoading) LoadingIndicator(Modifier.fillMaxWidth().padding(8.dp))
             permissionError?.let { message ->
                 TextButton(onClick = { permissionAttempt++ }, modifier = Modifier.padding(horizontal = 10.dp)) {
                     Text("$message · 重试权限检查")

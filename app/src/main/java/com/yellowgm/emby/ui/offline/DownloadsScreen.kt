@@ -28,6 +28,7 @@ import com.yellowgm.emby.data.offline.OfflineDownloadService
 import com.yellowgm.emby.data.offline.OfflineDownloads
 import com.yellowgm.emby.data.offline.offlineEligibility
 import com.yellowgm.emby.ui.common.HillsTopBar
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.formatClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -101,7 +102,7 @@ internal fun DownloadsScreen(
             }
             if (!ready || rows.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (!ready && loadError == null) CircularProgressIndicator(Modifier.size(26.dp))
+                    if (!ready && loadError == null) LoadingIndicator()
                     else Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                         Icon(painterResource(R.drawable.ic_offline_download), null, Modifier.size(32.dp),
                             tint = MaterialTheme.colorScheme.primary)
@@ -213,7 +214,7 @@ private fun DownloadRow(
             if (!completed && fraction != null) {
                 LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(end = 8.dp, top = 8.dp))
             } else if (task.status == DownloadStatus.DOWNLOADING) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(end = 8.dp, top = 8.dp))
+                LoadingIndicator(Modifier.fillMaxWidth().padding(end = 8.dp, top = 8.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(top = 8.dp, end = 4.dp)) {

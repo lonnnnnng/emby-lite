@@ -158,7 +158,7 @@ private fun SettingsIndex(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (checkingUpdate) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                LoadingIndicator(size = 20.dp)
             } else {
                 Text("检查更新", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -255,7 +255,7 @@ private fun HomeOptions(repository: EmbyRepository) {
     HillsSectionTitle("首页显示")
     val current = layout
     if (current == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
         return
     }
     fun update(next: EmbyRepository.HomeLayout) {

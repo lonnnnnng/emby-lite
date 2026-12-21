@@ -20,6 +20,7 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.HomeLibraryLayout
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -50,7 +51,7 @@ internal fun HomeLibraryDialog(repository: EmbyRepository, session: Session, acc
         title = { Text("首页媒体库") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (available == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (available == null && error == null) LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                 if (available?.isEmpty() == true) Text("这个账号下还没有媒体库")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (available == null && error != null) {

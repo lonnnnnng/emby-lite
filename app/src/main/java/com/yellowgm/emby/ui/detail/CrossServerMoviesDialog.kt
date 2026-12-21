@@ -17,6 +17,7 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.isCrossServerSource
 import com.yellowgm.emby.ui.aggregate.feedName
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import java.io.IOException
 import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
@@ -46,7 +47,7 @@ internal fun CrossServerMoviesDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sources.isEmpty()) Text("没有其他可参与聚合的服务器")
-                if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (opening) LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                 openError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Column(Modifier.fillMaxWidth().heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
                     for (source in sources) {
@@ -115,7 +116,7 @@ private fun CrossServerSourceResults(
             Text(error.orEmpty(), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { error = null; attempt++ }, enabled = enabled) { Text("重试") }
         }
-        results == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        results == null -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
         results.isNullOrEmpty() -> Text("未找到片源", style = MaterialTheme.typography.bodyMedium)
         else -> results.orEmpty().forEach { movie ->
             OutlinedButton(

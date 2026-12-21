@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
@@ -52,6 +51,7 @@ import com.yellowgm.emby.ui.common.EmptyState
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.HillsTopBar
 import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.MediaCover
 import com.yellowgm.emby.ui.common.userMessage
 import java.time.OffsetDateTime
@@ -228,7 +228,7 @@ internal fun ServerHistoryScreen(
                     }
                     item(key = "history-page") {
                         when {
-                            loadingMore -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            loadingMore -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                             hasMore -> TextButton(
                                 onClick = { pageOffset = nextOffset },
                                 modifier = Modifier.fillMaxWidth(),

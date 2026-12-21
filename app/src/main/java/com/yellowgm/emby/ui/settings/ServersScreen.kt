@@ -34,6 +34,7 @@ import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.ui.common.HillsTopBar
 import com.yellowgm.emby.ui.common.HillsToggleRow
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.userMessage
 import java.time.Instant
 import java.time.LocalDate
@@ -159,7 +160,7 @@ internal fun ServersScreen(
                 )
             }
         }
-        if (busy) LinearProgressIndicator(Modifier.padding(padding).fillMaxWidth())
+        if (busy) LoadingIndicator(Modifier.padding(padding).fillMaxWidth().height(56.dp))
     }
 
     if (details) session?.let {
@@ -282,7 +283,7 @@ internal fun ServersScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     if (routeAction != null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                         Text(
                             when (routeAction) {
                                 "switch" -> "正在验证并切换线路…"

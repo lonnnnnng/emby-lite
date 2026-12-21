@@ -64,7 +64,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -105,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1020,12 +1020,7 @@ private fun PlayerStage(
         }
 
         if (buffering && showBufferingIndicator && seekPreview == null && !inPip) {
-            CircularProgressIndicator(
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(44.dp),
-            )
+            LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
 
         if (notice != null && showHud && !panelOpen) {

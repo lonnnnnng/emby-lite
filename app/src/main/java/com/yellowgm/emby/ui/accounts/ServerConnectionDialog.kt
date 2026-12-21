@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StoredAccount
@@ -105,7 +106,7 @@ internal fun ServerConnectionDialog(repository: EmbyRepository, account: StoredA
                     TextButton(onClick = onClose, enabled = !busy) { Text("取消") }
                     Button(onClick = ::submit, enabled = !busy, shape = RoundedCornerShape(12.dp)) {
                         if (busy) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            LoadingIndicator(size = 16.dp)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(if (busy) "正在连接…" else if (account == null) "连接" else "保存")

@@ -2,6 +2,7 @@
 
 package com.yellowgm.emby.ui.player
 
+import android.util.Log
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,8 +42,18 @@ internal class PlaybackDiagnostics private constructor(private val sessionId: Lo
         recentEvents.joinToString("\n", prefix = "Emby Lite · Exo 播放诊断\n", postfix = "\n")
     }
 
-    fun analyticsListener(itemId: String, transcode: Boolean): AnalyticsListener = object : AnalyticsListener {
+    fun analyticsListener(itemId: String, transcode: Boolean, logToSystem: Boolean): AnalyticsListener = object : AnalyticsListener {
         private var bufferingSince: Long? = null
+
+        override fun onIsLoadingChanged(eventTime: AnalyticsListener.EventTime, isLoading: Boolean) {
+            // long：可播状态无法解释缓冲条长短，另记加载启停时的前方缓冲量以判断是否已达到时长或内存预算。
+            val message = "数据加载=${if (isLoading) "开始" else "停止"} item=$itemId " +
+                "mode=${if (transcode) "转码" else "直连"} " +
+                "前方缓冲=${eventTime.totalBufferedDurationMs}ms 进度=${eventTime.currentPlaybackPositionMs}ms"
+            record(message)
+            // long：真机开发验收需要即时读出缓冲量，正式包只在用户导出诊断时提供同一记录。
+            if (logToSystem) Log.d("PlaybackBuffer", message)
+        }
 
         override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
             val now = SystemClock.elapsedRealtime()

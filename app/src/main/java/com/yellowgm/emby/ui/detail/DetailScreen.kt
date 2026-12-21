@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
@@ -85,6 +84,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.MediaCover
@@ -1075,7 +1075,7 @@ private fun DetailActions(
                 onClick = onTogglePlayed,
             ) {
                 if (DetailViewModel.DetailAction.PLAYED in pendingActions) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    LoadingIndicator(size = 18.dp)
                 } else {
                     Icon(
                         if (played) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
@@ -1089,7 +1089,7 @@ private fun DetailActions(
                 onClick = onToggleFavorite,
             ) {
                 if (DetailViewModel.DetailAction.FAVORITE in pendingActions) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    LoadingIndicator(size = 18.dp)
                 } else {
                     Icon(
                         if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
