@@ -31,6 +31,26 @@ class BrowseRequestTrackerTest {
     }
 
     @Test
+    fun homeStartupGateFailureReleasesCurrentGeneration() {
+        val gate = HomeStartupGate()
+        gate.begin(3, setOf(HomeStartupPart.CAROUSEL, HomeStartupPart.LAYOUT))
+        gate.fail(3)
+        assertTrue(gate.isReady)
+    }
+
+    @Test
+    fun staleHomeStartupCallbacksCannotReleaseNewGeneration() {
+        val gate = HomeStartupGate()
+        gate.begin(3, setOf(HomeStartupPart.CAROUSEL))
+        gate.begin(4, setOf(HomeStartupPart.CAROUSEL))
+        gate.complete(3, HomeStartupPart.CAROUSEL)
+        gate.fail(3)
+        assertFalse(gate.isReady)
+        gate.complete(4, HomeStartupPart.CAROUSEL)
+        assertTrue(gate.isReady)
+    }
+
+    @Test
     fun coldStartLoadingDoesNotShowIndicatorButPullRefreshDoes() {
         assertFalse(shouldShowHomeBlockingLoading(isPullRefreshing = false, isLoading = true, hasContent = false))
         assertFalse(shouldShowHomePullIndicator(isPullRefreshing = false, hasContent = true))
