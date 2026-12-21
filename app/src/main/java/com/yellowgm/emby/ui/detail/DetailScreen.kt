@@ -64,6 +64,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -150,6 +151,16 @@ internal fun mediaBitrateLabel(bitsPerSecond: Long): String {
         String.format(Locale.US, "%.1f Kbps", bitsPerSecond / 1_024.0)
     }
 }
+
+private data class DetailPlaybackDisplaySnapshot(
+    val target: EmbyItem?,
+    val sources: List<MediaSource>,
+    val source: MediaSource?,
+    val audioTracks: List<TrackOption>,
+    val selectedAudioIndex: Int?,
+    val subtitleTracks: List<TrackOption>,
+    val selectedSubtitleIndex: Int?,
+)
 
 internal class DetailViewModel(
     private val repository: EmbyRepository,
@@ -688,6 +699,31 @@ private fun DetailContent(
     }
     var selectedAudioDisabled by rememberSaveable(actionTarget?.id, mediaSource?.id) { mutableStateOf(false) }
     var selectedSubtitleDisabled by rememberSaveable(actionTarget?.id, mediaSource?.id) { mutableStateOf(false) }
+    val sourceSpecificationsLoading = episodic && (
+        episodesLoading || target?.type == "Episode" && target.mediaSources.isEmpty() &&
+            enrichedTarget?.id != target.id && !sourceDetailsUnavailable
+        )
+    val currentPlaybackDisplay = DetailPlaybackDisplaySnapshot(
+        target = actionTarget,
+        sources = sources,
+        source = mediaSource,
+        audioTracks = audioTracks,
+        selectedAudioIndex = selectedAudioIndex,
+        subtitleTracks = subtitleTracks,
+        selectedSubtitleIndex = selectedSubtitleIndex,
+    )
+    var lastReadyPlaybackDisplay by remember(item.id) {
+        mutableStateOf<DetailPlaybackDisplaySnapshot?>(null)
+    }
+    val playbackDisplay = if (sourceSpecificationsLoading) {
+        lastReadyPlaybackDisplay ?: currentPlaybackDisplay
+    } else currentPlaybackDisplay
+    // long：新集补取片源期间保留上一集已完整显示的规格和轨道文案，避免控件整块消失再重新排版。
+    SideEffect {
+        if (!sourceSpecificationsLoading && lastReadyPlaybackDisplay != currentPlaybackDisplay) {
+            lastReadyPlaybackDisplay = currentPlaybackDisplay
+        }
+    }
     val playTarget: (String, String) -> Unit = { id, title ->
         onPlay(
             // long：轨道索引属于当前片源，即使未手动切换版本也要固定源 ID，避免播放协商改选另一个文件。
@@ -741,16 +777,20 @@ private fun DetailContent(
                 onTone = { tone -> if (artwork != null) onArtworkTone(artwork, tone) },
                 onUnavailable = { episodeArtwork?.unavailable(it) })
             DetailActions(
-                item, actionTarget, mediaSource, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
+                item, actionTarget, playbackDisplay.source, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
+                choiceSources = playbackDisplay.sources,
+                choiceSelectionEnabled = !sourceSpecificationsLoading,
+                displayTarget = playbackDisplay.target ?: actionTarget,
+                episodeTitleTarget = actionTarget ?: playbackDisplay.target,
                 showCurrentVersionAndTracks = media.showCurrentVersionAndTracks,
-                audioTracks = audioTracks,
-                selectedAudioIndex = selectedAudioIndex,
+                audioTracks = playbackDisplay.audioTracks,
+                selectedAudioIndex = playbackDisplay.selectedAudioIndex,
                 onSelectAudio = {
                     selectedAudioIndex = it
                     selectedAudioDisabled = it == null
                 },
-                subtitleTracks = subtitleTracks,
-                selectedSubtitleIndex = selectedSubtitleIndex,
+                subtitleTracks = playbackDisplay.subtitleTracks,
+                selectedSubtitleIndex = playbackDisplay.selectedSubtitleIndex,
                 onSelectSubtitle = {
                     selectedSubtitleIndex = it
                     selectedSubtitleDisabled = it == null
@@ -759,10 +799,7 @@ private fun DetailContent(
                 pendingActions = pendingActions,
                 episodesLoading = episodesLoading,
                 episodesFailed = episodesError != null,
-                sourceSpecificationsLoading = episodic && (
-                    episodesLoading || target?.type == "Episode" && target.mediaSources.isEmpty() &&
-                        enrichedTarget?.id != target.id && !sourceDetailsUnavailable
-                    ),
+                sourceSpecificationsLoading = sourceSpecificationsLoading,
                 sourceSpecificationsUnavailable = sourceDetailsUnavailable,
                 onMore = {
                     // long：菜单打开后固定当前账号、单集及版本，之后的网络回读不会更换操作目标。
@@ -996,6 +1033,10 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
+    choiceSources: List<MediaSource>,
+    choiceSelectionEnabled: Boolean,
+    displayTarget: EmbyItem?,
+    episodeTitleTarget: EmbyItem?,
     showCurrentVersionAndTracks: Boolean,
     audioTracks: List<TrackOption>,
     selectedAudioIndex: Int?,
@@ -1012,13 +1053,26 @@ private fun DetailActions(
     onMore: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val episodePlaybackTitle = episodeTitleTarget?.takeIf { it.type.equals("Episode", ignoreCase = true) }?.let { episode ->
+        val seriesTitle = episode.seriesName?.takeIf(String::isNotBlank)
+            ?: item.name.takeIf(String::isNotBlank)
+        val episodeNumber = if (episode.parentIndexNumber != null && episode.indexNumber != null) {
+            String.format(Locale.ROOT, "S%02dE%02d", episode.parentIndexNumber, episode.indexNumber)
+        } else episode.episodeLabel
+        listOfNotNull(seriesTitle, episodeNumber).joinToString(" ").ifBlank { null }
+    }
     val metadata = buildList {
         item.communityRating?.takeIf { it > 0 }?.let { add("★ %.1f".format(it)) }
         item.officialRating?.takeIf { it.isNotBlank() }?.let { add(it) }
         item.productionYear?.let { add(if (item.status == "Continuing") "$it 至今" else "$it") }
         if (seasonCount > 0) add("共 $seasonCount 季")
-        (source?.runTimeTicks ?: target?.runTimeTicks ?: item.runTimeTicks)
-            ?.takeIf { it > 0 }?.let { add(formatRuntime(it / 10_000)) }
+        val runtimeTicks = listOfNotNull(
+            source?.runTimeTicks,
+            displayTarget?.runTimeTicks,
+            target?.runTimeTicks,
+            item.runTimeTicks,
+        ).firstOrNull { it > 0 }
+        runtimeTicks?.let(::detailRuntimeLabel)?.takeIf(String::isNotBlank)?.let { add(it) }
     }.filter { it.isNotBlank() }
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
     val specs = listOfNotNull(
@@ -1029,17 +1083,28 @@ private fun DetailActions(
         source?.container?.uppercase(),
     )
     Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        listOf(metadata, item.genres, specs).filter { it.isNotEmpty() }.forEach { parts ->
+        listOf(metadata, item.genres).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
                 parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
+        if (specs.isNotEmpty()) {
+            Text(
+                specs.joinToString(" · "),
+                Modifier.padding(vertical = 1.dp).heightIn(min = 32.dp),
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         when {
-            sourceSpecificationsLoading -> SpecificationSkeleton()
-            sourceSpecificationsUnavailable -> Text(
-                "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp),
+            sourceSpecificationsLoading && specs.isEmpty() -> SpecificationSkeleton()
+            sourceSpecificationsUnavailable && source == null -> Text(
+                "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp).heightIn(min = 32.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -1067,6 +1132,7 @@ private fun DetailActions(
                 position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
             }, style = MaterialTheme.typography.labelLarge)
         }
+        if (!showCurrentVersionAndTracks) episodePlaybackTitle?.let { EpisodePlaybackLabel(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             val played = item.userData?.played == true
             val favorite = item.userData?.isFavorite == true
@@ -1098,11 +1164,11 @@ private fun DetailActions(
                 }
             }
             if (!showCurrentVersionAndTracks) {
-                if (source != null && source.id != null && target != null) {
-                    VersionChoiceButton(target.mediaSources, source, onSelectSource)
+                source?.takeIf { it.id != null }?.let { selectedSource ->
+                    VersionChoiceButton(choiceSources, selectedSource, onSelectSource, enabled = choiceSelectionEnabled)
                 }
-                AudioChoiceButton(audioTracks, selectedAudioIndex, onSelectAudio)
-                SubtitleChoiceButton(subtitleTracks, selectedSubtitleIndex, onSelectSubtitle)
+                AudioChoiceButton(audioTracks, selectedAudioIndex, onSelectAudio, enabled = choiceSelectionEnabled)
+                SubtitleChoiceButton(subtitleTracks, selectedSubtitleIndex, onSelectSubtitle, enabled = choiceSelectionEnabled)
             }
             IconButton(onClick = onMore) {
                 Icon(Icons.Filled.MoreVert, "更多操作", Modifier.size(21.dp).rotate(90f), tint = colors.onSurface)
@@ -1111,8 +1177,10 @@ private fun DetailActions(
         if (showCurrentVersionAndTracks) {
             DetailPlaybackChoiceGroup(
                 selectionKey = target?.id.orEmpty(),
-                sources = target?.mediaSources.orEmpty(),
+                episodeTitle = episodePlaybackTitle,
+                sources = choiceSources,
                 selectedSource = source,
+                selectionEnabled = choiceSelectionEnabled,
                 onSelectSource = onSelectSource,
                 audioTracks = audioTracks,
                 selectedAudioIndex = selectedAudioIndex,
@@ -1141,7 +1209,7 @@ private fun DetailActions(
 
 @Composable
 private fun SpecificationSkeleton() {
-    Box(Modifier.fillMaxWidth().padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
         // long：规格在手机宽度通常显示为单行，骨架按文字行高占位，避免切集时播放按钮上下跳动。
         ImageSkeleton(Modifier.widthIn(max = 340.dp).fillMaxWidth(.86f).height(16.dp).clip(CircleShape))
     }

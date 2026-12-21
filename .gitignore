@@ -29,7 +29,7 @@ Thumbs.db
 # Kotlin
 .kotlin/
 
-# Release artifacts (built APKs are published to GitHub Releases, never committed)
+# Release artifacts (all local copies stay out of Git; publish APKs as GitHub Release assets)
 releases/
 *.apk
 

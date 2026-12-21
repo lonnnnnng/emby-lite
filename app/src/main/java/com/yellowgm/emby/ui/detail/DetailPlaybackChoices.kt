@@ -2,6 +2,7 @@ package com.yellowgm.emby.ui.detail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,14 +69,17 @@ internal fun VersionChoiceButton(
     inline: Boolean = false,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     val choices = remember(sources) { sources.filter { !it.id.isNullOrBlank() } }
     if (choices.size < 2) return
     val currentIndex = choices.indexOfFirst { it.id == selectedSource.id }.coerceAtLeast(0)
     var localExpanded by remember(choices.map { it.id }, selectedSource.id) { mutableStateOf(false) }
-    val isExpanded = expanded ?: localExpanded
+    val isExpanded = enabled && (expanded ?: localExpanded)
     val setExpanded: (Boolean) -> Unit = { value ->
-        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        if (enabled) {
+            if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        }
     }
     // long：版本项同时展示片源规格，让用户在启动播放前能区分同一集的不同编码文件。
     ChoiceIconAnchor(
@@ -81,6 +88,7 @@ internal fun VersionChoiceButton(
         inline = inline,
         expanded = isExpanded,
         onExpandedChange = setExpanded,
+        enabled = enabled,
         icon = { VersionGlyph(it) },
     ) {
         choices.forEachIndexed { index, source ->
@@ -89,6 +97,7 @@ internal fun VersionChoiceButton(
                 text = {
                     Column {
                         Text(source.versionLabel(index), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         versionDetails(source)?.let { details ->
                             Text(details, fontSize = 11.sp, lineHeight = 15.sp,
@@ -112,14 +121,17 @@ internal fun AudioChoiceButton(
     inline: Boolean = false,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     if (tracks.isEmpty()) return
     val labels = remember(tracks) { tracks.menuLabels() }
     val selectedLabel = labels[selectedIndex] ?: "关闭"
     var localExpanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
-    val isExpanded = expanded ?: localExpanded
+    val isExpanded = enabled && (expanded ?: localExpanded)
     val setExpanded: (Boolean) -> Unit = { value ->
-        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        if (enabled) {
+            if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        }
     }
     ChoiceIconAnchor(
         description = "音轨，当前 $selectedLabel",
@@ -127,6 +139,7 @@ internal fun AudioChoiceButton(
         inline = inline,
         expanded = isExpanded,
         onExpandedChange = setExpanded,
+        enabled = enabled,
         icon = { AudioTrackGlyph(Modifier.size(19.dp), it) },
     ) {
         TrackChoiceItem("关闭", selectedIndex == null) { setExpanded(false); onSelect(null) }
@@ -147,14 +160,17 @@ internal fun SubtitleChoiceButton(
     inline: Boolean = false,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     if (tracks.isEmpty()) return
     val labels = remember(tracks) { tracks.menuLabels() }
     val selectedLabel = labels[selectedIndex] ?: "关闭"
     var localExpanded by remember(tracks.map { it.index }, selectedIndex) { mutableStateOf(false) }
-    val isExpanded = expanded ?: localExpanded
+    val isExpanded = enabled && (expanded ?: localExpanded)
     val setExpanded: (Boolean) -> Unit = { value ->
-        if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        if (enabled) {
+            if (onExpandedChange == null) localExpanded = value else onExpandedChange(value)
+        }
     }
     ChoiceIconAnchor(
         description = "字幕，当前 $selectedLabel",
@@ -162,6 +178,7 @@ internal fun SubtitleChoiceButton(
         inline = inline,
         expanded = isExpanded,
         onExpandedChange = setExpanded,
+        enabled = enabled,
         icon = { SubtitleGlyph(Modifier.size(20.dp), it) },
     ) {
         TrackChoiceItem("关闭", selectedIndex == null) { setExpanded(false); onSelect(null) }
@@ -177,6 +194,8 @@ internal fun SubtitleChoiceButton(
 @Composable
 internal fun DetailPlaybackChoiceGroup(
     selectionKey: String,
+    episodeTitle: String?,
+    selectionEnabled: Boolean,
     sources: List<MediaSource>,
     selectedSource: MediaSource?,
     onSelectSource: (MediaSource) -> Unit,
@@ -191,7 +210,7 @@ internal fun DetailPlaybackChoiceGroup(
     val hasVersions = selectedSource?.id != null && choices.size > 1
     val hasAudio = audioTracks.isNotEmpty()
     val hasSubtitles = subtitleTracks.isNotEmpty()
-    if (!hasVersions && !hasAudio && !hasSubtitles) return
+    if (episodeTitle.isNullOrBlank() && !hasVersions && !hasAudio && !hasSubtitles) return
 
     var expandedChoice by remember(
         selectionKey,
@@ -200,16 +219,25 @@ internal fun DetailPlaybackChoiceGroup(
         subtitleTracks.map { it.index },
     ) { mutableStateOf<DetailInlineChoice?>(null) }
     val colors = MaterialTheme.colorScheme
+    val choiceShape = RoundedCornerShape(12.dp)
     Column(
         Modifier.fillMaxWidth()
             .padding(top = 4.dp)
-            .background(colors.surfaceContainer, RoundedCornerShape(10.dp)),
+            .background(colors.onSurface.copy(alpha = 0.035f), choiceShape)
+            .clip(choiceShape)
+            // long：低透明度前景色叠在海报底色上，暖色页面仍透出，同时保留柔和圆角边界。
+            .border(1.dp, colors.onSurface.copy(alpha = 0.045f), choiceShape),
     ) {
+        episodeTitle?.takeIf(String::isNotBlank)?.let {
+            EpisodePlaybackLabel(it)
+            if (hasVersions || hasAudio || hasSubtitles) ChoiceRowDivider()
+        }
         if (hasVersions) {
             VersionChoiceButton(
                 sources = choices,
                 selectedSource = requireNotNull(selectedSource),
                 onSelect = onSelectSource,
+                enabled = selectionEnabled,
                 inline = true,
                 expanded = expandedChoice == DetailInlineChoice.VERSION,
                 onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.VERSION else null },
@@ -221,6 +249,7 @@ internal fun DetailPlaybackChoiceGroup(
                 tracks = audioTracks,
                 selectedIndex = selectedAudioIndex,
                 onSelect = onSelectAudio,
+                enabled = selectionEnabled,
                 inline = true,
                 expanded = expandedChoice == DetailInlineChoice.AUDIO,
                 onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.AUDIO else null },
@@ -232,6 +261,7 @@ internal fun DetailPlaybackChoiceGroup(
                 tracks = subtitleTracks,
                 selectedIndex = selectedSubtitleIndex,
                 onSelect = onSelectSubtitle,
+                enabled = selectionEnabled,
                 inline = true,
                 expanded = expandedChoice == DetailInlineChoice.SUBTITLE,
                 onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.SUBTITLE else null },
@@ -241,10 +271,30 @@ internal fun DetailPlaybackChoiceGroup(
 }
 
 @Composable
+internal fun EpisodePlaybackLabel(title: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VersionGlyph(colors.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            title,
+            Modifier.weight(1f),
+            fontSize = 13.sp,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun ChoiceRowDivider() {
     HorizontalDivider(
         Modifier.padding(horizontal = 12.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
     )
 }
 
@@ -255,21 +305,24 @@ private fun ChoiceIconAnchor(
     inline: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
+    enabled: Boolean,
     icon: @Composable (Color) -> Unit,
     menu: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    var inlineAnchorWidthPx by remember { mutableIntStateOf(0) }
+    val inlineAnchorWidth = with(LocalDensity.current) { inlineAnchorWidthPx.toDp() }
     Box(
         if (inline) Modifier.fillMaxWidth() else Modifier,
     ) {
         if (inline) {
             Box(
-                Modifier.fillMaxWidth().height(36.dp),
+                Modifier.fillMaxWidth().height(36.dp).onSizeChanged { inlineAnchorWidthPx = it.width },
             ) {
                 Row(
                     Modifier.fillMaxWidth()
                         .height(36.dp)
-                        .clickable(role = Role.Button) { onExpandedChange(!expanded) }
+                        .clickable(enabled = enabled, role = Role.Button) { onExpandedChange(!expanded) }
                         .semantics { contentDescription = description }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -280,6 +333,7 @@ private fun ChoiceIconAnchor(
                         rowValue.orEmpty(),
                         Modifier.weight(1f),
                         fontSize = 13.sp,
+                        color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -287,9 +341,12 @@ private fun ChoiceIconAnchor(
                 }
                 // long：详情页是可滚动的懒列表，菜单必须由独立 Popup 绘制，避免被简介或后续卡片裁切。
                 DropdownMenu(
-                    expanded = expanded,
+                    expanded = expanded && enabled,
                     onDismissRequest = { onExpandedChange(false) },
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    // long：弹层与整行版本选择器同宽，长名称在选项内截断，避免 Popup 自行扩展到屏幕宽度。
+                    modifier = if (inlineAnchorWidthPx > 0) {
+                        Modifier.width(inlineAnchorWidth).heightIn(max = 320.dp)
+                    } else Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     containerColor = colors.surfaceContainerHigh,
                     tonalElevation = 0.dp,
                     shadowElevation = 4.dp,
@@ -301,11 +358,12 @@ private fun ChoiceIconAnchor(
             IconButton(
                 onClick = { onExpandedChange(!expanded) },
                 modifier = Modifier.size(44.dp).semantics { contentDescription = description },
+                enabled = enabled,
             ) {
                 icon(colors.onSurface)
             }
             DropdownMenu(
-                expanded = expanded,
+                expanded = expanded && enabled,
                 onDismissRequest = { onExpandedChange(false) },
                 modifier = Modifier.widthIn(min = 164.dp, max = 220.dp).heightIn(max = 360.dp),
                 containerColor = colors.surfaceContainer,
@@ -334,7 +392,10 @@ private fun ChoiceChevron(expanded: Boolean, tint: Color) {
 @Composable
 private fun TrackChoiceItem(label: String, selected: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
-        text = { Text(label, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        },
         modifier = choiceItemModifier(selected),
         onClick = onClick,
     )
@@ -342,6 +403,7 @@ private fun TrackChoiceItem(label: String, selected: Boolean, onClick: () -> Uni
 
 @Composable
 private fun choiceItemModifier(selected: Boolean): Modifier = Modifier
+    .fillMaxWidth()
     .padding(horizontal = 5.dp)
     .clip(RoundedCornerShape(8.dp))
     .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f) else Color.Transparent)

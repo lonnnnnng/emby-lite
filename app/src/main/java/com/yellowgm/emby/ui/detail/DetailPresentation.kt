@@ -12,6 +12,20 @@ internal data class DetailExternalLink(val name: String, val url: String)
 
 internal data class DetailMediaField(val label: String, val value: String?)
 
+internal fun detailRuntimeLabel(runtimeTicks: Long): String {
+    // long：Emby 时长以 100 纳秒 tick 计量，详情首行统一精确显示到秒并使用中文单位。
+    val totalSeconds = runtimeTicks.coerceAtLeast(0L) / 10_000_000L
+    if (totalSeconds == 0L) return ""
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return when {
+        hours > 0 -> String.format(Locale.ROOT, "%d时%02d分%02d秒", hours, minutes, seconds)
+        minutes > 0 -> String.format(Locale.ROOT, "%d分%02d秒", minutes, seconds)
+        else -> String.format(Locale.ROOT, "%02d秒", seconds)
+    }
+}
+
 internal fun buildExternalLinks(
     externalUrls: List<ExternalUrlInfo>,
     providerIds: Map<String, String>,
