@@ -38,3 +38,6 @@ refs/
 
 # Local media downloads (large, not committed)
 downloads/
+
+# Local build and inspection reports
+reports/
