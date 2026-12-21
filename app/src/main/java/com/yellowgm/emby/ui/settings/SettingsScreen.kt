@@ -3,6 +3,7 @@ package com.yellowgm.emby.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.R
 import com.yellowgm.emby.data.ChapterVisibility
+import com.yellowgm.emby.data.DecoderPreference
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.GitHubReleaseChecker
 import com.yellowgm.emby.data.EpisodeArtwork
@@ -43,18 +45,23 @@ import com.yellowgm.emby.data.isVersionNewer
 import com.yellowgm.emby.ui.common.*
 import com.yellowgm.emby.ui.player.ExportPlaybackDiagnostics
 import com.yellowgm.emby.ui.player.PlaybackDiagnostics
+import com.yellowgm.emby.ui.player.PlaybackStreamCache
 import com.yellowgm.emby.ui.theme.Appearance
 import com.yellowgm.emby.ui.theme.BackgroundStyle
 import com.yellowgm.emby.ui.theme.LocalAppearance
 import com.yellowgm.emby.ui.theme.PageTransition
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 internal enum class SettingsPage(val route: String, val title: String) {
     THEME("settings/theme", "主题"),
     LIBRARIES("settings/libraries", "媒体库"),
     INTERACTION("settings/interaction", "交互"),
     PLAYER("settings/player", "播放器"),
+    EXO_PLAYER("settings/exo-player", "Exo 播放器设置"),
     QUALITY("settings/quality", "流媒体与画质"),
 }
 
@@ -84,7 +91,8 @@ internal fun SettingsScreen(
                 SettingsPage.THEME -> ThemeOptions()
                 SettingsPage.LIBRARIES -> MediaOptions(repository)
                 SettingsPage.INTERACTION -> InteractionOptions(repository)
-                SettingsPage.PLAYER -> PlaybackOptions(repository)
+                SettingsPage.PLAYER -> PlaybackOptions(repository) { onOpen(SettingsPage.EXO_PLAYER) }
+                SettingsPage.EXO_PLAYER -> ExoPlayerOptions(repository)
                 SettingsPage.QUALITY -> QualityOptions(repository)
             }
         }
@@ -442,7 +450,7 @@ private fun InteractionOptions(repository: EmbyRepository) {
 }
 
 @Composable
-private fun PlaybackOptions(repository: EmbyRepository) {
+private fun PlaybackOptions(repository: EmbyRepository, onOpenExoSettings: () -> Unit) {
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     fun update(transform: (PlaybackPrefs) -> PlaybackPrefs) {
@@ -479,6 +487,10 @@ private fun PlaybackOptions(repository: EmbyRepository) {
             update { it.copy(options = it.options.copy(autoSkipIntro = enabled)) }
         }
         HillsDivider()
+        HillsToggleRow("自动跳过片尾", prefs.options.autoSkipCredits, "需要服务器提供有效的片尾时间段") { enabled ->
+            update { it.copy(options = it.options.copy(autoSkipCredits = enabled)) }
+        }
+        HillsDivider()
         HillsToggleRow("预加载下一集", prefs.options.preloadNextEpisode, "临近片尾时为下一集直连视频缓存最多 2 MiB") { enabled ->
             update { it.copy(options = it.options.copy(preloadNextEpisode = enabled)) }
         }
@@ -512,6 +524,171 @@ private fun PlaybackOptions(repository: EmbyRepository) {
             ExportPlaybackDiagnostics(diagnostics)
         }
     }
+    HillsSectionTitle("Exo 播放器")
+    HillsGroup {
+        SettingsLink(Icons.Outlined.Settings, "Exo 播放器设置", "解码模式、缓存时长和磁盘缓存") {
+            onOpenExoSettings()
+        }
+    }
+}
+
+@Composable
+private fun ExoPlayerOptions(repository: EmbyRepository) {
+    val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cachedBytes by remember(context) { mutableLongStateOf(0L) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+
+    fun updateOptions(transform: (com.yellowgm.emby.data.PlayerOptions) -> com.yellowgm.emby.data.PlayerOptions) {
+        scope.launch { repository.updatePlaybackPrefs { it.copy(options = transform(it.options)) } }
+    }
+
+    LaunchedEffect(context) {
+        cachedBytes = withContext(Dispatchers.IO) { PlaybackStreamCache.cachedBytes(context) }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    HillsSectionTitle("解码")
+    HillsGroup {
+        HillsChoiceRow(
+            "视频解码模式",
+            prefs.options.videoDecoderPreference.title,
+            DecoderPreference.entries.map { it.title },
+        ) { index -> updateOptions { it.copy(videoDecoderPreference = DecoderPreference.entries[index]) } }
+        HillsDivider()
+        HillsChoiceRow(
+            "音频解码模式",
+            prefs.options.audioDecoderPreference.title,
+            DecoderPreference.entries.map { it.title },
+        ) { index -> updateOptions { it.copy(audioDecoderPreference = DecoderPreference.entries[index]) } }
+        Text(
+            "硬解或软解不可用时，播放器仍会尝试设备支持的其他解码器。",
+            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    HillsSectionTitle("缓冲与缓存")
+    HillsGroup {
+        ExoIntegerSlider(
+            title = "最大缓存大小（MB）",
+            detail = if (prefs.options.bufferSizeMb > 400) {
+                "超过 400 MB 属于实验设置，部分设备可能不稳定。低内存设备会自动限制实际值。"
+            } else {
+                "达到内存预算或时长上限后停止预读。低内存设备会自动限制实际值。"
+            },
+            selected = prefs.options.bufferSizeMb,
+            values = listOf(50, 100, 150, 200, 250, 300, 350, 400, 500, 750, 1_024),
+            displayValue = { "$it MB" },
+        ) { size -> updateOptions { it.copy(bufferSizeMb = size) } }
+        HillsDivider()
+        ExoIntegerSlider(
+            title = "最大缓存时长（秒）",
+            detail = "达到缓存时长或内存预算后停止预读。低内存设备上限为 120 秒。",
+            selected = prefs.options.bufferDurationSeconds,
+            values = listOf(30, 60, 90, 120, 180, 240, 300, 420, 600),
+            displayValue = { "$it 秒" },
+        ) { duration -> updateOptions { it.copy(bufferDurationSeconds = duration) } }
+        HillsDivider()
+        ExoIntegerSlider(
+            title = "最大磁盘缓存（GB）",
+            detail = "0 表示关闭。仅缓存在线播放媒体，不影响已下载文件。容量变更在下一次播放时生效。",
+            selected = prefs.options.diskCacheSizeGb,
+            values = listOf(0, 1, 2, 4, 8, 16),
+            displayValue = { if (it == 0) "关闭" else "$it GB" },
+        ) { size -> updateOptions { it.copy(diskCacheSizeGb = size) } }
+        HillsDivider()
+        HillsToggleRow(
+            "播放结束后自动清理磁盘缓存",
+            prefs.options.clearDiskCacheOnPlaybackEnd,
+            "退出本次播放页后清理。自动连播切集时会继续保留缓存。",
+        ) { enabled -> updateOptions { it.copy(clearDiskCacheOnPlaybackEnd = enabled) } }
+    }
+
+    HillsSectionTitle("缓存管理")
+    HillsGroup {
+        SettingsLink(
+            Icons.Outlined.Delete,
+            if (clearing) "正在清空缓存…" else "清空播放器缓存",
+            "当前占用 ${formatCacheSize(cachedBytes)}。不会删除离线下载。",
+        ) {
+            if (!clearing) confirmClear = true
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { if (!clearing) confirmClear = false },
+            title = { Text("清空播放器缓存") },
+            text = { Text("这会删除在线播放缓存，不会影响离线下载。正在播放时会等到播放结束后清理。") },
+            confirmButton = {
+                TextButton(enabled = !clearing, onClick = {
+                    clearing = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) { PlaybackStreamCache.clear(context) }
+                            cachedBytes = withContext(Dispatchers.IO) { PlaybackStreamCache.cachedBytes(context) }
+                            Toast.makeText(
+                                context,
+                                if (result == com.yellowgm.emby.ui.player.PlaybackCacheClearResult.AFTER_PLAYBACK) {
+                                    "将在本次播放结束后清理缓存"
+                                } else {
+                                    "播放器缓存已清空"
+                                },
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            confirmClear = false
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "清空播放器缓存失败", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            clearing = false
+                        }
+                    }
+                }) { Text(if (clearing) "正在清理" else "清空") }
+            },
+            dismissButton = {
+                TextButton(enabled = !clearing, onClick = { confirmClear = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ExoIntegerSlider(
+    title: String,
+    detail: String,
+    selected: Int,
+    values: List<Int>,
+    displayValue: (Int) -> String,
+    onSelected: (Int) -> Unit,
+) {
+    val selectedIndex = values.indexOf(selected).takeIf { it >= 0 } ?: 0
+    var draftIndex by remember(values, selectedIndex) { mutableIntStateOf(selectedIndex) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text(displayValue(values[draftIndex]), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Slider(
+            value = draftIndex.toFloat(),
+            onValueChange = { draftIndex = it.roundToInt().coerceIn(values.indices) },
+            onValueChangeFinished = { onSelected(values[draftIndex]) },
+            valueRange = 0f..values.lastIndex.toFloat(),
+            steps = (values.size - 2).coerceAtLeast(0),
+        )
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun formatCacheSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "${bytes / (1024L * 1024 * 1024)} GB"
+    bytes >= 1024L * 1024 -> "${bytes / (1024L * 1024)} MB"
+    bytes >= 1024L -> "${bytes / 1024} KB"
+    else -> "$bytes B"
 }
 
 @Composable

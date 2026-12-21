@@ -1430,7 +1430,7 @@ private fun PlayerStage(
                     onDecoder = { preference ->
                         morePanel = false
                         if (rendering.decoder != preference) {
-                            rendering.decoder = preference
+                            rendering.chooseVideoDecoder(preference)
                             // long：重新准备同一播放项以释放旧解码器，不重建 Emby 会话或丢弃外挂字幕。
                             val media = player.currentMediaItem
                             if (media != null) {

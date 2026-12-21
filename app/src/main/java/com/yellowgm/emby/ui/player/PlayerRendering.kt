@@ -9,24 +9,37 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-
-internal enum class DecoderPreference(val title: String) {
-    AUTO("自动"), HARDWARE("硬解优先"), SOFTWARE("软解优先")
-}
+import com.yellowgm.emby.data.DecoderPreference
 
 internal class PlayerRendering {
     // long：界面线程负责调节，解码和渲染在 Media3 播放线程执行。每个播放页独享这些临时参数。
     @Volatile var decoder = DecoderPreference.AUTO
+    @Volatile var audioDecoder = DecoderPreference.AUTO
+    @Volatile private var videoDecoderOverridden = false
     @Volatile var audioDelayMs = 0
     @Volatile var subtitleDelayMs = 0
+
+    fun applyDecoderPreferences(video: DecoderPreference, audio: DecoderPreference) {
+        if (!videoDecoderOverridden) decoder = video
+        audioDecoder = audio
+    }
+
+    fun chooseVideoDecoder(value: DecoderPreference) {
+        videoDecoderOverridden = true
+        decoder = value
+    }
 
     fun renderers(context: Context): RenderersFactory {
         val factory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mime, secure, tunneling ->
                 val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-                // long：只调整视频解码器的尝试顺序。遇到不支持的编码或分辨率仍可用设备的其他解码器。
-                when (if (MimeTypes.isVideo(mime)) decoder else DecoderPreference.AUTO) {
+                // long：音视频分别沿用设置页首选解码器，Media3 fallback 仍负责不兼容编码的可播性。
+                when (when {
+                    MimeTypes.isVideo(mime) -> decoder
+                    MimeTypes.isAudio(mime) -> audioDecoder
+                    else -> DecoderPreference.AUTO
+                }) {
                     DecoderPreference.AUTO -> candidates
                     DecoderPreference.HARDWARE -> candidates.sortedByDescending { it.hardwareAccelerated }
                     DecoderPreference.SOFTWARE -> candidates.sortedByDescending { it.softwareOnly }

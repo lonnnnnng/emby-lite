@@ -11,6 +11,7 @@ import android.os.Binder
 import android.os.IBinder
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -20,6 +21,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.yellowgm.emby.MainActivity
 import com.yellowgm.emby.data.EmbyApi
+import com.yellowgm.emby.data.PlayerOptions
 import com.yellowgm.emby.data.Session
 import okhttp3.OkHttpClient
 
@@ -27,6 +29,8 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var currentHandle: PlaybackHandle? = null
     private var currentPlayer: ExoPlayer? = null
+    private var currentCacheLease: PlaybackStreamCache.Lease? = null
+    private var clearCacheOnPlaybackEnd = false
     private val binding = PlayerBinding()
 
     internal inner class PlayerBinding : Binder() {
@@ -44,57 +48,71 @@ class PlaybackService : MediaSessionService() {
         diagnostics: PlaybackDiagnostics,
         cache: PrefetchedEpisode?,
         rendering: PlayerRendering,
+        options: PlayerOptions,
         localSubtitle: androidx.media3.common.MediaItem.SubtitleConfiguration? = null,
     ): ExoPlayer {
         val plan = handle.plan
         val isLowRamDevice = getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
-        val bufferPolicy = playbackBufferPolicy(isLowRamDevice)
-        // long：本地文件只交给文件数据源，离线播放无需构造携带 Emby 身份的 HTTP 请求。
-        val dataSource = if (handle.session == null) DefaultDataSource.Factory(this) else {
-            val httpFactory = streamDataSource(client, handle.session)
-            DefaultDataSource.Factory(this, cache?.playbackFactory(httpFactory, diagnostics) ?: httpFactory)
-        }
-        val loadControl = DefaultLoadControl.Builder()
-            .apply {
-                // long：延长时间窗口时同步提高压缩样本预算，避免高码率片源仍先撞上默认字节上限。
-                bufferPolicy.targetBufferBytes?.let(::setTargetBufferBytes)
-            }
-            .setBufferDurationsMs(
-                bufferPolicy.minBufferMs,
-                bufferPolicy.maxBufferMs,
-                bufferPolicy.bufferForPlaybackMs,
-                bufferPolicy.bufferForPlaybackAfterRebufferMs,
-            )
-            .apply {
-                // long：直连和转码都保留短时回看样本，缩短回退后重新读取数据的等待。
-                if (bufferPolicy.backBufferDurationMs > 0) {
-                    setBackBuffer(bufferPolicy.backBufferDurationMs, bufferPolicy.retainBackBufferFromKeyframe)
+        val bufferPolicy = playbackBufferPolicy(isLowRamDevice, options.bufferSizeMb, options.bufferDurationSeconds)
+        val cacheLease = handle.session?.let { PlaybackStreamCache.acquire(this, options.diskCacheSizeGb) }
+        var playerBeingBuilt: ExoPlayer? = null
+        val player = try {
+            // long：可选媒体缓存只包装 Emby 网络流，离线文件不进入可淘汰的在线缓存目录。
+            val dataSource: DataSource.Factory = handle.session?.let { activeSession ->
+                val httpFactory = streamDataSource(client, activeSession)
+                val diskCachedFactory = cacheLease?.let { PlaybackStreamCache.factory(it, httpFactory, activeSession) } ?: httpFactory
+                DefaultDataSource.Factory(this, cache?.playbackFactory(diskCachedFactory, diagnostics) ?: diskCachedFactory)
+            } ?: DefaultDataSource.Factory(this)
+            val loadControl = DefaultLoadControl.Builder()
+                .setTargetBufferBytes(requireNotNull(bufferPolicy.targetBufferBytes))
+                .setBufferDurationsMs(
+                    bufferPolicy.minBufferMs,
+                    bufferPolicy.maxBufferMs,
+                    bufferPolicy.bufferForPlaybackMs,
+                    bufferPolicy.bufferForPlaybackAfterRebufferMs,
+                )
+                .apply {
+                    // long：低内存设备不保留上一段视频帧，普通设备回退后可复用短时关键帧缓存。
+                    if (bufferPolicy.backBufferDurationMs > 0) {
+                        setBackBuffer(bufferPolicy.backBufferDurationMs, bufferPolicy.retainBackBufferFromKeyframe)
+                    }
                 }
-            }
-            .build()
-        val player = ExoPlayer.Builder(this, rendering.renderers(this))
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(if (handle.session == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
-            .build()
-        diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
-        diagnostics.record("缓冲策略 目标=${bufferPolicy.minBufferMs}..${bufferPolicy.maxBufferMs}ms " +
-            "起播=${bufferPolicy.bufferForPlaybackMs}ms 恢复=${bufferPolicy.bufferForPlaybackAfterRebufferMs}ms " +
-            "回看=${bufferPolicy.backBufferDurationMs}ms 字节预算=${bufferPolicy.targetBufferBytes ?: "按轨道默认"} 低内存=$isLowRamDevice")
-        player.addAnalyticsListener(
-            diagnostics.analyticsListener(
-                plan.itemId,
-                plan.transcode,
-                logToSystem = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
-            ),
-        )
-        player.setMediaItem(buildMediaItem(plan, localSubtitle ?: plan.defaultSubtitleIndex?.let { initialSubtitleConfiguration(plan, it) }))
-        if (plan.startPositionMs > 0) player.seekTo(plan.startPositionMs)
+                .build()
+            ExoPlayer.Builder(this, rendering.renderers(this))
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+                .setAudioAttributes(AudioAttributes.DEFAULT, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(if (handle.session == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
+                .build()
+                .also { playerBeingBuilt = it }
+                .also {
+                    diagnostics.record("播放计划 item=${plan.itemId} mode=${if (plan.transcode) "转码" else "直连"}")
+                    diagnostics.record("缓冲策略 目标=${bufferPolicy.minBufferMs}..${bufferPolicy.maxBufferMs}ms " +
+                        "起播=${bufferPolicy.bufferForPlaybackMs}ms 恢复=${bufferPolicy.bufferForPlaybackAfterRebufferMs}ms " +
+                        "回看=${bufferPolicy.backBufferDurationMs}ms 字节预算=${bufferPolicy.targetBufferBytes} " +
+                        "磁盘缓存=${options.diskCacheSizeGb}GB 低内存=$isLowRamDevice")
+                    it.addAnalyticsListener(
+                        diagnostics.analyticsListener(
+                            plan.itemId,
+                            plan.transcode,
+                            logToSystem = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+                        ),
+                    )
+                    it.setMediaItem(buildMediaItem(plan, localSubtitle ?: plan.defaultSubtitleIndex?.let { index ->
+                        initialSubtitleConfiguration(plan, index)
+                    }))
+                    if (plan.startPositionMs > 0) it.seekTo(plan.startPositionMs)
+                }
+        } catch (failure: Throwable) {
+            playerBeingBuilt?.release()
+            PlaybackStreamCache.release(this, cacheLease, clearOnPlaybackEnd = false)
+            throw failure
+        }
 
         val previousPlayer = currentPlayer
         val previousHandle = currentHandle
+        val previousCacheLease = currentCacheLease
         val activeSession = session
         if (activeSession == null) {
             // long：通知打开正在播放的任务，避免回到 App 时另起一个 Emby 会话。
@@ -109,9 +127,12 @@ class PlaybackService : MediaSessionService() {
         }
         currentPlayer = player
         currentHandle = handle
+        currentCacheLease = cacheLease
+        clearCacheOnPlaybackEnd = options.clearDiskCacheOnPlaybackEnd
         if (previousPlayer != null) {
             previousHandle?.finish(previousPlayer.currentPosition)
             previousPlayer.release()
+            PlaybackStreamCache.release(this, previousCacheLease, clearOnPlaybackEnd = false)
         }
         return player
     }
@@ -119,8 +140,12 @@ class PlaybackService : MediaSessionService() {
     internal fun close(handle: PlaybackHandle? = currentHandle) {
         if (handle == null || handle !== currentHandle) return
         val player = currentPlayer ?: return
+        val cacheLease = currentCacheLease
+        val shouldClearCache = clearCacheOnPlaybackEnd
         currentHandle = null
         currentPlayer = null
+        currentCacheLease = null
+        clearCacheOnPlaybackEnd = false
         // long：先结束系统媒体会话，再释放播放器和它独占的 Emby 会话。
         session?.let {
             removeSession(it)
@@ -129,6 +154,7 @@ class PlaybackService : MediaSessionService() {
         session = null
         handle.finish(player.currentPosition)
         player.release()
+        PlaybackStreamCache.release(this, cacheLease, clearOnPlaybackEnd = shouldClearCache)
         stopSelf()
     }
 

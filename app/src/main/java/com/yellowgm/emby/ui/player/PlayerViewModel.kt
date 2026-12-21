@@ -159,6 +159,10 @@ internal class PlayerViewModel(
     internal val diagnostics = PlaybackDiagnostics.start()
 
     init {
+        // long：播放器首次建链前从持久化偏好初始化解码顺序，单次播放菜单仍可临时覆盖视频模式。
+        repository.playbackPrefs.value.options.let {
+            rendering.applyDecoderPreferences(it.videoDecoderPreference, it.audioDecoderPreference)
+        }
         bound = context.bindService(PlaybackService.bindingIntent(context), serviceConnection, Context.BIND_AUTO_CREATE)
         if (bound) {
             reload(forceTranscode = repository.shouldForceTranscode())
@@ -484,8 +488,18 @@ internal class PlayerViewModel(
         val wasPlaying = previous?.playWhenReady
         val speed = previous?.playbackParameters?.speed
         val audioOnly = previous?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_VIDEO) == true
+        val playbackOptions = repository.playbackPrefs.value.options
         val player = try {
-            host.open(handle, repository.streamClient(), diagnostics, cache, rendering, change?.localSubtitle)
+            rendering.applyDecoderPreferences(playbackOptions.videoDecoderPreference, playbackOptions.audioDecoderPreference)
+            host.open(
+                handle,
+                repository.streamClient(),
+                diagnostics,
+                cache,
+                rendering,
+                playbackOptions,
+                change?.localSubtitle,
+            )
         } catch (error: RuntimeException) {
             prepared.discard()
             closeActivePlayback()

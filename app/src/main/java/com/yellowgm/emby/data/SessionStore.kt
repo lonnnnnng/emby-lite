@@ -151,8 +151,20 @@ data class PlayerOptions(
     val autoSkipIntro: Boolean = false,
     val autoSkipCredits: Boolean = false,
     val preloadNextEpisode: Boolean = false,
+    // long：缓冲目标落在播放器设置里，旧版 JSON 缺少字段时沿用 Hills Exo 默认值。
+    val bufferSizeMb: Int = 200,
+    val bufferDurationSeconds: Int = 300,
+    val diskCacheSizeGb: Int = 0,
+    val clearDiskCacheOnPlaybackEnd: Boolean = false,
+    val videoDecoderPreference: DecoderPreference = DecoderPreference.AUTO,
+    val audioDecoderPreference: DecoderPreference = DecoderPreference.AUTO,
     val subtitles: SubtitleAppearance = SubtitleAppearance(),
 )
+
+@Serializable
+enum class DecoderPreference(val title: String) {
+    AUTO("自动"), HARDWARE("硬解优先"), SOFTWARE("软解优先"),
+}
 
 @Serializable
 data class SubtitleAppearance(

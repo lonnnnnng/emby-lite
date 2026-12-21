@@ -215,6 +215,9 @@ class SessionStoreSecurityTest {
             subtitleDelayMs = 450,
             controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true),
             options = old.options.copy(autoSkipIntro = true, versionPreference = VersionPreference.HIGHEST,
+                bufferSizeMb = 512, bufferDurationSeconds = 180, diskCacheSizeGb = 4,
+                clearDiskCacheOnPlaybackEnd = true, videoDecoderPreference = DecoderPreference.HARDWARE,
+                audioDecoderPreference = DecoderPreference.SOFTWARE,
                 subtitles = SubtitleAppearance(style = SubtitleStyle.OUTLINE, scalePercent = 125)),
         )
         store.savePlaybackPrefs(updated)

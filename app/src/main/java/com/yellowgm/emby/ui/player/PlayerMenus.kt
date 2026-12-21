@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yellowgm.emby.data.DecoderPreference
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.isPgs

@@ -484,7 +484,13 @@ private fun AppDestinations(
         }
         SettingsPage.entries.forEach { page ->
             composable(page.route) {
-                SettingsScreen(repository, page, onBack = { navController.popBackStack() })
+                // long：播放器设置还能打开 Exo 子页，子路由必须继续转发设置页导航回调。
+                SettingsScreen(
+                    repository,
+                    page,
+                    onBack = { navController.popBackStack() },
+                    onOpen = { navController.navigate(it.route) },
+                )
             }
         }
         composable(Routes.AGGREGATE) {
