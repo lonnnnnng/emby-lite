@@ -7,6 +7,30 @@ import org.junit.Test
 
 class BrowseRequestTrackerTest {
     @Test
+    fun homeStartupGateReleasesAfterAllRequiredSnapshotsArrive() {
+        val gate = HomeStartupGate()
+        val required = setOf(HomeStartupPart.CAROUSEL, HomeStartupPart.LIBRARIES, HomeStartupPart.RESUME, HomeStartupPart.LAYOUT)
+        gate.begin(sessionGeneration = 0, required = required)
+        gate.complete(0, HomeStartupPart.CAROUSEL)
+        gate.complete(0, HomeStartupPart.RESUME)
+        gate.complete(0, HomeStartupPart.LIBRARIES)
+        assertFalse(gate.isReady)
+        gate.complete(0, HomeStartupPart.LAYOUT)
+        assertTrue(gate.isReady)
+
+        gate.begin(sessionGeneration = 1, required = required)
+        assertFalse(gate.isReady)
+    }
+
+    @Test
+    fun homeStartupSkeletonDoesNotCoverRefreshOrReadyContent() {
+        assertTrue(shouldShowHomeStartupSkeleton(false, false, false))
+        assertFalse(shouldShowHomeStartupSkeleton(false, true, false))
+        assertFalse(shouldShowHomeStartupSkeleton(false, false, true))
+        assertFalse(shouldShowHomeStartupSkeleton(true, false, false))
+    }
+
+    @Test
     fun coldStartLoadingDoesNotShowIndicatorButPullRefreshDoes() {
         assertFalse(shouldShowHomeBlockingLoading(isPullRefreshing = false, isLoading = true, hasContent = false))
         assertFalse(shouldShowHomePullIndicator(isPullRefreshing = false, hasContent = true))

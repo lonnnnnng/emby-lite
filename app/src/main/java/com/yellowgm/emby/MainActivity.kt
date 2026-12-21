@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.data.offline.OfflineDownloadService
 import com.yellowgm.emby.ui.EmbyNavHost
+import com.yellowgm.emby.ui.browse.HomeStartupSkeleton
 import com.yellowgm.emby.ui.theme.EmbyLiteTheme
 
 class MainActivity : ComponentActivity() {
@@ -40,12 +41,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             EmbyLiteTheme {
                 val ready by container.repository.ready.collectAsStateWithLifecycle()
+                val session by container.repository.session.collectAsStateWithLifecycle()
                 var enteredOffline by rememberSaveable { mutableStateOf(false) }
                 if (ready || openDownloads || enteredOffline) {
                     EmbyNavHost(container.repository, container.downloads, openDownloads) {
                         enteredOffline = true
                         openDownloads = false
                     }
+                } else if (session != null) {
+                    HomeStartupSkeleton(Modifier.fillMaxSize())
                 } else {
                     Splash { openDownloads = true }
                 }
