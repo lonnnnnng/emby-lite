@@ -50,6 +50,7 @@ data class StoredAccount(
     /** Emby server id reported by /System/Info/Public. */
     val serverId: String? = null,
     val iconUrl: String? = null,
+    val avatarTag: String? = null,
     val hiddenFromAggregate: Boolean = false,
     val allowStrmDirectLink: Boolean = true,
     val disableEpisodePreload: Boolean = false,

@@ -58,6 +58,7 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.HomeCarouselSource
 import com.yellowgm.emby.data.HomeLibraryLayout
 import com.yellowgm.emby.data.StoredAccount
+import com.yellowgm.emby.data.iconImageUrl
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -521,7 +522,7 @@ fun BrowseScreen(
                     ?: activeAccount?.serverName?.takeIf(String::isNotBlank)
                     ?: server?.serverName?.takeIf(String::isNotBlank)
                     ?: "首页",
-                iconUrl = activeAccount?.iconUrl,
+                iconUrl = activeAccount?.iconImageUrl(),
                 accounts = accounts,
                 activeAccountId = accountId,
                 switching = accountBusy || switchingAccountId != null,
@@ -609,7 +610,7 @@ private fun HomeToolbar(
                         } else null
                         DropdownMenuItem(
                             enabled = !switching,
-                            leadingIcon = { HomeServerIcon(account.iconUrl, Modifier.size(36.dp)) },
+                            leadingIcon = { HomeServerIcon(account.iconImageUrl(), Modifier.size(36.dp)) },
                             text = {
                                 Column {
                                     Text(serverName, maxLines = 1, overflow = TextOverflow.Ellipsis)

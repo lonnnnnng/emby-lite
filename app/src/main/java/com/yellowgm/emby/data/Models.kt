@@ -16,6 +16,7 @@ data class UserInfo(
     @SerialName("Id") val id: String = "",
     @SerialName("Name") val name: String? = null,
     @SerialName("Policy") val policy: UserPolicy? = null,
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
 )
 
 @Serializable

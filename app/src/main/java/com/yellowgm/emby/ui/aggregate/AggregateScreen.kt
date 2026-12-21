@@ -34,6 +34,7 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.EmbyRepository.Feed
 import com.yellowgm.emby.data.StoredAccount
+import com.yellowgm.emby.data.iconImageUrl
 import com.yellowgm.emby.ui.browse.LibraryShortcut
 import com.yellowgm.emby.ui.common.*
 import kotlinx.coroutines.CancellationException
@@ -228,12 +229,12 @@ fun AggregateScreen(
                                 key = group.key,
                                 name = group.name,
                                 subtitle = group.accounts.size.takeIf { it > 1 }?.let { "$it 个账号" },
-                                iconUrl = group.accounts.firstOrNull()?.iconUrl,
+                                iconUrl = group.accounts.firstOrNull()?.iconImageUrl(),
                             )
                         }
                     } else {
                         accounts.map { account ->
-                            ServerFilterOption(account.id, account.feedName(accounts), null, account.iconUrl)
+                            ServerFilterOption(account.id, account.feedName(accounts), null, account.iconImageUrl())
                         }
                     }
                     ServerFilter(options, filter, onFilter = {

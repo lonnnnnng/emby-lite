@@ -32,6 +32,7 @@ import com.yellowgm.emby.ui.accounts.ServerConnectionDialog
 import com.yellowgm.emby.data.ServerRoute
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.StoredAccount
+import com.yellowgm.emby.data.iconImageUrl
 import com.yellowgm.emby.ui.common.HillsTopBar
 import com.yellowgm.emby.ui.common.HillsToggleRow
 import com.yellowgm.emby.ui.common.LoadingIndicator
@@ -135,7 +136,7 @@ internal fun ServersScreen(
             }
             items(accounts, key = { it.id }) { account ->
                 ServerTile(
-                    account = account, active = account.isActiveFor(session), busy = busy,
+                    account = account, iconUrl = account.iconImageUrl(), active = account.isActiveFor(session), busy = busy,
                     onOpen = {
                         if (account.isActiveFor(session)) details = true
                         else scope.launch {
@@ -393,7 +394,7 @@ private fun RouteStatusRow(
 
 @Composable
 private fun ServerTile(
-    account: StoredAccount, active: Boolean, busy: Boolean, onOpen: () -> Unit,
+    account: StoredAccount, iconUrl: String?, active: Boolean, busy: Boolean, onOpen: () -> Unit,
     onAction: (ServerAction) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -410,7 +411,7 @@ private fun ServerTile(
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                ServerIcon(account.iconUrl, Modifier.fillMaxSize().padding(4.dp))
+                ServerIcon(iconUrl, Modifier.fillMaxSize().padding(4.dp))
                 if (active) {
                     Icon(Icons.Filled.Check, "当前账号", Modifier.align(Alignment.BottomEnd).size(13.dp)
                         .background(colors.surfaceContainerHigh, CircleShape), colors.primary)

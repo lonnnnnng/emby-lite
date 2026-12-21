@@ -212,6 +212,7 @@ class EmbyRepository(
                     val latest = _accounts.value.firstOrNull { it.id == account.id } ?: return@withLock null
                     val refreshed = latest.copy(
                         userName = user.name ?: latest.userName,
+                        avatarTag = user.primaryImageTag?.takeIf(String::isNotBlank),
                         serverName = info?.serverName ?: latest.serverName,
                         serverVersion = info?.version ?: latest.serverVersion,
                         serverId = latest.routeServerId ?: info?.id ?: latest.serverId,
@@ -238,7 +239,9 @@ class EmbyRepository(
                                         signOutIfCurrent(account.id, "登录响应缺少有效的账号信息")
                                     } else {
                                         val refreshed = latest.copy(token = auth.accessToken,
-                                            userName = auth.user.name ?: latest.userName, lastUsedAt = System.currentTimeMillis())
+                                            userName = auth.user.name ?: latest.userName,
+                                            avatarTag = auth.user.primaryImageTag?.takeIf(String::isNotBlank),
+                                            lastUsedAt = System.currentTimeMillis())
                                         saveAccountSnapshot(refreshed, active = true)
                                         publish(refreshed.toSession())
                                     }
@@ -334,6 +337,7 @@ class EmbyRepository(
                 alias = alias?.trim() ?: existing?.alias.orEmpty(),
                 routes = existing?.routes.orEmpty().filterNot { it.url == base },
                 iconUrl = existing?.iconUrl,
+                avatarTag = user.primaryImageTag?.takeIf(String::isNotBlank),
                 hiddenFromAggregate = existing?.hiddenFromAggregate == true,
                 allowStrmDirectLink = existing?.allowStrmDirectLink != false,
                 disableEpisodePreload = existing?.disableEpisodePreload == true,
@@ -343,6 +347,7 @@ class EmbyRepository(
             upsert(merged, active = activate)
             val session = merged.toSession()
             if (activate) publish(session)
+            if (merged.avatarTag == null) scope.launch { refreshAccountAvatar(merged.id, session) }
             _accountRecoveryAvailable.value = false
             return session
         } catch (t: Throwable) {
@@ -451,7 +456,10 @@ class EmbyRepository(
                 }
                 if (user != null) {
                     check(user.id == current.userId) { "服务器返回了不同的账号身份" }
-                    upsert(current.copy(lastUsedAt = System.currentTimeMillis()), active = true)
+                    upsert(current.copy(
+                        avatarTag = user.primaryImageTag?.takeIf(String::isNotBlank),
+                        lastUsedAt = System.currentTimeMillis(),
+                    ), active = true)
                     publish(session)
                     return
                 }
@@ -470,6 +478,7 @@ class EmbyRepository(
                 serverVersion = info?.version ?: current.serverVersion,
                 serverId = info?.id ?: current.serverId,
                 userName = user.name ?: current.userName,
+                avatarTag = user.primaryImageTag?.takeIf(String::isNotBlank),
                 lastUsedAt = System.currentTimeMillis(),
             )
             upsert(current, active = true)
@@ -772,8 +781,26 @@ class EmbyRepository(
             serverName = info.serverName ?: account.serverName,
             serverVersion = info.version ?: account.serverVersion,
             serverId = serverId,
+            avatarTag = verifiedUser.primaryImageTag?.takeIf(String::isNotBlank),
             lastUsedAt = System.currentTimeMillis(),
         )
+    }
+
+    private suspend fun refreshAccountAvatar(accountId: String, session: Session) {
+        val user = try {
+            api.currentUser(session)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return
+        }
+        if (user.id != session.userId) return
+        accountWrites.withLock {
+            val latest = _accounts.value.firstOrNull { it.id == accountId } ?: return@withLock
+            if (latest.token != session.token) return@withLock
+            // long：登录接口可能省略头像 tag，补取用户详情时只更新同一令牌对应的账号快照。
+            saveAccountSnapshot(latest.copy(avatarTag = user.primaryImageTag?.takeIf(String::isNotBlank)), active = false)
+        }
     }
 
     private suspend fun publicInfoWithLegacyFallback(base: String, forRoute: Boolean = false): Pair<String, PublicSystemInfo> {
