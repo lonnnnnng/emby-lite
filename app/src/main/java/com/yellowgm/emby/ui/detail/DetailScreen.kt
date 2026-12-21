@@ -1133,7 +1133,7 @@ private fun DetailActions(
                 position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
             }, style = MaterialTheme.typography.labelLarge)
         }
-        if (!showCurrentVersionAndTracks) episodePlaybackTitle?.let { EpisodePlaybackLabel(it) }
+        if (!showCurrentVersionAndTracks) episodePlaybackTitle?.let { PlaybackChoiceLabel(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             val played = item.userData?.played == true
             val favorite = item.userData?.isFavorite == true
@@ -1179,6 +1179,7 @@ private fun DetailActions(
             DetailPlaybackChoiceGroup(
                 selectionKey = target?.id.orEmpty(),
                 episodeTitle = episodePlaybackTitle,
+                mediaTitle = item.name,
                 sources = choiceSources,
                 selectedSource = source,
                 selectionEnabled = choiceSelectionEnabled,

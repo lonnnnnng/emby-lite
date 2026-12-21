@@ -195,6 +195,7 @@ internal fun SubtitleChoiceButton(
 internal fun DetailPlaybackChoiceGroup(
     selectionKey: String,
     episodeTitle: String?,
+    mediaTitle: String?,
     selectionEnabled: Boolean,
     sources: List<MediaSource>,
     selectedSource: MediaSource?,
@@ -207,10 +208,13 @@ internal fun DetailPlaybackChoiceGroup(
     onSelectSubtitle: (Int?) -> Unit,
 ) {
     val choices = remember(sources) { sources.filter { !it.id.isNullOrBlank() } }
-    val hasVersions = selectedSource?.id != null && choices.size > 1
+    val currentSource = selectedSource?.takeIf { !it.id.isNullOrBlank() }
+    val hasVersions = currentSource != null && choices.size > 1
+    // long：单版本电影没有可切换选项，但仍需把当前片源标题放在音轨上方，和 Hills 的信息层级保持一致。
+    val showCurrentSource = hasVersions || episodeTitle.isNullOrBlank() && currentSource != null
     val hasAudio = audioTracks.isNotEmpty()
     val hasSubtitles = subtitleTracks.isNotEmpty()
-    if (episodeTitle.isNullOrBlank() && !hasVersions && !hasAudio && !hasSubtitles) return
+    if (episodeTitle.isNullOrBlank() && !showCurrentSource && !hasAudio && !hasSubtitles) return
 
     var expandedChoice by remember(
         selectionKey,
@@ -229,8 +233,8 @@ internal fun DetailPlaybackChoiceGroup(
             .border(1.dp, colors.onSurface.copy(alpha = 0.045f), choiceShape),
     ) {
         episodeTitle?.takeIf(String::isNotBlank)?.let {
-            EpisodePlaybackLabel(it)
-            if (hasVersions || hasAudio || hasSubtitles) ChoiceRowDivider()
+            PlaybackChoiceLabel(it)
+            if (showCurrentSource || hasAudio || hasSubtitles) ChoiceRowDivider()
         }
         if (hasVersions) {
             VersionChoiceButton(
@@ -242,9 +246,14 @@ internal fun DetailPlaybackChoiceGroup(
                 expanded = expandedChoice == DetailInlineChoice.VERSION,
                 onExpandedChange = { expandedChoice = if (it) DetailInlineChoice.VERSION else null },
             )
+        } else if (showCurrentSource) {
+            val sourceTitle = currentSource.name?.takeIf(String::isNotBlank)
+                ?: mediaTitle?.takeIf(String::isNotBlank)
+                ?: currentSource.versionLabel(0)
+            PlaybackChoiceLabel(sourceTitle)
         }
         if (hasAudio) {
-            if (hasVersions) ChoiceRowDivider()
+            if (showCurrentSource) ChoiceRowDivider()
             AudioChoiceButton(
                 tracks = audioTracks,
                 selectedIndex = selectedAudioIndex,
@@ -256,7 +265,7 @@ internal fun DetailPlaybackChoiceGroup(
             )
         }
         if (hasSubtitles) {
-            if (hasVersions || hasAudio) ChoiceRowDivider()
+            if (showCurrentSource || hasAudio) ChoiceRowDivider()
             SubtitleChoiceButton(
                 tracks = subtitleTracks,
                 selectedIndex = selectedSubtitleIndex,
@@ -271,7 +280,7 @@ internal fun DetailPlaybackChoiceGroup(
 }
 
 @Composable
-internal fun EpisodePlaybackLabel(title: String) {
+internal fun PlaybackChoiceLabel(title: String) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp),

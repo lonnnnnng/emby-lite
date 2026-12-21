@@ -1,6 +1,5 @@
 package com.yellowgm.emby.ui.browse
 
-import android.os.SystemClock
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -99,8 +98,11 @@ private class BrowseViewModel : ViewModel() {
     // long：返回首页时先按原高度排版，避免只有加载提示的短列表把纵向位置和各库横排进度重置。
     var state by mutableStateOf(BrowseUiState())
     var refresh by mutableIntStateOf(0)
+    var pullRefreshing by mutableStateOf(false)
     var recommendationRetry by mutableIntStateOf(0)
     private val requestTracker = BrowseRequestTracker()
+    private var activePullRefresh: HomeRequestKey? = null
+    private var homeLayoutLoaded = false
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
@@ -111,6 +113,25 @@ private class BrowseViewModel : ViewModel() {
     fun shouldLoadHome(key: HomeRequestKey): Boolean = requestTracker.shouldLoadHome(key)
 
     fun markHomeAttempted(key: HomeRequestKey) = requestTracker.markHomeAttempted(key)
+
+    fun refreshFromPull(sessionGeneration: Int) {
+        refresh++
+        activePullRefresh = HomeRequestKey(refresh, sessionGeneration)
+        pullRefreshing = true
+    }
+
+    fun finishPullRefresh(key: HomeRequestKey) {
+        if (activePullRefresh == key) {
+            activePullRefresh = null
+            pullRefreshing = false
+        }
+    }
+
+    fun shouldLoadHomeLayout(): Boolean = !homeLayoutLoaded
+
+    fun markHomeLayoutLoaded() {
+        homeLayoutLoaded = true
+    }
 
     fun shouldLoadCarousel(key: HomeCarouselRequestKey): Boolean = requestTracker.shouldLoadCarousel(key)
 
@@ -124,7 +145,6 @@ private class BrowseViewModel : ViewModel() {
         val items: List<EmbyItem>?,
         val error: String?,
         val revision: Int,
-        val loadedAt: Long,
     )
 
     private var previewPreloadJob: Job? = null
@@ -136,17 +156,15 @@ private class BrowseViewModel : ViewModel() {
     suspend fun loadPreview(repository: EmbyRepository, library: EmbyItem, revision: Int, retry: Boolean) {
         previewLocks.getOrPut(library.id) { Mutex() }.withLock {
             val cached = previews[library.id]
-            // long：快捷卡与分库横排共用同一次最新入库请求，下拉或分区重试时重新读取。
-            if (!retry && cached != null && cached.revision == revision &&
-                SystemClock.elapsedRealtime() - cached.loadedAt < 60_000L
-            ) return@withLock
+            // long：首页预览只在首次进入、手动下拉或用户重试时请求，切回首页不按时间自动过期重拉。
+            if (!retry && cached != null && cached.revision == revision) return@withLock
             try {
                 val items = repository.libraryPreview(library.id) { cachedItems ->
                     // long：首页拿到媒体库清单后立即展示该库的持久化预览，不等首页其他请求汇合。
-                    previews[library.id] = Preview(cachedItems, null, revision, SystemClock.elapsedRealtime())
+                    previews[library.id] = Preview(cachedItems, null, revision)
                 }
                 currentCoroutineContext().ensureActive()
-                previews[library.id] = Preview(items, null, revision, SystemClock.elapsedRealtime())
+                previews[library.id] = Preview(items, null, revision)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -155,7 +173,6 @@ private class BrowseViewModel : ViewModel() {
                     items = previews[library.id]?.items ?: cached?.items,
                     error = failure.userMessage(),
                     revision = revision,
-                    loadedAt = SystemClock.elapsedRealtime(),
                 )
             }
         }
@@ -277,7 +294,7 @@ fun BrowseScreen(
         val refresh = vm.refresh
         val recommendationRetry = vm.recommendationRetry
         val previewLibraryIds = homeLibraries.map { it.id }
-        LaunchedEffect(refresh, sessionGeneration, state.loading, state.layout.showLatest, previewLibraryIds) {
+        LaunchedEffect(refresh, sessionGeneration, state.layout.showLatest, previewLibraryIds) {
             if (homeLibraries.isEmpty() || !state.layout.showLatest) {
                 vm.cancelPreviewPreload()
                 return@LaunchedEffect
@@ -318,13 +335,17 @@ fun BrowseScreen(
         val selectedArtwork = featuredArt.getOrNull(carouselItemIndex(pager.currentPage, featuredArt.size))
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
 
-        val carouselRequest = HomeCarouselRequestKey(refresh, sessionGeneration, carouselSource, recommendationRetry)
+        val carouselRequest = HomeCarouselRequestKey(sessionGeneration, carouselSource, recommendationRetry)
         LaunchedEffect(server, carouselRequest, media.showHomeArtwork) {
             if (server == null || !media.showHomeArtwork) return@LaunchedEffect
             if (!vm.shouldLoadCarousel(carouselRequest)) return@LaunchedEffect
             // long：轮播和分库/续播独立请求，任何一侧失败时首页仍可展示另一侧。
             val result = optionalMedia {
-                repository.homeCarousel(server, carouselSource) { cachedItems ->
+                repository.homeCarousel(
+                    session = server,
+                    source = carouselSource,
+                    forceRefresh = recommendationRetry > 0,
+                ) { cachedItems ->
                     vm.state = vm.state.copy(
                         recommendations = cachedItems,
                         recommendationsSource = carouselSource,
@@ -353,14 +374,20 @@ fun BrowseScreen(
 
         val homeRequest = HomeRequestKey(refresh, sessionGeneration)
         LaunchedEffect(homeRequest) {
-            if (server == null) return@LaunchedEffect
-            if (!vm.shouldLoadHome(homeRequest)) return@LaunchedEffect
+            if (server == null || !vm.shouldLoadHome(homeRequest)) {
+                vm.finishPullRefresh(homeRequest)
+                return@LaunchedEffect
+            }
             vm.cancelFeedRetries()
             vm.state = vm.state.copy(loading = true, error = null)
             try {
                 val home = coroutineScope {
                     // long：首页布局是服务器请求，不能阻塞续播、媒体库和预览缓存的首屏恢复。
-                    val layout = async { repository.homeLayout() }
+                    val layout = if (vm.shouldLoadHomeLayout()) {
+                        async { repository.homeLayout() }
+                    } else {
+                        null
+                    }
                     val libraries = async {
                         repository.views(server) { cachedItems ->
                             // long：首页媒体库条目在总刷新结束前可以先承担入口布局与预览预取。
@@ -403,7 +430,8 @@ fun BrowseScreen(
                     val libraryItems = libraries.await()
                     val resumeResult = resume.await()
                     val nextUpResult = nextUp.await()
-                    val homeLayout = layout.await()
+                    // long：布局偏好只在本账号首次进入时读取，下拉刷新只更新 Hills 首页内容分区。
+                    val homeLayout = layout?.await()?.also { vm.markHomeLayoutLoaded() } ?: vm.state.layout
                     vm.state = vm.state.copy(layout = homeLayout)
                     val current = vm.state
                     val resumable = if (resumeResult.error == null) resumeResult.items else current.resume
@@ -431,17 +459,22 @@ fun BrowseScreen(
                 vm.state = vm.state.copy(loading = false, error = error.userMessage())
                 // long：首页失败后保留显式错误与重试入口，底栏往返不应自动重复同一轮请求。
                 vm.markHomeAttempted(homeRequest)
+            } finally {
+                vm.finishPullRefresh(homeRequest)
             }
         }
 
         val immersive = featured.isNotEmpty()
+        val hasVisibleHomeContent = state.libraries.isNotEmpty() || featured.isNotEmpty() ||
+            (state.layout.showResume && state.resume.isNotEmpty()) ||
+            (state.layout.showNextUp && state.nextUp.isNotEmpty())
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Box(Modifier.fillMaxSize().background(backdrop.brush)) {
             ArtworkPageBackground(selectedArtwork)
             PullToRefreshBox(
-                isRefreshing = state.loading && state.libraries.isNotEmpty(),
-                onRefresh = { vm.refresh++ },
+                isRefreshing = shouldShowHomePullIndicator(vm.pullRefreshing, hasVisibleHomeContent),
+                onRefresh = { vm.refreshFromPull(sessionGeneration) },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 // long：首页分库轨道按需进入组合，库很多时只为临近屏幕的轨道请求数据。
@@ -455,9 +488,11 @@ fun BrowseScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val loadingFirstPage = state.loading && state.libraries.isEmpty() && featured.isEmpty() &&
-                        (!state.layout.showResume || state.resume.isEmpty()) &&
-                        (!state.layout.showNextUp || state.nextUp.isEmpty())
+                    val loadingFirstPage = shouldShowHomeBlockingLoading(
+                        isPullRefreshing = vm.pullRefreshing,
+                        isLoading = state.loading,
+                        hasContent = hasVisibleHomeContent,
+                    )
                     val error = state.error
                     if (loadingFirstPage) {
                         item { LoadingState(Modifier.fillParentMaxSize()) }

@@ -25,6 +25,13 @@ class AggregateFilterTest {
     }
 
     @Test
+    fun aggregateSectionShowsTerminalStateOnlyAfterRequestFinishes() {
+        assertEquals(false, isAggregateSectionSettled(hasSection = false, loading = true))
+        assertEquals(false, isAggregateSectionSettled(hasSection = true, loading = true))
+        assertTrue(isAggregateSectionSettled(hasSection = true, loading = false))
+    }
+
+    @Test
     fun sameServerAccountsReceiveDistinctSectionNames() {
         val first = account("1", "viewer")
         val second = account("2", "guest")

@@ -72,6 +72,9 @@ private data class ServerFilterOption(val key: String, val name: String, val sub
 internal fun shouldFetchAggregateSection(hasSection: Boolean, retryVersion: Int): Boolean =
     !hasSection || retryVersion > 0
 
+// long：接口尚未返回时不显示加载或空态，避免聚合页首次打开时出现额外 loading 或误报无内容。
+internal fun isAggregateSectionSettled(hasSection: Boolean, loading: Boolean): Boolean = hasSection && !loading
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun AggregateScreen(
@@ -132,10 +135,11 @@ fun AggregateScreen(
         else -> libraryState
     }
 
-    // long：媒体库页只读取每个服务器的库目录，不夹带最近添加的内容流。
+    // long：进入聚合视界时并发预热三个可见标签，切换标签直接复用快照，不再重新等待服务器。
     val feeds = listOf(selected)
+    val preloadFeeds = listOf(Feed.RESUME, Feed.FAVORITES, Feed.LIBRARIES)
     visible.forEach { account ->
-        feeds.forEach { feed ->
+        preloadFeeds.forEach { feed ->
             val request = SectionKey(account.id, feed)
             key(request) {
                 val retryVersion = retryVersions[request] ?: 0
@@ -146,11 +150,24 @@ fun AggregateScreen(
                     sections[request] = Section(loading = true)
                     try {
                         val updated = try {
-                            Section(items = repository.feedItems(account.id, feed))
+                            Section(
+                                items = repository.feedItems(
+                                    account.id,
+                                    feed,
+                                    forceRefresh = retryVersion > 0,
+                                    onCachedResult = { cachedItems ->
+                                        // long：磁盘快照先填充当前分段，服务器响应回来后再替换为最新结果。
+                                        if (requestVersions.isCurrent(request, requestId)) {
+                                            sections[request] = Section(items = cachedItems, loading = true)
+                                        }
+                                    },
+                                ),
+                            )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            Section(failed = true)
+                            // long：缓存已经展示时，后台接口失败只标记错误，不能把可用的旧卡片一起清掉。
+                            Section(items = sections[request]?.items.orEmpty(), failed = true)
                         }
                         if (requestVersions.isCurrent(request, requestId)) sections[request] = updated
                     } catch (cancelled: CancellationException) {
@@ -291,10 +308,9 @@ fun AggregateScreen(
                                 }
                             }
                         }
-                        if (entries.isEmpty()) {
+                        if (entries.isEmpty() && !loading) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
-                                    loading -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
                                     failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = {
@@ -308,11 +324,6 @@ fun AggregateScreen(
                                 }
                             }
                         } else {
-                            if (loading) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
-                                }
-                            }
                             items(entries, key = { "libraries:${group.key}:${it.item.id}" }) { entry ->
                                 val account = entry.account
                                 val item = entry.item
@@ -349,11 +360,14 @@ fun AggregateScreen(
                                 }
                             }
                         }
-                        if (entries.isEmpty()) {
+                        if (entries.isEmpty() && isAggregateSectionSettled(
+                                hasSection = section != null,
+                                loading = section?.loading == true,
+                            )
+                        ) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
-                                    section == null || section.loading -> LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
-                                    section.failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                    section?.failed == true -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         TextButton(onClick = { retrySection(id) }) { Text("重试") }
                                     }

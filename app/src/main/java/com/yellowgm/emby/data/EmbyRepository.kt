@@ -906,11 +906,14 @@ class EmbyRepository(
     suspend fun homeCarousel(
         session: Session,
         source: HomeCarouselSource,
+        forceRefresh: Boolean = false,
         onCachedResult: (List<EmbyItem>) -> Unit = {},
     ): List<EmbyItem> = cachedHomeQuery(
         session,
         name = "carousel:${source.name}",
         limit = 5,
+        forceRefresh = forceRefresh,
+        returnCachedResult = true,
         onCachedResult = { onCachedResult(it.items) },
     ) {
         val items = if (source == HomeCarouselSource.RANDOM_UNWATCHED) {
@@ -945,18 +948,20 @@ class EmbyRepository(
     private val itemsCache = ConcurrentHashMap<ItemsCacheKey, ItemsCacheEntry>()
     private val itemsCacheGeneration = AtomicLong()
 
-    // long：首页摘要接口不经过 items() 分页入口，仍按同一开关和有效期先回调快照，再请求服务器更新。
+    // long：首页和聚合摘要接口不经过 items() 分页入口，仍按同一开关和有效期先回调快照，再请求服务器更新。
     private suspend fun cachedHomeQuery(
         session: Session,
         name: String,
         limit: Int,
         onCachedResult: (QueryResult) -> Unit = {},
+        forceRefresh: Boolean = false,
+        returnCachedResult: Boolean = false,
         fetch: suspend () -> QueryResult,
     ): QueryResult {
         val key = homeDataCacheKey(session, name, limit)
         val requestGeneration = itemsCacheGeneration.get()
         val mediaPrefs = _mediaPreferences.value
-        if (mediaPrefs.dataCacheEnabled) {
+        if (mediaPrefs.dataCacheEnabled && !forceRefresh) {
             val nowMs = System.currentTimeMillis()
             val memoryCached = itemsCache[key]
             val memoryIsFresh = memoryCached != null &&
@@ -965,12 +970,15 @@ class EmbyRepository(
                 memoryCached.lastAccessedAtMs = nowMs
                 mediaDataCache.touch(key, nowMs)
                 onCachedResult(memoryCached.result)
+                // long：热轮播池按 Hills 的响应缓存策略直接复用，避免每次冷启动都重新随机请求。
+                if (returnCachedResult) return memoryCached.result
             } else {
                 if (memoryCached != null) itemsCache.remove(key, memoryCached)
                 val diskCached = mediaDataCache.read(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)
                 if (diskCached != null) {
                     cacheItemsResult(key, diskCached.result, diskCached.savedAtMs, nowMs)
                     onCachedResult(diskCached.result)
+                    if (returnCachedResult) return diskCached.result
                 }
             }
         }
@@ -1703,8 +1711,13 @@ class EmbyRepository(
             aggregateFeedCache.cached(AggregateFeedCache.Key(accountId, feed), _mediaPreferences.value.dataCacheTtlDays)
         } else null
 
-    // long：聚合分段在进程内复用结果，用户下拉刷新时才绕过缓存重新访问对应服务器。
-    internal suspend fun feedItems(accountId: String, feed: Feed, forceRefresh: Boolean = false): List<EmbyItem> {
+    // long：聚合分段复用首页同一份持久快照，进程内结果先命中，冷启动再从磁盘回调后访问服务器。
+    internal suspend fun feedItems(
+        accountId: String,
+        feed: Feed,
+        forceRefresh: Boolean = false,
+        onCachedResult: (List<EmbyItem>) -> Unit = {},
+    ): List<EmbyItem> {
         val cacheKey = AggregateFeedCache.Key(accountId, feed)
         val useCache = _mediaPreferences.value.dataCacheEnabled
         if (!forceRefresh && useCache) {
@@ -1713,15 +1726,31 @@ class EmbyRepository(
         val request = aggregateFeedCache.beginRequest(cacheKey)
         val session = imageSessionFor(accountId, _session.value, _accounts.value)
             ?: error("账号已失效，请重新登录")
-        val items = when (feed) {
-            Feed.RESUME -> api.resume(session, 30)
-            Feed.FAVORITES -> api.favorites(session, 60)
-            Feed.LIBRARIES -> api.views(session)
-            Feed.RECENT -> api.items(
-                session = session, parentId = null, includeItemTypes = "Movie,Episode,Series",
-                limit = 8, sortBy = "DateCreated", sortOrder = "Descending", recursive = true,
-            )
-        }.items.distinctBy { it.id }
+        val (cacheName, limit) = when (feed) {
+            // long：首页和聚合页共享这两个快照，避免同一账号冷启动重复读盘和重复请求。
+            Feed.RESUME -> "resume" to 50
+            Feed.FAVORITES -> "favorites" to 60
+            Feed.LIBRARIES -> "views" to 0
+            Feed.RECENT -> "aggregate:recent" to 8
+        }
+        val result = cachedHomeQuery(
+            session = session,
+            name = cacheName,
+            limit = limit,
+            forceRefresh = forceRefresh,
+            onCachedResult = { cached -> onCachedResult(cached.items.distinctBy { it.id }) },
+        ) {
+            when (feed) {
+                Feed.RESUME -> api.resume(session, limit)
+                Feed.FAVORITES -> api.favorites(session, limit)
+                Feed.LIBRARIES -> api.views(session)
+                Feed.RECENT -> api.items(
+                    session = session, parentId = null, includeItemTypes = "Movie,Episode,Series",
+                    limit = limit, sortBy = "DateCreated", sortOrder = "Descending", recursive = true,
+                )
+            }
+        }
+        val items = result.items.distinctBy { it.id }
         aggregateFeedCache.cacheIfCurrent(cacheKey, request, items, _accounts.value.any { it.id == accountId })
         return items
     }
