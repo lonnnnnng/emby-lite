@@ -141,7 +141,10 @@ private class BrowseViewModel : ViewModel() {
                 SystemClock.elapsedRealtime() - cached.loadedAt < 60_000L
             ) return@withLock
             try {
-                val items = repository.libraryPreview(library.id)
+                val items = repository.libraryPreview(library.id) { cachedItems ->
+                    // long：首页拿到媒体库清单后立即展示该库的持久化预览，不等首页其他请求汇合。
+                    previews[library.id] = Preview(cachedItems, null, revision, SystemClock.elapsedRealtime())
+                }
                 currentCoroutineContext().ensureActive()
                 previews[library.id] = Preview(items, null, revision, SystemClock.elapsedRealtime())
             } catch (cancelled: CancellationException) {
@@ -149,7 +152,7 @@ private class BrowseViewModel : ViewModel() {
             } catch (failure: Exception) {
                 // long：预取和可见行共享错误结果，避免同一库失败后两个入口连续重复请求。
                 previews[library.id] = Preview(
-                    items = cached?.items,
+                    items = previews[library.id]?.items ?: cached?.items,
                     error = failure.userMessage(),
                     revision = revision,
                     loadedAt = SystemClock.elapsedRealtime(),
@@ -275,7 +278,7 @@ fun BrowseScreen(
         val recommendationRetry = vm.recommendationRetry
         val previewLibraryIds = homeLibraries.map { it.id }
         LaunchedEffect(refresh, sessionGeneration, state.loading, state.layout.showLatest, previewLibraryIds) {
-            if (state.loading || !state.layout.showLatest) {
+            if (homeLibraries.isEmpty() || !state.layout.showLatest) {
                 vm.cancelPreviewPreload()
                 return@LaunchedEffect
             }
@@ -320,7 +323,15 @@ fun BrowseScreen(
             if (server == null || !media.showHomeArtwork) return@LaunchedEffect
             if (!vm.shouldLoadCarousel(carouselRequest)) return@LaunchedEffect
             // long：轮播和分库/续播独立请求，任何一侧失败时首页仍可展示另一侧。
-            val result = optionalMedia { repository.homeCarousel(server, carouselSource) }
+            val result = optionalMedia {
+                repository.homeCarousel(server, carouselSource) { cachedItems ->
+                    vm.state = vm.state.copy(
+                        recommendations = cachedItems,
+                        recommendationsSource = carouselSource,
+                        recommendationsError = null,
+                    )
+                }
+            }
             currentCoroutineContext().ensureActive()
             // long：失败状态留在当前页等待用户重试，切换底栏回来不会重复打同一轮失败请求。
             vm.markCarouselAttempted(carouselRequest)
@@ -348,16 +359,55 @@ fun BrowseScreen(
             vm.state = vm.state.copy(loading = true, error = null)
             try {
                 val home = coroutineScope {
-                    val libraries = async { repository.views(server) }
-                    val resume = async { optionalMedia { repository.resume(limit = 50).items } }
-                    val nextUp = async { optionalMedia { repository.nextUp(limit = 30).items } }
-                    val layout = repository.homeLayout()
+                    // long：首页布局是服务器请求，不能阻塞续播、媒体库和预览缓存的首屏恢复。
+                    val layout = async { repository.homeLayout() }
+                    val libraries = async {
+                        repository.views(server) { cachedItems ->
+                            // long：首页媒体库条目在总刷新结束前可以先承担入口布局与预览预取。
+                            vm.state = vm.state.copy(libraries = cachedItems)
+                        }
+                    }
+                    val resume = async {
+                        optionalMedia {
+                            repository.resume(limit = 50, session = server) { cached ->
+                                val current = vm.state
+                                val resumedSeries = if (current.layout.showResume) {
+                                    cached.items.mapNotNull { it.seriesId }.toSet()
+                                } else {
+                                    emptySet()
+                                }
+                                vm.state = current.copy(
+                                    resume = cached.items,
+                                    resumeError = null,
+                                    nextUp = current.nextUp.filterNot { it.seriesId in resumedSeries },
+                                )
+                            }.items
+                        }
+                    }
+                    val nextUp = async {
+                        optionalMedia {
+                            repository.nextUp(limit = 30, session = server) { cached ->
+                                val current = vm.state
+                                val resumedSeries = if (current.layout.showResume) {
+                                    current.resume.mapNotNull { it.seriesId }.toSet()
+                                } else {
+                                    emptySet()
+                                }
+                                vm.state = current.copy(
+                                    nextUp = cached.items.filterNot { it.seriesId in resumedSeries },
+                                    nextUpError = null,
+                                )
+                            }.items
+                        }
+                    }
                     val libraryItems = libraries.await()
                     val resumeResult = resume.await()
                     val nextUpResult = nextUp.await()
+                    val homeLayout = layout.await()
+                    vm.state = vm.state.copy(layout = homeLayout)
                     val current = vm.state
                     val resumable = if (resumeResult.error == null) resumeResult.items else current.resume
-                    val resumedSeries = if (layout.showResume) {
+                    val resumedSeries = if (homeLayout.showResume) {
                         resumable.mapNotNull { it.seriesId }.toSet()
                     } else {
                         emptySet()
@@ -370,7 +420,7 @@ fun BrowseScreen(
                         resumeError = resumeResult.error,
                         nextUp = upcoming.filterNot { it.seriesId in resumedSeries },
                         nextUpError = nextUpResult.error,
-                        layout = layout,
+                        layout = homeLayout,
                     )
                 }
                 vm.updateHome(home)
@@ -405,7 +455,9 @@ fun BrowseScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val loadingFirstPage = state.loading && state.libraries.isEmpty() && featured.isEmpty()
+                    val loadingFirstPage = state.loading && state.libraries.isEmpty() && featured.isEmpty() &&
+                        (!state.layout.showResume || state.resume.isEmpty()) &&
+                        (!state.layout.showNextUp || state.nextUp.isEmpty())
                     val error = state.error
                     if (loadingFirstPage) {
                         item { LoadingState(Modifier.fillParentMaxSize()) }
@@ -447,13 +499,18 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                        if (state.layout.showLibraries && (error == null || state.libraries.isNotEmpty())) {
+                        // long：首页缓存区块可能先恢复，媒体库请求未完成时先隐藏媒体库空态，避免冷启动误报账号没有媒体库。
+                        if (state.layout.showLibraries &&
+                            (error == null || state.libraries.isNotEmpty()) &&
+                            (state.libraries.isNotEmpty() || !state.loading)
+                        ) {
                             item(key = "libraries") {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     HomeHeading("媒体库")
-                                    if (state.libraries.isEmpty() && error == null) {
+                                    // long：首页其他区块可能先从缓存恢复，媒体库请求仍在进行时不能把暂时为空误报成账号没有媒体库。
+                                    if (state.libraries.isEmpty() && error == null && !state.loading) {
                                         EmptyState("这个账号下还没有媒体库")
-                                    } else if (homeLibraries.isEmpty()) {
+                                    } else if (state.libraries.isNotEmpty() && homeLibraries.isEmpty()) {
                                         EmptyState("所有媒体库已在首页隐藏")
                                     } else {
                                         LazyRow(

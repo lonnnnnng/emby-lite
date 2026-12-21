@@ -49,7 +49,7 @@ data class MediaPreferences(
     val showCurrentVersionAndTracks: Boolean = true,
     val hideDetailGallery: Boolean = false,
     val imageQuality: ImageQuality = ImageQuality.HIGH,
-    // long：媒体库列表响应按登录账号落盘缓存，关闭后不读写这些本地副本。
+    // long：媒体库与首页列表按登录账号落盘，开关仅控制请求返回前是否先展示缓存快照。
     val dataCacheEnabled: Boolean = true,
     /** 数据列表缓存保留天数，0 表示不按时间自动过期。 */
     val dataCacheTtlDays: Int = 7,

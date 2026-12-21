@@ -47,6 +47,21 @@ internal data class ItemsCacheKey(
     val facets: LibraryFacets = LibraryFacets(),
 )
 
+// long：首页独立接口与媒体库分页共用磁盘缓存容器，但必须按接口类别和账号隔离快照。
+internal fun homeDataCacheKey(session: Session, name: String, limit: Int): ItemsCacheKey = ItemsCacheKey(
+    serverUrl = session.serverUrl,
+    userId = session.userId,
+    tokenFingerprint = session.token.sha256Fingerprint(),
+    parentId = null,
+    includeItemTypes = "__HomeData__:$name",
+    startIndex = 0,
+    limit = limit,
+    sortBy = null,
+    sortOrder = "Ascending",
+    recursive = false,
+    filters = "__HomeData__:$name",
+)
+
 internal fun isLaterPageOfItemsQuery(candidate: ItemsCacheKey, refreshedFirstPage: ItemsCacheKey): Boolean =
     candidate.startIndex > 0 && refreshedFirstPage.startIndex == 0 && candidate.copy(startIndex = 0) == refreshedFirstPage
 
@@ -151,9 +166,7 @@ class EmbyRepository(
     init {
         scope.launch {
             _mediaPreferences.value = runCatching { store.mediaPreferences() }.getOrDefault(MediaPreferences())
-            if (_mediaPreferences.value.dataCacheEnabled) {
-                mediaDataCache.removeExpired(_mediaPreferences.value.dataCacheTtlDays)
-            }
+            // long：单条缓存读取会自行校验有效期，启动时不扫描整个缓存目录，避免账号恢复和首页首帧被磁盘维护阻塞。
             val stored = try {
                 store.read()
             } catch (cancelled: CancellationException) {
@@ -881,19 +894,46 @@ class EmbyRepository(
         _accounts.value = sorted
     }
 
-    suspend fun views(session: Session = requireSession()): List<EmbyItem> = api.views(session).items
+    suspend fun views(
+        session: Session = requireSession(),
+        onCachedResult: (List<EmbyItem>) -> Unit = {},
+    ): List<EmbyItem> = cachedHomeQuery(session, "views", limit = 0, onCachedResult = { onCachedResult(it.items) }) {
+        api.views(session)
+    }.items
 
     private val dailyRecommendationCache = DailyRecommendationCache()
 
-    suspend fun homeCarousel(session: Session, source: HomeCarouselSource): List<EmbyItem> =
-        if (source == HomeCarouselSource.RANDOM_UNWATCHED) {
+    suspend fun homeCarousel(
+        session: Session,
+        source: HomeCarouselSource,
+        onCachedResult: (List<EmbyItem>) -> Unit = {},
+    ): List<EmbyItem> = cachedHomeQuery(
+        session,
+        name = "carousel:${source.name}",
+        limit = 5,
+        onCachedResult = { onCachedResult(it.items) },
+    ) {
+        val items = if (source == HomeCarouselSource.RANDOM_UNWATCHED) {
             dailyRecommendationCache.load(session) { api.carouselPool(session, source).items }
         } else {
             selectHomeRecommendations(api.carouselPool(session, source).items, source)
         }
+        QueryResult(items = items, totalRecordCount = items.size)
+    }.items
 
-    suspend fun libraryPreview(libraryId: String): List<EmbyItem> =
-        api.latest(requireSession(), libraryId).distinctBy { it.id }
+    suspend fun libraryPreview(
+        libraryId: String,
+        session: Session = requireSession(),
+        onCachedResult: (List<EmbyItem>) -> Unit = {},
+    ): List<EmbyItem> = cachedHomeQuery(
+        session,
+        name = "latest:$libraryId",
+        limit = 20,
+        onCachedResult = { onCachedResult(it.items) },
+    ) {
+        val items = api.latest(session, libraryId).distinctBy { it.id }
+        QueryResult(items = items, totalRecordCount = items.size)
+    }.items
 
     private class ItemsCacheEntry(
         val result: QueryResult,
@@ -904,6 +944,46 @@ class EmbyRepository(
     /** Short-lived list cache so browsing back and forth does not re-query the server. */
     private val itemsCache = ConcurrentHashMap<ItemsCacheKey, ItemsCacheEntry>()
     private val itemsCacheGeneration = AtomicLong()
+
+    // long：首页摘要接口不经过 items() 分页入口，仍按同一开关和有效期先回调快照，再请求服务器更新。
+    private suspend fun cachedHomeQuery(
+        session: Session,
+        name: String,
+        limit: Int,
+        onCachedResult: (QueryResult) -> Unit = {},
+        fetch: suspend () -> QueryResult,
+    ): QueryResult {
+        val key = homeDataCacheKey(session, name, limit)
+        val requestGeneration = itemsCacheGeneration.get()
+        val mediaPrefs = _mediaPreferences.value
+        if (mediaPrefs.dataCacheEnabled) {
+            val nowMs = System.currentTimeMillis()
+            val memoryCached = itemsCache[key]
+            val memoryIsFresh = memoryCached != null &&
+                !mediaCacheEntryExpired(memoryCached.createdAtMs, nowMs, mediaPrefs.dataCacheTtlDays)
+            if (memoryCached != null && memoryIsFresh) {
+                memoryCached.lastAccessedAtMs = nowMs
+                mediaDataCache.touch(key, nowMs)
+                onCachedResult(memoryCached.result)
+            } else {
+                if (memoryCached != null) itemsCache.remove(key, memoryCached)
+                val diskCached = mediaDataCache.read(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)
+                if (diskCached != null) {
+                    cacheItemsResult(key, diskCached.result, diskCached.savedAtMs, nowMs)
+                    onCachedResult(diskCached.result)
+                }
+            }
+        }
+
+        val result = fetch()
+        if (isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())) {
+            cacheItemsResult(key, result)
+            mediaDataCache.write(key, result) {
+                isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
+            }
+        }
+        return result
+    }
 
     suspend fun items(
         parentId: String?,
@@ -1068,9 +1148,17 @@ class EmbyRepository(
         return if (resumeMs > durationMs * 0.95) 0 else resumeMs
     }
 
-    suspend fun resume(limit: Int = 50): QueryResult = api.resume(requireSession(), limit)
+    suspend fun resume(
+        limit: Int = 50,
+        session: Session = requireSession(),
+        onCachedResult: (QueryResult) -> Unit = {},
+    ): QueryResult = cachedHomeQuery(session, "resume", limit, onCachedResult) { api.resume(session, limit) }
 
-    suspend fun nextUp(limit: Int = 30): QueryResult = api.nextUp(requireSession(), limit)
+    suspend fun nextUp(
+        limit: Int = 30,
+        session: Session = requireSession(),
+        onCachedResult: (QueryResult) -> Unit = {},
+    ): QueryResult = cachedHomeQuery(session, "next-up", limit, onCachedResult) { api.nextUp(session, limit) }
 
     /** Primary image for a person (cast avatar). */
     fun personImageUrl(

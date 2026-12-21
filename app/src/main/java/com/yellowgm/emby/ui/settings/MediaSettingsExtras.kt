@@ -46,7 +46,7 @@ internal fun MediaCacheOptions(repository: EmbyRepository, prefs: MediaPreferenc
     }
     HillsGroup {
         HillsToggleRow("数据缓存", prefs.dataCacheEnabled,
-            "开启后请求期间先显示本机列表缓存；关闭后等待服务器结果，缓存仍保留") { enabled ->
+            "开启后请求期间先显示本机媒体数据；关闭后等待服务器结果，缓存仍保留") { enabled ->
             repository.updateMediaPreferences { it.copy(dataCacheEnabled = enabled) }
         }
         HillsDivider()

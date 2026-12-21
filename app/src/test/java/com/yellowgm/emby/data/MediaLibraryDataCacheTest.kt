@@ -74,6 +74,28 @@ class MediaLibraryDataCacheTest {
         assertTrue(root.listFiles().orEmpty().isEmpty())
     }
 
+    @Test
+    fun homeSnapshotsSurviveProcessRestartAndUseSeparateKeys() = runBlocking {
+        val root = temporaryFolder.newFolder("home-cache")
+        val cache = MediaLibraryDataCache(root, json)
+        val session = Session(
+            serverUrl = "http://emby.local:8096",
+            userId = "user-1",
+            userName = "emby",
+            token = "user-token",
+            deviceId = "device-1",
+        )
+        val viewsKey = homeDataCacheKey(session, "views", limit = 0)
+        val resumeKey = homeDataCacheKey(session, "resume", limit = 50)
+        val result = QueryResult(items = listOf(EmbyItem(id = "library-1", name = "电影")), totalRecordCount = 1)
+        cache.write(viewsKey, result, nowMs = 1_000L)
+
+        // long：重新构造缓存对象模拟冷启动，首页各区块必须能从持久化文件恢复且互不串用。
+        val restartedCache = MediaLibraryDataCache(root, json)
+        assertEquals(result, restartedCache.read(viewsKey, ttlDays = 7, allowExpired = false, nowMs = 2_000L)?.result)
+        assertNull(restartedCache.read(resumeKey, ttlDays = 7, allowExpired = false, nowMs = 2_000L))
+    }
+
     private companion object {
         const val DAY_MS = 24L * 60L * 60L * 1000L
     }
