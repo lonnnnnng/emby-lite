@@ -19,12 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.yellowgm.emby.R
 import com.yellowgm.emby.data.ChapterVisibility
 import com.yellowgm.emby.data.DecoderPreference
 import com.yellowgm.emby.data.EmbyRepository
@@ -137,19 +135,19 @@ private fun SettingsIndex(
     Spacer(Modifier.height(10.dp))
     HillsSectionTitle("通用")
     HillsGroup {
-        SettingsLink(Icons.Outlined.Settings, SettingsPage.THEME.title) { onOpen(SettingsPage.THEME) }
+        SettingsLink(Icons.Outlined.Palette, SettingsPage.THEME.title) { onOpen(SettingsPage.THEME) }
         HillsDivider()
-        SettingsLink(Icons.Outlined.List, SettingsPage.LIBRARIES.title) { onOpen(SettingsPage.LIBRARIES) }
+        SettingsLink(Icons.Outlined.VideoLibrary, SettingsPage.LIBRARIES.title) { onOpen(SettingsPage.LIBRARIES) }
         HillsDivider()
-        SettingsLink(ImageVector.vectorResource(R.drawable.ic_offline_download), "下载", onClick = onOpenDownloads)
+        SettingsLink(Icons.Outlined.Download, "下载", onClick = onOpenDownloads)
     }
     HillsSectionTitle("播放器")
     HillsGroup {
-        SettingsLink(Icons.Outlined.PlayArrow, SettingsPage.INTERACTION.title) { onOpen(SettingsPage.INTERACTION) }
+        SettingsLink(Icons.Outlined.TouchApp, SettingsPage.INTERACTION.title) { onOpen(SettingsPage.INTERACTION) }
         HillsDivider()
-        SettingsLink(Icons.Outlined.PlayArrow, SettingsPage.PLAYER.title) { onOpen(SettingsPage.PLAYER) }
+        SettingsLink(Icons.Outlined.PlayCircleOutline, SettingsPage.PLAYER.title) { onOpen(SettingsPage.PLAYER) }
         HillsDivider()
-        SettingsLink(Icons.Outlined.Settings, SettingsPage.QUALITY.title) { onOpen(SettingsPage.QUALITY) }
+        SettingsLink(Icons.Outlined.HighQuality, SettingsPage.QUALITY.title) { onOpen(SettingsPage.QUALITY) }
     }
     HillsSectionTitle("关于")
     HillsGroup {
@@ -281,7 +279,7 @@ private fun HomeOptions(repository: EmbyRepository) {
         if (session != null) {
             var showLibraries by remember(session) { mutableStateOf(false) }
             HillsDivider()
-            SettingsLink(Icons.Outlined.List, "首页媒体库", "调整快捷入口和分库预览的顺序与显隐") { showLibraries = true }
+            SettingsLink(Icons.Outlined.VideoLibrary, "首页媒体库", "调整快捷入口和分库预览的顺序与显隐") { showLibraries = true }
             if (showLibraries) {
                 val active = session ?: return@HillsGroup
                 val accountId = repository.currentAccountId() ?: return@HillsGroup
@@ -539,7 +537,7 @@ private fun PlaybackOptions(repository: EmbyRepository, onOpenExoSettings: () ->
     }
     HillsSectionTitle("Exo 播放器")
     HillsGroup {
-        SettingsLink(Icons.Outlined.Settings, "Exo 播放器设置", "解码模式、缓存时长和磁盘缓存") {
+        SettingsLink(Icons.Outlined.VideoSettings, "Exo 播放器设置", "解码模式、缓存时长和磁盘缓存") {
             onOpenExoSettings()
         }
     }

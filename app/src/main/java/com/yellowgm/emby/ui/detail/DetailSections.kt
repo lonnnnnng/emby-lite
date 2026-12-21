@@ -56,6 +56,7 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.MediaStream
+import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.common.PosterCard
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -167,11 +168,15 @@ internal fun DetailLinksSection(links: List<DetailExternalLink>, onOpen: (Detail
 }
 
 @Composable
-internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaSource) {
+internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, sources: List<MediaSource>) {
     val colors = MaterialTheme.colorScheme
-    val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
-    val audio = source.mediaStreams.filter { it.type.equals("Audio", true) }
-    val subtitles = source.mediaStreams.filter { it.type.equals("Subtitle", true) }
+    // long：同一条目可能有多个媒体版本，按片源 ID 去重后全部展示，避免把 Hills 中的版本信息压缩成一个选中项。
+    val visibleSources = remember(sources) {
+        sources.withIndex().distinctBy { indexed ->
+            indexed.value.id?.takeIf { it.isNotBlank() } ?: "source-${indexed.index}"
+        }.map { it.value }
+    }
+    if (visibleSources.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         DetailSectionHeading("媒体信息")
         Column(Modifier.fillMaxWidth().padding(horizontal = sectionGutter)) {
@@ -180,39 +185,60 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, source: MediaS
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.onBackground,
             )
-            val summary = listOfNotNull(
-                source.container?.uppercase(Locale.ROOT),
-                source.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
-                source.runTimeTicks?.takeIf { it > 0 }?.let(::playbackPositionLabel),
-                (target.dateCreated ?: item.dateCreated)?.takeIf(String::isNotBlank)?.let { date ->
-                    // long：新增时间按手机时区显示，服务器没有给出时区时保留它原有的时间。
-                    runCatching { OffsetDateTime.parse(date).atZoneSameInstant(ZoneId.systemDefault()).format(addedAtFormatter) }
-                        .getOrElse { date.replace('T', ' ').take(16).replace('-', '/') }
-                },
-            ).joinToString(" · ")
-            if (summary.isNotBlank()) {
-                Text(summary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // long：窄屏仍给长字段留出一整张卡的宽度，横滑可以查看另一条轨道。
-            val cardWidth = ((maxWidth - sectionGutter) * .52f).coerceIn(194.dp, 258.dp)
-            Row(
-                Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = sectionGutter)
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+        visibleSources.forEachIndexed { sourceIndex, source ->
+            val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
+            val audio = source.mediaStreams.filter { it.type.equals("Audio", true) }
+            val subtitles = source.mediaStreams.filter { it.type.equals("Subtitle", true) }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = sectionGutter),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                MediaTrackCard("视频", video, source, Modifier.width(cardWidth).fillMaxHeight())
-                audio.forEachIndexed { index, stream ->
-                    val title = if (audio.size == 1) "音频" else "音频 ${index + 1}"
-                    MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                Text(
+                    source.versionLabel(sourceIndex),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                )
+                val summary = listOfNotNull(
+                    source.container?.uppercase(Locale.ROOT),
+                    source.size?.takeIf { it > 0 }?.let(::mediaFileSizeLabel),
+                    source.runTimeTicks?.takeIf { it > 0 }?.let(::playbackPositionLabel),
+                    (target.dateCreated ?: item.dateCreated)?.takeIf(String::isNotBlank)?.let { date ->
+                        // long：新增时间按手机时区显示，服务器没有给出时区时保留它原有的时间。
+                        runCatching { OffsetDateTime.parse(date).atZoneSameInstant(ZoneId.systemDefault()).format(addedAtFormatter) }
+                            .getOrElse { date.replace('T', ' ').take(16).replace('-', '/') }
+                    },
+                ).joinToString(" · ")
+                if (summary.isNotBlank()) {
+                    Text(summary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 }
-                subtitles.forEachIndexed { index, stream ->
-                    val title = if (subtitles.size == 1) "字幕" else "字幕 ${index + 1}"
-                    MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // long：窄屏仍给长字段留出一整张卡的宽度，横滑可以查看当前版本的全部轨道。
+                    val cardWidth = ((maxWidth - sectionGutter) * .52f).coerceIn(194.dp, 258.dp)
+                    Row(
+                        Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MediaTrackCard("视频", video, source, Modifier.width(cardWidth).fillMaxHeight())
+                        audio.forEachIndexed { index, stream ->
+                            val title = if (audio.size == 1) "音频" else "音频 ${index + 1}"
+                            MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                        }
+                        subtitles.forEachIndexed { index, stream ->
+                            val title = if (subtitles.size == 1) "字幕" else "字幕 ${index + 1}"
+                            MediaTrackCard(title, stream, source, Modifier.width(cardWidth).fillMaxHeight())
+                        }
+                    }
                 }
+            }
+            if (sourceIndex < visibleSources.lastIndex) {
+                androidx.compose.material3.HorizontalDivider(
+                    Modifier.padding(horizontal = sectionGutter, vertical = 5.dp),
+                    color = colors.onSurface.copy(alpha = 0.10f),
+                )
             }
         }
     }

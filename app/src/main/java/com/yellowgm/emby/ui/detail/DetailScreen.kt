@@ -942,8 +942,9 @@ private fun DetailContent(
             }
         }
 
-        if (mediaSource != null && actionTarget != null) {
-            item(key = "media-info") { DetailMediaSection(item, actionTarget, mediaSource) }
+        val mediaInfoTarget = playbackDisplay.target ?: actionTarget
+        if (mediaInfoTarget != null && playbackDisplay.sources.isNotEmpty()) {
+            item(key = "media-info") { DetailMediaSection(item, mediaInfoTarget, playbackDisplay.sources) }
         }
 
         item { Spacer(Modifier.height(28.dp)) }
