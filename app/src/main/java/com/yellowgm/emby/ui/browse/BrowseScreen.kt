@@ -1049,7 +1049,8 @@ private fun FeaturedCarousel(
                     onTone = { tone -> if (url != null) onTone(url, tone) },
                     onImageReady = {
                         readyArtwork = url
-                        if (pager.currentPage == page) onCurrentArtworkReady(url)
+                        // long：预取页也可能在自动轮播换页后才完成，必须把完成事件交给父层按首图 URL 过滤，避免首屏闸门永久等待。
+                        onCurrentArtworkReady(url)
                     },
                 )
                 if (artworkReady) Column(
