@@ -10,6 +10,15 @@ import org.junit.Test
 
 class DetailPresentationTest {
     @Test
+    fun resumeProgressUsesCurrentRuntimeAndStaysWithinButtonBounds() {
+        assertEquals(0.25f, resumeProgressFraction(25L, 100L)!!, 0.001f)
+        assertEquals(1f, resumeProgressFraction(120L, 100L)!!, 0f)
+        assertEquals(null, resumeProgressFraction(0L, 100L))
+        assertEquals(null, resumeProgressFraction(20L, null))
+        assertEquals(null, resumeProgressFraction(20L, 0L))
+    }
+
+    @Test
     fun mediaResolutionUsesCommonLabelsAndIgnoresDimensionOrientation() {
         assertEquals("720p", mediaResolutionLabel(1280, 720))
         assertEquals("720p", mediaResolutionLabel(960, 538))

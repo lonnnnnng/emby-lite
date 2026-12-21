@@ -36,9 +36,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -54,6 +58,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.key
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -759,6 +764,7 @@ private fun DetailContent(
         )
     }
     var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }
+    var selectedEpisodeOverview by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
     val playChild: (EmbyItem) -> Unit = { child ->
         if (child.isPlayable) playTarget(child.id, child.name) else onOpenDetail(child)
     }
@@ -842,6 +848,7 @@ private fun DetailContent(
                             displayMode = episodeDisplayMode,
                             repository = repository,
                             onSelectEpisode = { selectedEpisodeId = it.id },
+                            onShowEpisodeOverview = { selectedEpisodeOverview = it },
                         )
                     }
                 }
@@ -993,6 +1000,9 @@ private fun DetailContent(
             }
         }
     }
+    selectedEpisodeOverview?.let { episode ->
+        EpisodeOverviewSheet(episode, repository) { selectedEpisodeOverview = null }
+    }
 }
 
 @Composable
@@ -1083,6 +1093,15 @@ private fun DetailActions(
         source?.bitrate?.takeIf { it > 0 }?.let(::mediaBitrateLabel),
         source?.container?.uppercase(),
     )
+    val resumeProgress = resumeProgressFraction(
+        target?.userData?.playbackPositionTicks,
+        listOfNotNull(
+            target?.runTimeTicks,
+            source?.runTimeTicks?.takeIf { displayTarget?.id == target?.id },
+            displayTarget?.runTimeTicks?.takeIf { displayTarget.id == target?.id },
+            item.runTimeTicks.takeIf { target?.id == item.id },
+        ).firstOrNull { it > 0 },
+    )
     Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         listOf(metadata, item.genres).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
@@ -1111,27 +1130,52 @@ private fun DetailActions(
             )
         }
         Spacer(Modifier.height(8.dp))
+        val playButtonShape = CircleShape
         Button(
             onClick = { target?.let { onPlay(it.id, it.name) } },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            shape = playButtonShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.Transparent,
+                contentColor = colors.onPrimary,
+                disabledContainerColor = Color.Transparent,
+                disabledContentColor = colors.onSurfaceVariant,
+            ),
+            contentPadding = PaddingValues(0.dp),
             enabled = target != null,
         ) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
-            Spacer(Modifier.width(6.dp))
-            val label = when {
-                episodesLoading -> "正在读取分集…"
-                episodesFailed -> "分集读取失败"
-                target == null -> "暂无可播放内容"
-                (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
-                else -> "播放"
+            Box(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(playButtonShape)
+                    .background(if (target != null) colors.primary else colors.surfaceVariant),
+            ) {
+                resumeProgress?.let { fraction ->
+                    // long：续播进度用按钮内部的低对比度色块表示，不遮挡文字也不改变主按钮尺寸。
+                    Box(
+                        Modifier.fillMaxWidth(fraction).height(48.dp)
+                            .background(colors.onPrimary.copy(alpha = 0.14f)),
+                    )
+                }
+                Row(
+                    Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    val label = when {
+                        episodesLoading -> "正在读取分集…"
+                        episodesFailed -> "分集读取失败"
+                        target == null -> "暂无可播放内容"
+                        (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
+                        else -> "播放"
+                    }
+                    val position = target?.userData?.playbackPositionTicks ?: 0L
+                    Text(buildString {
+                        append(label)
+                        target?.episodeLabel?.let { append(' '); append(it) }
+                        position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
+                    }, style = MaterialTheme.typography.labelLarge)
+                }
             }
-            val position = target?.userData?.playbackPositionTicks ?: 0L
-            Text(buildString {
-                append(label)
-                target?.episodeLabel?.let { append(' '); append(it) }
-                position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
-            }, style = MaterialTheme.typography.labelLarge)
         }
         if (!showCurrentVersionAndTracks) episodePlaybackTitle?.let { PlaybackChoiceLabel(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -1354,6 +1398,7 @@ private fun EpisodeSelectorContent(
     displayMode: EpisodeDisplayMode,
     repository: EmbyRepository,
     onSelectEpisode: (EmbyItem) -> Unit,
+    onShowEpisodeOverview: (EmbyItem) -> Unit,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(episodes, selectedEpisodeId, displayMode) {
@@ -1371,13 +1416,20 @@ private fun EpisodeSelectorContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(episodes, key = { it.id }) { episode ->
-                EpisodeCard(episode, repository, Modifier.width(166.dp), isPlayTarget = episode.id == selectedEpisodeId) {
-                    onSelectEpisode(episode)
-                }
+                EpisodeCard(
+                    item = episode,
+                    repository = repository,
+                    modifier = Modifier.width(166.dp),
+                    isPlayTarget = episode.id == selectedEpisodeId,
+                    onClick = { onSelectEpisode(episode) },
+                    onOverviewClick = { onShowEpisodeOverview(episode) },
+                )
             }
         }
         EpisodeDisplayMode.NUMBER_GRID -> EpisodeNumberGrid(episodes, selectedEpisodeId, onSelectEpisode)
-        EpisodeDisplayMode.DETAIL_LIST -> EpisodeDetailGrid(episodes, selectedEpisodeId, repository, onSelectEpisode)
+        EpisodeDisplayMode.DETAIL_LIST -> EpisodeDetailGrid(
+            episodes, selectedEpisodeId, repository, onSelectEpisode, onShowEpisodeOverview,
+        )
     }
 }
 
@@ -1387,6 +1439,7 @@ private fun EpisodeDetailGrid(
     selectedEpisodeId: String?,
     repository: EmbyRepository,
     onSelectEpisode: (EmbyItem) -> Unit,
+    onShowEpisodeOverview: (EmbyItem) -> Unit,
 ) {
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gridState = rememberLazyGridState()
@@ -1418,6 +1471,7 @@ private fun EpisodeDetailGrid(
                     repository = repository,
                     selected = episode.id == selectedEpisodeId,
                     onClick = { onSelectEpisode(episode) },
+                    onOverviewClick = { onShowEpisodeOverview(episode) },
                 )
             }
         }
@@ -1430,6 +1484,7 @@ private fun EpisodeDetailCard(
     repository: EmbyRepository,
     selected: Boolean,
     onClick: () -> Unit,
+    onOverviewClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
@@ -1471,10 +1526,14 @@ private fun EpisodeDetailCard(
         item.overview?.takeIf(String::isNotBlank)?.let { overview ->
             Text(
                 overview,
-                Modifier.padding(top = 2.dp),
+                Modifier.padding(top = 2.dp).clickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClickLabel = "查看第 ${item.indexNumber?.let { "$it 集" } ?: ""}剧情",
+                    onClick = onOverviewClick,
+                ),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
                 color = colors.onSurfaceVariant,
-                maxLines = 4,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1575,6 +1634,7 @@ private fun EpisodeCard(
     modifier: Modifier,
     isPlayTarget: Boolean = false,
     onClick: () -> Unit,
+    onOverviewClick: () -> Unit,
 ) {
     Column(
         modifier.clickable(
@@ -1629,6 +1689,70 @@ private fun EpisodeCard(
             modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
+        item.overview?.takeIf(String::isNotBlank)?.let { overview ->
+            Text(
+                overview,
+                modifier = Modifier.padding(top = 3.dp).clickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClickLabel = "查看第 ${item.indexNumber?.let { "$it 集" } ?: ""}剧情",
+                    onClick = onOverviewClick,
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EpisodeOverviewSheet(item: EmbyItem, repository: EmbyRepository, onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceContainerHigh,
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+                .padding(bottom = 20.dp),
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp)
+                    .size(28.dp, 3.dp).background(colors.onSurfaceVariant, CircleShape),
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(100.dp, 56.dp).clip(RoundedCornerShape(8.dp))) {
+                    MediaCover(item, repository.previewImageUrl(item, 300), Modifier.fillMaxSize())
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    buildString {
+                        item.indexNumber?.let { append(it); append('.') }
+                        append(item.name)
+                    },
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            item.overview?.takeIf(String::isNotBlank)?.let { overview ->
+                Text(
+                    overview,
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    color = colors.onSurface,
+                )
+            }
+        }
     }
 }
 

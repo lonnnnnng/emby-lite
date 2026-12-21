@@ -12,6 +12,13 @@ internal data class DetailExternalLink(val name: String, val url: String)
 
 internal data class DetailMediaField(val label: String, val value: String?)
 
+internal fun resumeProgressFraction(positionTicks: Long?, runtimeTicks: Long?): Float? {
+    val position = positionTicks?.takeIf { it > 0 } ?: return null
+    val runtime = runtimeTicks?.takeIf { it > 0 } ?: return null
+    // long：续播底色需要按当前集总时长计算，缺少有效时长时不伪造百分比。
+    return (position.toDouble() / runtime.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
 internal fun detailRuntimeLabel(runtimeTicks: Long): String {
     // long：Emby 时长以 100 纳秒 tick 计量，详情首行统一精确显示到秒并使用中文单位。
     val totalSeconds = runtimeTicks.coerceAtLeast(0L) / 10_000_000L
