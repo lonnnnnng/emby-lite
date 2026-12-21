@@ -103,6 +103,7 @@ private class BrowseViewModel : ViewModel() {
     private val requestTracker = BrowseRequestTracker()
     private var activePullRefresh: HomeRequestKey? = null
     private var homeLayoutLoaded = false
+    private var homeLayoutJob: Job? = null
     private var resumeRetryJob: Job? = null
     private var nextUpRetryJob: Job? = null
     private val previews = mutableStateMapOf<String, Preview>()
@@ -127,10 +128,14 @@ private class BrowseViewModel : ViewModel() {
         }
     }
 
-    fun shouldLoadHomeLayout(): Boolean = !homeLayoutLoaded
-
-    fun markHomeLayoutLoaded() {
-        homeLayoutLoaded = true
+    fun loadHomeLayout(repository: EmbyRepository) {
+        if (homeLayoutLoaded || homeLayoutJob?.isActive == true) return
+        // long：Hills 的首页布局偏好属于独立响应。先用默认/上次状态绘制内容，布局接口完成后只更新显隐，不阻塞缓存首帧。
+        homeLayoutJob = viewModelScope.launch {
+            val layout = repository.homeLayout()
+            homeLayoutLoaded = true
+            state = state.copy(layout = layout)
+        }
     }
 
     fun shouldLoadCarousel(key: HomeCarouselRequestKey): Boolean = requestTracker.shouldLoadCarousel(key)
@@ -380,18 +385,16 @@ fun BrowseScreen(
             }
             vm.cancelFeedRetries()
             vm.state = vm.state.copy(loading = true, error = null)
+            vm.loadHomeLayout(repository)
             try {
                 val home = coroutineScope {
-                    // long：首页布局是服务器请求，不能阻塞续播、媒体库和预览缓存的首屏恢复。
-                    val layout = if (vm.shouldLoadHomeLayout()) {
-                        async { repository.homeLayout() }
-                    } else {
-                        null
-                    }
                     val libraries = async {
-                        repository.views(server) { cachedItems ->
-                            // long：首页媒体库条目在总刷新结束前可以先承担入口布局与预览预取。
-                            vm.state = vm.state.copy(libraries = cachedItems)
+                        // long：媒体库失败时保留已经命中的缓存，不能因为网络请求失败而清空首页入口。
+                        optionalMedia {
+                            repository.views(server) { cachedItems ->
+                                // long：首页媒体库条目在总刷新结束前可以先承担入口布局与预览预取。
+                                vm.state = vm.state.copy(libraries = cachedItems)
+                            }
                         }
                     }
                     val resume = async {
@@ -427,15 +430,13 @@ fun BrowseScreen(
                             }.items
                         }
                     }
-                    val libraryItems = libraries.await()
+                    val libraryResult = libraries.await()
                     val resumeResult = resume.await()
                     val nextUpResult = nextUp.await()
-                    // long：布局偏好只在本账号首次进入时读取，下拉刷新只更新 Hills 首页内容分区。
-                    val homeLayout = layout?.await()?.also { vm.markHomeLayoutLoaded() } ?: vm.state.layout
-                    vm.state = vm.state.copy(layout = homeLayout)
                     val current = vm.state
+                    val libraryItems = if (libraryResult.error == null) libraryResult.items else current.libraries
                     val resumable = if (resumeResult.error == null) resumeResult.items else current.resume
-                    val resumedSeries = if (homeLayout.showResume) {
+                    val resumedSeries = if (current.layout.showResume) {
                         resumable.mapNotNull { it.seriesId }.toSet()
                     } else {
                         emptySet()
@@ -448,7 +449,6 @@ fun BrowseScreen(
                         resumeError = resumeResult.error,
                         nextUp = upcoming.filterNot { it.seriesId in resumedSeries },
                         nextUpError = nextUpResult.error,
-                        layout = homeLayout,
                     )
                 }
                 vm.updateHome(home)

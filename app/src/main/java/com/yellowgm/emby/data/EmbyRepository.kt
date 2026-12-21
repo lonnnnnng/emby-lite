@@ -9,6 +9,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
@@ -51,7 +52,8 @@ internal data class ItemsCacheKey(
 internal fun homeDataCacheKey(session: Session, name: String, limit: Int): ItemsCacheKey = ItemsCacheKey(
     serverUrl = session.serverUrl,
     userId = session.userId,
-    tokenFingerprint = session.token.sha256Fingerprint(),
+    // long：访问令牌可能在后台续期，首页响应仍属于同一服务器账号，不能因为令牌轮换丢失本地首屏缓存。
+    tokenFingerprint = "account",
     parentId = null,
     includeItemTypes = "__HomeData__:$name",
     startIndex = 0,
@@ -189,7 +191,9 @@ class EmbyRepository(
                     try {
                         val restored = restoreRouteAccount(active)
                         upsert(restored, active = true)
-                        publish(restored.toSession())
+                        val restoredSession = restored.toSession()
+                        publish(restoredSession)
+                        warmHomeCacheBeforeReady(restoredSession)
                         if (restored.routeFailoverEnabled && restored.activeRouteId != null) {
                             _startupFallbackAccount.value = restored.id
                         }
@@ -200,7 +204,9 @@ class EmbyRepository(
                         _authError.value = failure.message ?: "启动时无法连接服务器，请重试或手动选择线路"
                     }
                 } else {
-                    publish(active.toSession())
+                    val restoredSession = active.toSession()
+                    publish(restoredSession)
+                    warmHomeCacheBeforeReady(restoredSession)
                     scope.launch { restoreSession(active) }
                 }
             }
@@ -924,6 +930,35 @@ class EmbyRepository(
         QueryResult(items = items, totalRecordCount = items.size)
     }.items
 
+    private suspend fun warmHomeCacheBeforeReady(session: Session) {
+        val mediaPrefs = _mediaPreferences.value
+        if (!mediaPrefs.dataCacheEnabled) return
+        // long：首页首帧前只恢复本地核心响应，不发起网络请求。导航树创建后可直接回调续播、媒体库、接下来看和轮播缓存。
+        withTimeoutOrNull(700L) {
+            val core = listOf(
+                "views" to 0,
+                "resume" to 50,
+                "next-up" to 30,
+                "carousel:${mediaPrefs.homeCarouselSource.name}" to 5,
+            )
+            coroutineScope {
+                core.map { (name, limit) ->
+                    async { warmCachedHomeQuery(session, name, limit) }
+                }.awaitAll()
+            }
+        }
+    }
+
+    private suspend fun warmCachedHomeQuery(session: Session, name: String, limit: Int): QueryResult? {
+        val key = homeDataCacheKey(session, name, limit)
+        val cached = runCatching {
+            mediaDataCache.read(key, _mediaPreferences.value.dataCacheTtlDays, allowExpired = false)
+                ?: mediaDataCache.readHome(key, _mediaPreferences.value.dataCacheTtlDays, allowExpired = false)
+        }.getOrNull() ?: return null
+        cacheItemsResult(key, cached.result, cached.savedAtMs, System.currentTimeMillis())
+        return cached.result
+    }
+
     suspend fun libraryPreview(
         libraryId: String,
         session: Session = requireSession(),
@@ -968,13 +1003,15 @@ class EmbyRepository(
                 !mediaCacheEntryExpired(memoryCached.createdAtMs, nowMs, mediaPrefs.dataCacheTtlDays)
             if (memoryCached != null && memoryIsFresh) {
                 memoryCached.lastAccessedAtMs = nowMs
-                mediaDataCache.touch(key, nowMs)
                 onCachedResult(memoryCached.result)
+                // long：先把内存快照交给首页绘制，再异步完成访问时间更新，避免磁盘写入拖慢缓存首帧。
+                mediaDataCache.touch(key, nowMs)
                 // long：热轮播池按 Hills 的响应缓存策略直接复用，避免每次冷启动都重新随机请求。
                 if (returnCachedResult) return memoryCached.result
             } else {
                 if (memoryCached != null) itemsCache.remove(key, memoryCached)
                 val diskCached = mediaDataCache.read(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)
+                    ?: mediaDataCache.readHome(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)
                 if (diskCached != null) {
                     cacheItemsResult(key, diskCached.result, diskCached.savedAtMs, nowMs)
                     onCachedResult(diskCached.result)
@@ -1042,10 +1079,11 @@ class EmbyRepository(
             if (memoryCached != null && memoryIsFresh) {
                 val cached = memoryCached
                 cached.lastAccessedAtMs = nowMs
-                mediaDataCache.touch(key, nowMs)
                 if (startIndex > 0 && !forceRefresh) return cached.result
                 // long：首屏命中缓存后仍继续向服务器复核，缓存只负责先填充界面以减少等待感。
                 onCachedResult(cached.result)
+                // long：访问时间维护放在首屏回调之后，避免缓存文件操作阻塞网格首帧。
+                mediaDataCache.touch(key, nowMs)
             } else {
                 if (memoryCached != null) itemsCache.remove(key, memoryCached)
                 val cached = mediaDataCache.read(key, mediaPrefs.dataCacheTtlDays, allowExpired = false)

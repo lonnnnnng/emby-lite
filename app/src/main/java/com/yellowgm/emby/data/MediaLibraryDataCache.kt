@@ -1,8 +1,6 @@
 package com.yellowgm.emby.data
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -11,6 +9,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 private const val MEDIA_DATA_CACHE_LIMIT_BYTES = 128L * 1024L * 1024L
 
@@ -32,8 +33,12 @@ class MediaLibraryDataCache internal constructor(
     private val directory: File,
     private val json: Json,
 ) {
-    private val mutex = Mutex()
+    // long：首屏会同时读取媒体库、续播和多个预览快照；读锁允许独立文件并行恢复，写锁继续保护清理与原子替换。
+    private val cacheLock = ReentrantReadWriteLock(true)
     private val invalidatedBeforeFile = File(directory, "invalidated-before-ms")
+    private data class IndexedHomeFile(val file: File, val savedAtMs: Long)
+    private val homeCacheIndex = mutableMapOf<ItemsCacheKey, IndexedHomeFile>()
+    private var homeCacheIndexReady = false
 
     internal suspend fun read(
         key: ItemsCacheKey,
@@ -42,24 +47,58 @@ class MediaLibraryDataCache internal constructor(
         nowMs: Long = System.currentTimeMillis(),
     ): MediaDataCacheHit? =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            var pruneStaleFile = false
+            val hit = cacheLock.read {
                 val file = fileFor(key)
-                if (!file.isFile) return@withLock null
+                if (!file.isFile) return@read null
                 val cached = runCatching { json.decodeFromString<CachedMediaQuery>(file.readText()) }.getOrNull()
                 if (cached == null || cached.key != key) {
-                    file.delete()
-                    return@withLock null
+                    pruneStaleFile = true
+                    return@read null
                 }
                 file.setLastModified(nowMs)
-                if (cached.savedAtMs < invalidatedBeforeMs()) return@withLock null
+                if (cached.savedAtMs < invalidatedBeforeMs()) return@read null
                 val fresh = !mediaCacheEntryExpired(cached.savedAtMs, nowMs, ttlDays)
                 if (!fresh && !allowExpired) {
-                    file.delete()
-                    return@withLock null
+                    pruneStaleFile = true
+                    return@read null
                 }
                 MediaDataCacheHit(cached.result, cached.savedAtMs, fresh)
             }
+            if (pruneStaleFile) {
+                cacheLock.write {
+                    val file = fileFor(key)
+                    val current = file.takeIf(File::isFile)
+                        ?.let { runCatching { json.decodeFromString<CachedMediaQuery>(it.readText()) }.getOrNull() }
+                    if (current == null || current.key != key ||
+                        (!allowExpired && mediaCacheEntryExpired(current.savedAtMs, nowMs, ttlDays))
+                    ) file.delete()
+                }
+            }
+            hit
         }
+
+    internal suspend fun readHome(
+        key: ItemsCacheKey,
+        ttlDays: Int,
+        allowExpired: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): MediaDataCacheHit? = withContext(Dispatchers.IO) {
+        val canonicalKey = key.copy(tokenFingerprint = "account")
+        ensureHomeCacheIndex()
+        cacheLock.read {
+            val indexed = homeCacheIndex[canonicalKey] ?: return@read null
+            val cached = runCatching { json.decodeFromString<CachedMediaQuery>(indexed.file.readText()) }.getOrNull()
+                ?: return@read null
+            // long：首页响应按服务器账号归属缓存。令牌轮换后仍可复用旧快照，同时保持媒体库分页的严格令牌隔离。
+            if (cached.key.copy(tokenFingerprint = "account") != canonicalKey) return@read null
+            if (cached.savedAtMs < invalidatedBeforeMs()) return@read null
+            val fresh = !mediaCacheEntryExpired(cached.savedAtMs, nowMs, ttlDays)
+            if (!fresh && !allowExpired) return@read null
+            indexed.file.setLastModified(nowMs)
+            MediaDataCacheHit(cached.result, cached.savedAtMs, fresh)
+        }
+    }
 
     internal suspend fun write(
         key: ItemsCacheKey,
@@ -68,13 +107,13 @@ class MediaLibraryDataCache internal constructor(
         shouldWrite: () -> Boolean = { true },
     ) =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (!shouldWrite()) return@withLock
-                if (!directory.exists() && !directory.mkdirs()) return@withLock
+            cacheLock.write {
+                if (!shouldWrite()) return@write
+                if (!directory.exists() && !directory.mkdirs()) return@write
                 val destination = fileFor(key)
                 val temporary = File(directory, "${destination.name}.tmp")
                 val encoded = json.encodeToString(CachedMediaQuery(key, nowMs, result))
-                runCatching {
+                val wrote = runCatching {
                     temporary.writeText(encoded)
                     try {
                         Files.move(
@@ -85,12 +124,19 @@ class MediaLibraryDataCache internal constructor(
                         Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
                     }
                     trimToLimit()
-                }.onFailure { temporary.delete() }
+                    true
+                }.getOrElse {
+                    temporary.delete()
+                    false
+                }
+                if (wrote && homeCacheIndexReady && isHomeCacheKey(key)) {
+                    homeCacheIndex[key.copy(tokenFingerprint = "account")] = IndexedHomeFile(destination, nowMs)
+                }
             }
         }
 
     internal suspend fun invalidateLaterPages(firstPage: ItemsCacheKey) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        cacheLock.write {
             directory.listFiles { file -> file.extension == "json" }.orEmpty().forEach { file ->
                 val cached = runCatching { json.decodeFromString<CachedMediaQuery>(file.readText()) }.getOrNull()
                 if (cached != null && isLaterPageOfItemsQuery(cached.key, firstPage)) file.delete()
@@ -99,33 +145,37 @@ class MediaLibraryDataCache internal constructor(
     }
 
     internal suspend fun touch(key: ItemsCacheKey, nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
-        mutex.withLock { fileFor(key).takeIf(File::isFile)?.setLastModified(nowMs) }
+        cacheLock.read { fileFor(key).takeIf(File::isFile)?.setLastModified(nowMs) }
     }
 
     internal suspend fun removeExpired(ttlDays: Int, nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        cacheLock.write {
             directory.listFiles { file -> file.extension == "json" }.orEmpty().forEach { file ->
                 val cached = runCatching { json.decodeFromString<CachedMediaQuery>(file.readText()) }.getOrNull()
                 if (cached == null || mediaCacheEntryExpired(cached.savedAtMs, nowMs, ttlDays)) file.delete()
             }
+            homeCacheIndex.clear()
+            homeCacheIndexReady = false
         }
     }
 
     internal suspend fun clear() = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        cacheLock.write {
             directory.listFiles().orEmpty().forEach(File::delete)
             invalidatedBeforeFile.delete()
+            homeCacheIndex.clear()
+            homeCacheIndexReady = false
         }
     }
 
     internal suspend fun markInvalidated(nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        cacheLock.write {
             if (directory.exists() || directory.mkdirs()) invalidatedBeforeFile.writeText(nowMs.toString())
         }
     }
 
     internal suspend fun sizeBytes(): Long = withContext(Dispatchers.IO) {
-        mutex.withLock { directory.listFiles { file -> file.extension == "json" }.orEmpty().sumOf(File::length) }
+        cacheLock.read { directory.listFiles { file -> file.extension == "json" }.orEmpty().sumOf(File::length) }
     }
 
     private fun fileFor(key: ItemsCacheKey): File {
@@ -158,4 +208,23 @@ class MediaLibraryDataCache internal constructor(
 
     private fun invalidatedBeforeMs(): Long = invalidatedBeforeFile.takeIf(File::isFile)
         ?.readText()?.toLongOrNull() ?: Long.MIN_VALUE
+
+    private fun ensureHomeCacheIndex() {
+        cacheLock.write {
+            if (homeCacheIndexReady) return@write
+            directory.listFiles { file -> file.extension == "json" }.orEmpty().forEach { file ->
+                val cached = runCatching { json.decodeFromString<CachedMediaQuery>(file.readText()) }.getOrNull() ?: return@forEach
+                if (!isHomeCacheKey(cached.key)) return@forEach
+                val canonical = cached.key.copy(tokenFingerprint = "account")
+                val existing = homeCacheIndex[canonical]
+                if (existing == null || cached.savedAtMs > existing.savedAtMs) {
+                    homeCacheIndex[canonical] = IndexedHomeFile(file, cached.savedAtMs)
+                }
+            }
+            homeCacheIndexReady = true
+        }
+    }
+
+    private fun isHomeCacheKey(key: ItemsCacheKey): Boolean =
+        key.includeItemTypes?.startsWith("__HomeData__:") == true
 }

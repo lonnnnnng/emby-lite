@@ -1,5 +1,7 @@
 package com.yellowgm.emby.data
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -94,6 +96,54 @@ class MediaLibraryDataCacheTest {
         val restartedCache = MediaLibraryDataCache(root, json)
         assertEquals(result, restartedCache.read(viewsKey, ttlDays = 7, allowExpired = false, nowMs = 2_000L)?.result)
         assertNull(restartedCache.read(resumeKey, ttlDays = 7, allowExpired = false, nowMs = 2_000L))
+    }
+
+    @Test
+    fun homeSnapshotSurvivesTokenRotation() = runBlocking {
+        val root = temporaryFolder.newFolder("rotated-home-cache")
+        val cache = MediaLibraryDataCache(root, json)
+        val session = Session(
+            serverUrl = "http://emby.local:8096",
+            userId = "user-1",
+            userName = "emby",
+            token = "new-token",
+            deviceId = "device-1",
+        )
+        val oldTokenKey = homeDataCacheKey(session, "views", limit = 0).copy(tokenFingerprint = "old-token")
+        val result = QueryResult(items = listOf(EmbyItem(id = "library-1")), totalRecordCount = 1)
+        cache.write(oldTokenKey, result, nowMs = 1_000L)
+
+        // long：首页缓存属于服务器账号，后台续期令牌后仍应恢复旧响应。
+        assertEquals(result, cache.readHome(homeDataCacheKey(session, "views", 0), 7, false, 2_000L)?.result)
+    }
+
+    @Test
+    fun independentSnapshotsCanBeReadConcurrently() = runBlocking {
+        val cache = MediaLibraryDataCache(temporaryFolder.newFolder("parallel-cache"), json)
+        val firstKey = key(tokenFingerprint = "first-token")
+        val secondKey = key(tokenFingerprint = "second-token")
+        val firstResult = QueryResult(items = listOf(EmbyItem(id = "movie-1")))
+        val secondResult = QueryResult(items = listOf(EmbyItem(id = "movie-2")))
+        cache.write(firstKey, firstResult)
+        cache.write(secondKey, secondResult)
+
+        val results = coroutineScope {
+            val firstRead = async { cache.read(firstKey, ttlDays = 7, allowExpired = false) }
+            val secondRead = async { cache.read(secondKey, ttlDays = 7, allowExpired = false) }
+            firstRead.await()?.result to secondRead.await()?.result
+        }
+
+        assertEquals(firstResult to secondResult, results)
+    }
+
+    @Test
+    fun expiredSnapshotIsRemovedAfterParallelReadCompletes() = runBlocking {
+        val root = temporaryFolder.newFolder("expired-cache")
+        val cache = MediaLibraryDataCache(root, json)
+        cache.write(key(), QueryResult(items = listOf(EmbyItem(id = "movie-1"))), nowMs = 1_000L)
+
+        assertNull(cache.read(key(), ttlDays = 1, allowExpired = false, nowMs = 2L * DAY_MS))
+        assertEquals(0L, cache.sizeBytes())
     }
 
     private companion object {
