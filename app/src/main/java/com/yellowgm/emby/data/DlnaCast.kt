@@ -31,6 +31,14 @@ import java.util.concurrent.TimeUnit
 
 internal data class DlnaDevice(val name: String, val service: String, val controlUrl: HttpUrl)
 
+internal enum class DlnaSeekOutcome { CONFIRMED, DEFERRED, UNCONFIRMED }
+
+internal data class DlnaSeekConfirmation(val outcome: DlnaSeekOutcome, val positionSeconds: Long?)
+
+// long：接收端只回报整秒位置，五秒容差可吸收应答延迟，同时避免把未执行的跳转算作成功。
+internal fun dlnaPositionMatches(actual: Long?, target: Long): Boolean =
+    actual != null && abs(actual - target) <= 5
+
 internal object DlnaCast {
     private const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:"
     private val http = OkHttpClient.Builder()
@@ -129,23 +137,66 @@ internal object DlnaCast {
     suspend fun seek(device: DlnaDevice, seconds: Long) = send(device, "Seek", "Unit" to "REL_TIME",
         "Target" to String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
 
+    suspend fun seekAndConfirm(device: DlnaDevice, seconds: Long): DlnaSeekConfirmation {
+        val state = try {
+            transportState(device)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val paused = state == "PAUSED_PLAYBACK"
+        var actual: Long? = null
+        val waits = if (paused) listOf(500L, 750L) else listOf(350L, 600L, 900L)
+        for ((index, waitMs) in waits.withIndex()) {
+            // long：部分接收端会先确认 Seek，再等播放管线更新位置，回读后再更新面板可避免假成功。
+            seek(device, seconds)
+            delay(waitMs)
+            actual = position(device)
+            if (dlnaPositionMatches(actual, seconds)) {
+                return DlnaSeekConfirmation(DlnaSeekOutcome.CONFIRMED, actual)
+            }
+            if (paused) break
+            if (index == waits.lastIndex) break
+        }
+        return DlnaSeekConfirmation(
+            if (paused) DlnaSeekOutcome.DEFERRED else DlnaSeekOutcome.UNCONFIRMED,
+            actual,
+        )
+    }
+
     suspend fun seekForResume(device: DlnaDevice, seconds: Long) {
+        val deadline = SystemClock.elapsedRealtime() + 12_000L
         var lastFailure: Exception? = null
-        repeat(3) { attempt ->
-            // long：接收端常会先确认 Play 再异步打开媒体，延后并校验位置可避免首次续播 Seek 被悄悄丢弃。
-            delay(if (attempt == 0) 1_000 else 700)
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
             try {
+                if (dlnaPositionMatches(position(device), seconds)) return
                 seek(device, seconds)
                 delay(500)
                 val actual = position(device)
-                if (actual != null && abs(actual - seconds) <= 5) return
+                if (dlnaPositionMatches(actual, seconds)) return
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 lastFailure = failure
             }
+            // long：电视盒子打开直连文件可能比 SOAP 指令应答慢，短重试窗会把成功续播误报成失败。
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining > 0) delay(minOf(if (attempt++ == 0) 300L else 700L, remaining))
         }
         throw IllegalStateException("接收端未能跳转到续播位置", lastFailure)
+    }
+
+    suspend fun transportState(device: DlnaDevice): String? {
+        val parser = parser(send(device, "GetTransportInfo"))
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "CurrentTransportState") {
+                return parser.nextText()
+            }
+            parser.next()
+        }
+        return null
     }
 
     suspend fun position(device: DlnaDevice): Long? {

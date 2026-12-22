@@ -20,10 +20,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.yellowgm.emby.data.DlnaCast
 import com.yellowgm.emby.data.DlnaDevice
+import com.yellowgm.emby.data.DlnaSeekConfirmation
+import com.yellowgm.emby.data.DlnaSeekOutcome
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.Session
+import com.yellowgm.emby.data.dlnaPositionMatches
 import com.yellowgm.emby.ui.common.formatClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -54,19 +57,43 @@ internal fun CastDetailSheet(
     val receiving = cast?.takeIf { it.owner == owner && it.itemId == item.id }?.device
     var position by remember { mutableStateOf<Long?>(null) }
     var dragging by remember { mutableStateOf<Float?>(null) }
+    var pendingSeek by remember { mutableStateOf<Long?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     fun scan() = task.run { devices = DlnaCast.find(context) }
+    fun applySeekConfirmation(target: Long, confirmation: DlnaSeekConfirmation) {
+        position = confirmation.positionSeconds
+        when (confirmation.outcome) {
+            DlnaSeekOutcome.CONFIRMED -> {
+                pendingSeek = null
+                notice = null
+            }
+            DlnaSeekOutcome.DEFERRED -> {
+                pendingSeek = target
+                notice = "接收端将在继续播放时应用跳转"
+            }
+            DlnaSeekOutcome.UNCONFIRMED -> {
+                pendingSeek = target
+                notice = "接收端暂未确认跳转，继续播放时会重试"
+            }
+        }
+    }
     LaunchedEffect(Unit) { if (receiving == null) scan() }
     LaunchedEffect(receiving) {
         val device = receiving ?: return@LaunchedEffect
         while (true) {
             if (!task.busy && dragging == null) {
-                position = try {
+                val actual = try {
                     DlnaCast.position(device)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     null
+                }
+                position = actual
+                val target = pendingSeek
+                if (target != null && dlnaPositionMatches(actual, target)) {
+                    pendingSeek = null
+                    notice = null
                 }
             }
             delay(2_500)
@@ -129,20 +156,39 @@ internal fun CastDetailSheet(
                         onValueChangeFinished = {
                             val seek = dragging?.toLong()
                             dragging = null
-                            if (seek != null) task.run { DlnaCast.seek(device, seek); position = seek }
+                            if (seek != null) task.run {
+                                applySeekConfirmation(seek, DlnaCast.seekAndConfirm(device, seek))
+                            }
                         },
                     )
                     Text("${formatClock((position ?: 0L) * 1000)} / ${formatClock(duration * 1000)}")
                 }
                 Text("关闭控制面板后，接收端继续播放。", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled = !task.busy, onClick = { task.run { DlnaCast.play(device) } }) { Text("播放") }
+                    TextButton(enabled = !task.busy, onClick = {
+                        task.run {
+                            DlnaCast.play(device)
+                            val target = pendingSeek
+                            if (target != null) {
+                                delay(500)
+                                val actual = DlnaCast.position(device)
+                                if (dlnaPositionMatches(actual, target)) {
+                                    position = actual
+                                    pendingSeek = null
+                                    notice = null
+                                } else {
+                                    applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target))
+                                }
+                            }
+                        }
+                    }) { Text("播放") }
                     TextButton(enabled = !task.busy, onClick = { task.run { DlnaCast.pause(device) } }) { Text("暂停") }
                     TextButton(enabled = !task.busy, onClick = {
                         task.run {
                             DlnaCast.stop(device)
                             onCastChanged(null)
                             position = null
+                            pendingSeek = null
                             notice = null
                         }
                     }) { Text("停止投屏") }
