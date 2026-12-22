@@ -83,6 +83,7 @@ internal class PlayerViewModel(
         val selectedAudioIndex: Int? = null,
         val selectedSubtitleIndex: Int? = null,
         val bitrateMbps: Int? = null,
+        val mediaItem: EmbyItem? = null,
         val episodeQueue: List<EmbyItem> = emptyList(),
         val episodeQueueLoading: Boolean = false,
         val episodeQueueError: String? = null,
@@ -213,6 +214,10 @@ internal class PlayerViewModel(
                 }
                 val session = repository.requireSession()
                 val detail = item ?: repository.item(itemId, session).also { item = it }
+                if (_state.value.mediaItem?.id != detail.id) {
+                    // long：片名弹层使用当前播放条目的简介与演员，解析到新分集时同步更新避免残留上一集资料。
+                    _state.value = _state.value.copy(mediaItem = detail)
+                }
                 diagnostics.record("协商播放 转码=$forceTranscode")
                 if (change == null) loadEpisodeQueue(detail, session)
                 val resolvedPlan = repository.resolvePlayback(
@@ -448,6 +453,8 @@ internal class PlayerViewModel(
         forceTranscodeNext = repository.shouldForceTranscode()
         _state.value = _state.value.copy(
             loading = true, error = null, notice = null,
+            // long：播放列表已带当前分集简介与演职人员，切集时先显示该数据，不等片源协商往返。
+            mediaItem = episode,
             selectedAudioIndex = null, selectedSubtitleIndex = null, bitrateMbps = null,
         )
         if (prepared != null) {

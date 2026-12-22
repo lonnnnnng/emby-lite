@@ -92,6 +92,8 @@ class EmbyApiHomeDetailRequestTest {
         assertEquals("300", episodes.queryParameter("Limit"))
         assertEquals("Primary,Backdrop,Thumb,Logo", episodes.queryParameter("EnableImageTypes"))
         assertTrue(episodes.queryParameter("Fields").orEmpty().contains("Chapters"))
+        assertTrue(episodes.queryParameter("Fields").orEmpty().contains("People"))
+        assertTrue(episodes.queryParameter("Fields").orEmpty().contains("PremiereDate"))
         assertTrue(episodes.queryParameter("Fields").orEmpty().contains("SeriesInfo"))
 
         val boxSets = api.boxSetsContainingUrl(session, "movie-1")

@@ -287,6 +287,7 @@ internal fun PlayerScreen(
                         plan = plan,
                         handle = handle,
                         itemTitle = if (plan.itemId == itemId) title.ifBlank { plan.title } else plan.title,
+                        mediaItem = state.mediaItem,
                         notice = state.notice,
                         episodeQueue = state.episodeQueue,
                         episodeQueueLoading = state.episodeQueueLoading,
@@ -325,6 +326,7 @@ private fun PlayerStage(
     plan: PlaybackPlan,
     handle: PlaybackHandle,
     itemTitle: String,
+    mediaItem: EmbyItem?,
     notice: String?,
     episodeQueue: List<EmbyItem>,
     episodeQueueLoading: Boolean,
@@ -343,6 +345,7 @@ private fun PlayerStage(
     val activity = context as? Activity
     val currentEpisodeIndex = episodeQueue.indexOfFirst { it.id == plan.itemId }
     val currentEpisode = episodeQueue.getOrNull(currentEpisodeIndex)
+    val playbackInfoItem = currentEpisode ?: mediaItem?.takeIf { it.id == plan.itemId }
     val playbackTitle = currentEpisode?.let { episode ->
         val episodeNumber = if (episode.parentIndexNumber != null && episode.indexNumber != null) {
             "S${episode.parentIndexNumber}:E${episode.indexNumber} · "
@@ -500,6 +503,7 @@ private fun PlayerStage(
     var morePanel by remember { mutableStateOf(false) }
     var statsVisible by remember { mutableStateOf(false) }
     var chaptersVisible by remember { mutableStateOf(false) }
+    var playbackInfoVisible by remember(handle.id) { mutableStateOf(false) }
     val timerMinutes = vm.timerMinutes
     var timerRemainingMinutes by remember { mutableIntStateOf(0) }
     var creditsSkipped by remember { mutableStateOf(false) }
@@ -513,8 +517,12 @@ private fun PlayerStage(
         controlsVisible = false
     }
 
-    BackHandler(enabled = locked || morePanel || chaptersVisible || trackPanel != TrackPanel.NONE) {
+    BackHandler(enabled = locked || morePanel || chaptersVisible || playbackInfoVisible || trackPanel != TrackPanel.NONE) {
         // long：系统返回优先收起当前控制面板，避免选轨时直接离开播放。
+        if (playbackInfoVisible) {
+            playbackInfoVisible = false
+            return@BackHandler
+        }
         if (drawerOpen) {
             closeDrawer()
             return@BackHandler
@@ -693,9 +701,10 @@ private fun PlayerStage(
 
     // long：按住画面时暂停自动隐藏，松手或调整倍速后重新留出五秒操作时间。
     LaunchedEffect(
-        controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible, speedTenths, pressToken, pressStartAt,
+        controlsVisible, playing, seekPreview, trackPanel, morePanel, chaptersVisible, playbackInfoVisible,
+        speedTenths, pressToken, pressStartAt,
     ) {
-        val anyPanelOpen = trackPanel != TrackPanel.NONE || morePanel || chaptersVisible
+        val anyPanelOpen = trackPanel != TrackPanel.NONE || morePanel || chaptersVisible || playbackInfoVisible
         if (controlsVisible && playing && seekPreview == null && !anyPanelOpen && pressStartAt == null) {
             val lastPress = pressToken
             delay(5_000)
@@ -1278,7 +1287,10 @@ private fun PlayerStage(
                         fontSize = 13.sp,
                         lineHeight = 17.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(gestureSafety.control())
+                            .clickable(enabled = playbackInfoItem != null) { playbackInfoVisible = true },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1292,6 +1304,8 @@ private fun PlayerStage(
                         )
                     }
                 }
+                // long：标题的无障碍点击区域会扩展到最小触控尺寸，额外留出间距避免与进度拖动区相交。
+                Spacer(Modifier.height(24.dp))
                 // long：片名放在进度条上方，进度与两侧操作组共享同一底栏对齐线。
                 Row(
                     modifier = Modifier.fillMaxWidth().then(gestureSafety.control()),
@@ -1639,6 +1653,12 @@ private fun PlayerStage(
                 )
                 TrackPanel.SKIP_SETTINGS -> SkipSettingsDrawer(drawerModifier, prefs, vm::updatePrefs, ::closeDrawer)
                 else -> Unit
+            }
+        }
+
+        if (playbackInfoVisible) {
+            playbackInfoItem?.let { item ->
+                PlaybackItemInfoDialog(item, repository) { playbackInfoVisible = false }
             }
         }
     }

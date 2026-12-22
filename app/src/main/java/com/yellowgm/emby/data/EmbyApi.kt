@@ -811,7 +811,7 @@ class EmbyApi(
         "/Shows/$seriesId/Episodes",
         "UserId" to session.userId,
         "SeasonId" to seasonId,
-        "Fields" to "ProductionYear,Overview,Chapters,Width,Height,ProviderIds,ParentId,People,CommunityRating,CanDelete,Path,CanDownload,DateCreated,Trickplay,RunTimeTicks,SeriesInfo",
+        "Fields" to "ProductionYear,PremiereDate,Overview,Chapters,Width,Height,ProviderIds,ParentId,People,CommunityRating,CanDelete,Path,CanDownload,DateCreated,Trickplay,RunTimeTicks,SeriesInfo",
         "EnableImageTypes" to "Primary,Backdrop,Thumb,Logo",
         "ImageTypeLimit" to "1",
         // long：长季仍按分页游标完整读取，不让单次请求上限截断季末剧集。
