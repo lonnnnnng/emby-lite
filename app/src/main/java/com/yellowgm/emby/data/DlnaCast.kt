@@ -39,6 +39,10 @@ internal data class DlnaSeekConfirmation(val outcome: DlnaSeekOutcome, val posit
 internal fun dlnaPositionMatches(actual: Long?, target: Long): Boolean =
     actual != null && abs(actual - target) <= 5
 
+// long：接收端重启后可能把空会话报告为 1 秒，断线前的位置应保留到重新投送确认。
+internal fun shouldRetainDlnaPositionAfterReconnect(connectionWasLost: Boolean, previous: Long?, actual: Long): Boolean =
+    connectionWasLost && previous != null && actual + 5 < previous
+
 internal object DlnaCast {
     private const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:"
     private val http = OkHttpClient.Builder()

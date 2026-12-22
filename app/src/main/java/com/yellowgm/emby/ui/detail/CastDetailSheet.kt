@@ -27,12 +27,16 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.dlnaPositionMatches
+import com.yellowgm.emby.data.shouldRetainDlnaPositionAfterReconnect
 import com.yellowgm.emby.ui.common.formatClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class DetailCastSession(val owner: Session, val itemId: String, val device: DlnaDevice)
+
+private const val RECEIVER_DISCONNECTED = "接收设备连接中断，可重新搜索设备"
+private const val RECEIVER_SESSION_RESET = "接收端播放会话已重置，可重新搜索设备"
 
 @Composable
 internal fun CastDetailSheet(
@@ -56,12 +60,15 @@ internal fun CastDetailSheet(
     var devices by remember { mutableStateOf<List<DlnaDevice>?>(null) }
     val receiving = cast?.takeIf { it.owner == owner && it.itemId == item.id }?.device
     var position by remember { mutableStateOf<Long?>(null) }
+    var lastKnownPosition by remember(item.id) { mutableStateOf<Long?>(null) }
     var dragging by remember { mutableStateOf<Float?>(null) }
     var pendingSeek by remember { mutableStateOf<Long?>(null) }
+    var connectionWasLost by remember(item.id) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     fun scan() = task.run { devices = DlnaCast.find(context) }
     fun applySeekConfirmation(target: Long, confirmation: DlnaSeekConfirmation) {
         position = confirmation.positionSeconds
+        confirmation.positionSeconds?.let { lastKnownPosition = it }
         when (confirmation.outcome) {
             DlnaSeekOutcome.CONFIRMED -> {
                 pendingSeek = null
@@ -87,9 +94,23 @@ internal fun CastDetailSheet(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
+                    connectionWasLost = true
+                    if (pendingSeek == null) notice = RECEIVER_DISCONNECTED
                     null
                 }
-                position = actual
+                if (actual != null) {
+                    val previous = lastKnownPosition
+                    if (shouldRetainDlnaPositionAfterReconnect(connectionWasLost, previous, actual)) {
+                        // long：重启后的空 AVTransport 会话常回报 1 秒，不能覆盖断线前已确认的进度。
+                        position = previous
+                        notice = RECEIVER_SESSION_RESET
+                    } else {
+                        position = actual
+                        lastKnownPosition = actual
+                        connectionWasLost = false
+                        if (notice == RECEIVER_DISCONNECTED || notice == RECEIVER_SESSION_RESET) notice = null
+                    }
+                }
                 val target = pendingSeek
                 if (target != null && dlnaPositionMatches(actual, target)) {
                     pendingSeek = null
@@ -124,12 +145,19 @@ internal fun CastDetailSheet(
                             }
                             DlnaCast.start(receiver, url, item.name, mime)
                             onCastChanged(DetailCastSession(owner, item.id, receiver))
-                            if (resume > 0) try {
-                                DlnaCast.seekForResume(receiver, resume)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                notice = "接收端未能跳转到续播位置"
+                            // long：设备短暂断网后可能丢失解码会话，优先用断线前回读的位置恢复同一集。
+                            val resumeFrom = lastKnownPosition ?: resume
+                            if (resumeFrom > 0) {
+                                position = resumeFrom
+                                lastKnownPosition = resumeFrom
+                                try {
+                                    DlnaCast.seekForResume(receiver, resumeFrom)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    connectionWasLost = true
+                                    notice = "接收端未能跳转到续播位置"
+                                }
                             }
                         }
                     },
@@ -192,6 +220,19 @@ internal fun CastDetailSheet(
                             notice = null
                         }
                     }) { Text("停止投屏") }
+                }
+                if (notice == RECEIVER_DISCONNECTED || notice == RECEIVER_SESSION_RESET ||
+                    notice == "接收端未能跳转到续播位置" || task.error != null
+                ) {
+                    TextButton(enabled = !task.busy, onClick = {
+                        // long：无线重连后旧 DLNA 控制地址可能失效，重新发现可恢复接收端的投放会话。
+                        onCastChanged(null)
+                        position = null
+                        pendingSeek = null
+                        notice = null
+                        devices = null
+                        scan()
+                    }) { Text("重新搜索设备") }
                 }
             }
         }

@@ -14,4 +14,14 @@ class DlnaSeekConfirmationTest {
         assertFalse(dlnaPositionMatches(106, 100))
         assertFalse(dlnaPositionMatches(null, 100))
     }
+
+    @Test
+    fun retainsConfirmedProgressWhenReconnectReportsAnEmptySession() {
+        // long：投影仪重启后会短暂回报 1 秒，避免进度轮询覆盖断线前确认的位置。
+        assertTrue(shouldRetainDlnaPositionAfterReconnect(true, 190, 1))
+        assertTrue(shouldRetainDlnaPositionAfterReconnect(true, 190, 0))
+        assertFalse(shouldRetainDlnaPositionAfterReconnect(true, 190, 187))
+        assertFalse(shouldRetainDlnaPositionAfterReconnect(false, 190, 1))
+        assertFalse(shouldRetainDlnaPositionAfterReconnect(true, null, 1))
+    }
 }
