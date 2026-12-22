@@ -49,6 +49,9 @@ internal fun DownloadsScreen(
     var ready by remember { mutableStateOf(false) }
     var selectedCompleteTab by rememberSaveable(focusedId) { mutableStateOf<Boolean?>(null) }
     var confirm by remember { mutableStateOf<DeleteDownload?>(null) }
+    var batchConfirm by remember { mutableStateOf<BatchDownloadConfirmation?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var pending by remember { mutableStateOf(false) }
     LaunchedEffect(focusedId) {
         try {
@@ -84,6 +87,73 @@ internal fun DownloadsScreen(
         index.downloads.any { it.id == focusedId && it.status == DownloadStatus.COMPLETE }
     val rows = index.downloads.asReversed().filter { (it.status == DownloadStatus.COMPLETE) == completeTab }
         .sortedByDescending { it.id == focusedId }
+    val selectedRows = rows.filter { it.id in selectedIds }
+
+    fun runBatch(action: BatchDownloadAction, tasks: List<OfflineDownload>) {
+        if (pending || tasks.isEmpty()) return
+        pending = true
+        scope.launch {
+            // long：下载队列按单任务运行，批量动作逐项串行处理并继续执行其余项，最后汇总部分失败。
+            val failures = mutableListOf<Pair<OfflineDownload, String>>()
+            var succeeded = 0
+            try {
+                tasks.forEach { task ->
+                    try {
+                        when (action) {
+                            BatchDownloadAction.PAUSE -> downloads.pause(task.id)
+                            BatchDownloadAction.RESUME -> downloads.resume(task.id, restart = task.restartRequired)
+                            BatchDownloadAction.DELETE -> downloads.delete(task.id)
+                        }
+                        succeeded++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        failures += task to ((failure as? DownloadProblem)?.message ?: "操作失败")
+                    }
+                }
+                if (action == BatchDownloadAction.RESUME && succeeded > 0) {
+                    OfflineDownloadService.start(context, downloads)
+                }
+                selectedIds = failures.mapTo(linkedSetOf()) { it.first.id }
+                selectionMode = failures.isNotEmpty()
+                val actionName = when (action) {
+                    BatchDownloadAction.PAUSE -> "暂停"
+                    BatchDownloadAction.RESUME -> "继续"
+                    BatchDownloadAction.DELETE -> "删除"
+                }
+                val summary = if (failures.isEmpty()) "已${actionName} $succeeded 项"
+                else "已${actionName} $succeeded 项，${failures.size} 项失败：${failures.first().second}"
+                snackbar.showSnackbar(summary)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                snackbar.showSnackbar((failure as? DownloadProblem)?.message ?: "批量操作未能完成")
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun requestBatch(action: BatchDownloadAction) {
+        val candidates = when (action) {
+            BatchDownloadAction.PAUSE -> selectedRows.filter {
+                it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.WAITING_WIFI, DownloadStatus.DOWNLOADING)
+            }
+            BatchDownloadAction.RESUME -> selectedRows.filter {
+                it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED
+            }
+            BatchDownloadAction.DELETE -> selectedRows
+        }
+        if (candidates.isEmpty()) return
+        when (action) {
+            BatchDownloadAction.DELETE -> batchConfirm = BatchDownloadConfirmation(action, candidates)
+            BatchDownloadAction.RESUME -> if (candidates.any { it.restartRequired }) {
+                batchConfirm = BatchDownloadConfirmation(action, candidates)
+            } else runBatch(action, candidates)
+            BatchDownloadAction.PAUSE -> runBatch(action, candidates)
+        }
+    }
+
     Scaffold(topBar = { HillsTopBar("下载", onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Row(
@@ -97,11 +167,46 @@ internal fun DownloadsScreen(
                 )
             }
             PrimaryTabRow(selectedTabIndex = if (completeTab) 1 else 0) {
-                Tab(!completeTab, onClick = { selectedCompleteTab = false }, text = { Text("任务 · $active") })
-                Tab(completeTab, onClick = { selectedCompleteTab = true }, text = { Text("已完成 · $completed") })
+                Tab(!completeTab, enabled = !pending, onClick = {
+                    selectedCompleteTab = false
+                    selectionMode = false
+                    selectedIds = emptySet()
+                }, text = { Text("任务 · $active") })
+                Tab(completeTab, enabled = !pending, onClick = {
+                    selectedCompleteTab = true
+                    selectionMode = false
+                    selectedIds = emptySet()
+                }, text = { Text("已完成 · $completed") })
+            }
+            if (ready && rows.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (selectionMode) "已选 ${selectedRows.size} 项" else "",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (selectionMode) {
+                        TextButton(enabled = !pending, onClick = {
+                            selectedIds = if (selectedRows.size == rows.size) emptySet() else rows.mapTo(linkedSetOf()) { it.id }
+                        }) { Text(if (selectedRows.size == rows.size) "取消全选" else "全选") }
+                        TextButton(enabled = !pending, onClick = {
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        }) { Text("取消") }
+                    } else {
+                        TextButton(enabled = !pending, onClick = {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        }) { Text("选择") }
+                    }
+                }
             }
             if (!ready || rows.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (!ready && loadError == null) LoadingIndicator()
                     else Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                         Icon(painterResource(R.drawable.ic_offline_download), null, Modifier.size(32.dp),
@@ -114,6 +219,7 @@ internal fun DownloadsScreen(
                     }
                 }
             } else LazyColumn(
+                modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -121,6 +227,11 @@ internal fun DownloadsScreen(
                     DownloadRow(
                         task = task,
                         enabled = !pending,
+                        selectionMode = selectionMode,
+                        selected = task.id in selectedIds,
+                        onSelectedChange = { selected ->
+                            selectedIds = if (selected) selectedIds + task.id else selectedIds - task.id
+                        },
                         onPlay = { onPlay(task.id) },
                         onPause = { runAction { downloads.pause(task.id) } },
                         onResume = { restart ->
@@ -132,6 +243,37 @@ internal fun DownloadsScreen(
                         },
                         onDelete = { confirm = DeleteDownload(task) },
                     )
+                }
+            }
+            if (selectionMode && selectedRows.isNotEmpty()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val hasActive = selectedRows.any {
+                            it.status in setOf(DownloadStatus.QUEUED, DownloadStatus.WAITING_WIFI, DownloadStatus.DOWNLOADING)
+                        }
+                        val hasResumable = selectedRows.any {
+                            it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED
+                        }
+                        TextButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !pending && hasActive,
+                            onClick = { requestBatch(BatchDownloadAction.PAUSE) },
+                        ) { Text("暂停") }
+                        TextButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !pending && hasResumable,
+                            onClick = { requestBatch(BatchDownloadAction.RESUME) },
+                        ) { Text("继续") }
+                        TextButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = !pending,
+                            onClick = { requestBatch(BatchDownloadAction.DELETE) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("删除") }
+                    }
                 }
             }
         }
@@ -163,14 +305,39 @@ internal fun DownloadsScreen(
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("返回") } },
         )
     }
+
+    batchConfirm?.let { action ->
+        val restartCount = action.tasks.count { it.restartRequired }
+        val deleting = action.action == BatchDownloadAction.DELETE
+        AlertDialog(
+            onDismissRequest = { if (!pending) batchConfirm = null },
+            title = { Text(if (deleting) "删除 ${action.tasks.size} 项下载？" else "重新下载 ${restartCount} 项？") },
+            text = {
+                Text(if (deleting) "将从本机移除所选任务及其已下载文件。"
+                else "其中 $restartCount 项需要清除已下载的部分文件并重新开始，其余任务会从现有进度继续。")
+            },
+            confirmButton = {
+                TextButton(enabled = !pending, onClick = {
+                    batchConfirm = null
+                    runBatch(action.action, action.tasks)
+                }) { Text(if (deleting) "删除" else "继续") }
+            },
+            dismissButton = { TextButton(enabled = !pending, onClick = { batchConfirm = null }) { Text("取消") } },
+        )
+    }
 }
 
 private data class DeleteDownload(val task: OfflineDownload, val restart: Boolean = false)
+private enum class BatchDownloadAction { PAUSE, RESUME, DELETE }
+private data class BatchDownloadConfirmation(val action: BatchDownloadAction, val tasks: List<OfflineDownload>)
 
 @Composable
 private fun DownloadRow(
     task: OfflineDownload,
     enabled: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onSelectedChange: (Boolean) -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onResume: (Boolean) -> Unit,
@@ -194,16 +361,24 @@ private fun DownloadRow(
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selectionMode) {
+                    Checkbox(
+                        checked = selected,
+                        enabled = enabled,
+                        onCheckedChange = onSelectedChange,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(listOf(task.ownerLabel, task.version).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (completed) {
+                if (!selectionMode && completed) {
                     IconButton(enabled = enabled, onClick = onPlay) { Icon(Icons.Filled.PlayArrow, "离线播放") }
                 }
-                Box {
+                if (!selectionMode) Box {
                     IconButton(enabled = enabled, onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "管理下载") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(if (completed) "删除下载" else "取消任务") },
@@ -224,7 +399,7 @@ private fun DownloadRow(
                         color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                when (task.status) {
+                if (!selectionMode) when (task.status) {
                     DownloadStatus.QUEUED, DownloadStatus.WAITING_WIFI, DownloadStatus.DOWNLOADING ->
                         TextButton(enabled = enabled, onClick = onPause) { Text("暂停") }
                     DownloadStatus.PAUSED, DownloadStatus.FAILED ->
