@@ -288,7 +288,7 @@ internal fun PlayerScreen(
                         handle = handle,
                         itemTitle = if (plan.itemId == itemId) title.ifBlank { plan.title } else plan.title,
                         mediaItem = state.mediaItem,
-                        notice = state.notice,
+                        notice = state.notice.orEmpty(),
                         episodeQueue = state.episodeQueue,
                         episodeQueueLoading = state.episodeQueueLoading,
                         episodeQueueError = state.episodeQueueError,
@@ -327,7 +327,7 @@ private fun PlayerStage(
     handle: PlaybackHandle,
     itemTitle: String,
     mediaItem: EmbyItem?,
-    notice: String?,
+    notice: String,
     episodeQueue: List<EmbyItem>,
     episodeQueueLoading: Boolean,
     episodeQueueError: String?,
@@ -1049,16 +1049,11 @@ private fun PlayerStage(
             LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
         }
 
-        if (notice != null && showHud && !panelOpen) {
-            Text(
-                text = notice,
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 76.dp),
-            )
-        }
+        PlayerNotice(
+            text = notice,
+            visible = showHud && !panelOpen,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 76.dp),
+        )
 
         if (statsVisible && !inPip && !locked && !drawerOpen) {
             val groups = player.currentTracks.groups
