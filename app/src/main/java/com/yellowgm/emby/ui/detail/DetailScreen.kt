@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -529,6 +530,7 @@ fun DetailScreen(
     onOpenPerson: (id: String, name: String, primaryImageTag: String?) -> Unit = { _, _, _ -> },
     onOpenCrossServer: (suspend (String, EmbyItem) -> Boolean)? = null,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)? = null,
+    onDownloadSeason: ((String, String, List<EmbyItem>) -> Unit)? = null,
 ) {
     val vm: DetailViewModel = viewModel(
         key = "detail-$itemId-$preferredEpisodeId",
@@ -583,6 +585,7 @@ fun DetailScreen(
                     onDeletedEpisode = vm::load,
                     onOpenPerson = onOpenPerson,
                     onDownload = onDownload,
+                    onDownloadSeason = onDownloadSeason,
                     savedArtworkTone = vm.artworkTone,
                     onArtworkTone = vm::updateArtworkTone,
                 )
@@ -624,6 +627,7 @@ private fun DetailContent(
     onDeletedEpisode: () -> Unit,
     onOpenPerson: (String, String, String?) -> Unit,
     onDownload: ((EmbyItem, MediaSource?) -> Unit)?,
+    onDownloadSeason: ((String, String, List<EmbyItem>) -> Unit)?,
     savedArtworkTone: Pair<String, Color?>?,
     onArtworkTone: (String, Color?) -> Unit,
 ) {
@@ -830,6 +834,11 @@ private fun DetailContent(
                         displayMode = episodeDisplayMode,
                         episodesAvailable = !episodesLoading && episodesError == null && visibleEpisodes.isNotEmpty(),
                         onSelect = onSelectSeriesSeason,
+                        onDownload = onDownloadSeason?.let { callback ->
+                            if (!episodesLoading && episodesError == null && visibleEpisodes.isNotEmpty()) {
+                                { callback(item.name, season?.number?.let(::seasonName) ?: season?.name.orEmpty(), visibleEpisodes) }
+                            } else null
+                        },
                         onCycleDisplayMode = { episodeDisplayMode = nextEpisodeDisplayMode(episodeDisplayMode) },
                     )
                 }
@@ -1269,6 +1278,7 @@ private fun SeasonSelector(
     displayMode: EpisodeDisplayMode,
     episodesAvailable: Boolean,
     onSelect: (DetailSeason) -> Unit,
+    onDownload: (() -> Unit)?,
     onCycleDisplayMode: () -> Unit,
 ) {
     var seasonMenuExpanded by remember(seasons, selected) { mutableStateOf(false) }
@@ -1321,6 +1331,14 @@ private fun SeasonSelector(
             color = colors.onSurfaceVariant,
         )
         if (episodesAvailable) {
+            if (onDownload != null) {
+                IconButton(
+                    onClick = onDownload,
+                    modifier = Modifier.semantics { contentDescription = "下载本季" },
+                ) {
+                    Icon(Icons.Outlined.Download, null, tint = colors.onSurfaceVariant)
+                }
+            }
             IconButton(
                 onClick = onCycleDisplayMode,
                 modifier = Modifier.semantics {

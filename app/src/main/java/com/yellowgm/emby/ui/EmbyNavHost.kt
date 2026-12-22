@@ -68,6 +68,7 @@ import com.yellowgm.emby.data.StartupPage
 import com.yellowgm.emby.data.isCrossServerSource
 import com.yellowgm.emby.data.offline.OfflineDownloads
 import com.yellowgm.emby.ui.offline.DownloadsScreen
+import com.yellowgm.emby.ui.offline.SeasonDownloadDialog
 import com.yellowgm.emby.ui.offline.StartDownloadDialog
 import com.yellowgm.emby.ui.aggregate.AggregateScreen
 import com.yellowgm.emby.ui.browse.BrowseScreen
@@ -167,6 +168,12 @@ object Routes {
     // long：Navigation 使用 URI 解码，空格必须编码为 %20，片名中的原始加号才会正确保留。
     private fun encodeArgument(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 }
+
+private data class SeasonDownloadTarget(
+    val seriesTitle: String,
+    val seasonTitle: String,
+    val episodes: List<EmbyItem>,
+)
 
 @Composable
 internal fun EmbyNavHost(
@@ -329,6 +336,7 @@ private fun AppDestinations(
             val scope = rememberCoroutineScope()
             var returning by remember { mutableStateOf(false) }
             var download by remember(activeId, itemId) { mutableStateOf<Pair<EmbyItem, MediaSource?>?>(null) }
+            var seasonDownload by remember(activeId, itemId) { mutableStateOf<SeasonDownloadTarget?>(null) }
             val goBack: () -> Unit = {
                 if (!returning && currentEntry?.id == entry.id) {
                     if (returnAccountId == null) navController.popBackStack()
@@ -373,6 +381,9 @@ private fun AppDestinations(
                 },
                 onOpenPerson = { id, name, imageTag -> navController.navigate(Routes.person(id, name, imageTag)) },
                 onDownload = activeId?.let { { target, source -> download = target to source } },
+                onDownloadSeason = activeId?.let { { series, season, episodes ->
+                    seasonDownload = SeasonDownloadTarget(series, season, episodes)
+                } },
                 onOpenCrossServer = open@{ targetId, item ->
                     val origin = repository.currentAccountId() ?: return@open false
                     val accounts = repository.accounts.value
@@ -390,6 +401,24 @@ private fun AppDestinations(
                         download = null
                         navController.navigate(Routes.downloads(taskId))
                     }
+                }
+            }
+            seasonDownload?.let { request ->
+                val owner = activeId
+                if (owner != null && currentEntry?.id == entry.id && !returning) {
+                    SeasonDownloadDialog(
+                        repository = repository,
+                        downloads = downloads,
+                        accountId = owner,
+                        seriesTitle = request.seriesTitle,
+                        seasonTitle = request.seasonTitle,
+                        episodes = request.episodes,
+                        onDismiss = { seasonDownload = null },
+                        onOpenDownloads = { taskId ->
+                            seasonDownload = null
+                            navController.navigate(Routes.downloads(taskId))
+                        },
+                    )
                 }
             }
         }

@@ -30,7 +30,7 @@ PGS 字幕可用于内核能解码的直连 MKV。弹幕入口当前显示暂不
 
 ## 安装与连接
 
-当前正式版为 `v1.31.0`（`versionCode 49`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+当前正式版为 `v1.32.0`（`versionCode 50`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
 
 设置项与 Hills 的对照、实现链路、已验证范围及当前差异见[设置核验记录](docs/hills-settings-verification.md)。
 
