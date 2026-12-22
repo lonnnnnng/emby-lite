@@ -27,8 +27,8 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "1.34.0"
+        versionCode = 53
+        versionName = "1.34.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

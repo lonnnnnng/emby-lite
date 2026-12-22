@@ -1990,9 +1990,7 @@ private fun Modifier.playerGestures(
             if (safeAreas.any { downPos in it } || doubleTapCandidate?.protects(downPos) == true) {
                 return@awaitEachGesture
             }
-            // long：面板和按钮优先处理按下，已消费的点按会结束当前背景双击配对。
-            awaitPointerEvent(PointerEventPass.Main)
-            if (down.isConsumed) return@awaitEachGesture
+            // long：ExoPlayer 的 SurfaceView 可能在 Main pass 消费视频触摸，背景手势在 Initial pass 观察并处理非控件区。
             var last = downPos
             var activeMode: DragMode? = null
             var movedBeyondSlop = false
@@ -2002,7 +2000,7 @@ private fun Modifier.playerGestures(
 
             try {
                 while (true) {
-                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
 
                     if (change.isConsumed) break
                     if (!change.pressed) {

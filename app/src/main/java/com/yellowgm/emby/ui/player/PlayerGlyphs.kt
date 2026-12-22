@@ -467,11 +467,19 @@ fun DrawScope.drawSeekTrack(
         size = Size(progressWidth, trackHeight),
         cornerRadius = CornerRadius(radius, radius),
     )
-    if (progressWidth > 0f) {
+    if (size.width > 0f) {
         drawCircle(
             color = thumbColor,
             radius = thumbRadius,
-            center = Offset(progressWidth.coerceAtLeast(thumbRadius), y),
+            center = Offset(seekThumbCenterX(progress, size.width, thumbRadius), y),
         )
     }
+}
+
+internal fun seekThumbCenterX(progress: Float, width: Float, thumbRadius: Float): Float {
+    val safeWidth = width.coerceAtLeast(0f)
+    val safeRadius = thumbRadius.coerceAtLeast(0f).coerceAtMost(safeWidth / 2f)
+    val maxCenter = (safeWidth - safeRadius).coerceAtLeast(safeRadius)
+    // long：进度刚从零开始时也要看见滑块，且两端都留出半径避免圆点被裁掉。
+    return (safeWidth * progress.coerceIn(0f, 1f)).coerceIn(safeRadius, maxCenter)
 }
