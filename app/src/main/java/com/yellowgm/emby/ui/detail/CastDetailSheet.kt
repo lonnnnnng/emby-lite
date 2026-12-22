@@ -98,7 +98,7 @@ internal fun CastDetailSheet(
                             DlnaCast.start(receiver, url, item.name, mime)
                             onCastChanged(DetailCastSession(owner, item.id, receiver))
                             if (resume > 0) try {
-                                DlnaCast.seek(receiver, resume)
+                                DlnaCast.seekForResume(receiver, resume)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -106,10 +106,20 @@ internal fun CastDetailSheet(
                             }
                         }
                     },
-                ) { Text(receiver.name) }
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(receiver.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(receiver.controlUrl.host, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 TextButton(onClick = ::scan, enabled = !task.busy) { Text("重新搜索") }
             } else {
-                Text("接收设备 · ${device.name}")
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("接收设备 · ${device.name}", style = MaterialTheme.typography.bodyMedium)
+                    Text(device.controlUrl.host, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (duration > 0 && (position != null || dragging != null)) {
                     Slider(
                         value = dragging ?: position?.toFloat()?.coerceIn(0f, duration.toFloat()) ?: 0f,

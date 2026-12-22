@@ -3,10 +3,12 @@ package com.yellowgm.emby.data
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -24,6 +26,7 @@ import java.net.MulticastSocket
 import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.util.Locale
+import kotlin.math.abs
 import java.util.concurrent.TimeUnit
 
 internal data class DlnaDevice(val name: String, val service: String, val controlUrl: HttpUrl)
@@ -125,6 +128,25 @@ internal object DlnaCast {
     suspend fun stop(device: DlnaDevice) = send(device, "Stop")
     suspend fun seek(device: DlnaDevice, seconds: Long) = send(device, "Seek", "Unit" to "REL_TIME",
         "Target" to String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+
+    suspend fun seekForResume(device: DlnaDevice, seconds: Long) {
+        var lastFailure: Exception? = null
+        repeat(3) { attempt ->
+            // long：接收端常会先确认 Play 再异步打开媒体，延后并校验位置可避免首次续播 Seek 被悄悄丢弃。
+            delay(if (attempt == 0) 1_000 else 700)
+            try {
+                seek(device, seconds)
+                delay(500)
+                val actual = position(device)
+                if (actual != null && abs(actual - seconds) <= 5) return
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                lastFailure = failure
+            }
+        }
+        throw IllegalStateException("接收端未能跳转到续播位置", lastFailure)
+    }
 
     suspend fun position(device: DlnaDevice): Long? {
         val parser = parser(send(device, "GetPositionInfo"))
