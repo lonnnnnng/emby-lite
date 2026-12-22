@@ -29,7 +29,12 @@ import java.util.Locale
 import kotlin.math.abs
 import java.util.concurrent.TimeUnit
 
-internal data class DlnaDevice(val name: String, val service: String, val controlUrl: HttpUrl)
+internal data class DlnaDevice(
+    val name: String,
+    val service: String,
+    val controlUrl: HttpUrl,
+    val playSpeeds: List<String> = listOf("1"),
+)
 
 internal enum class DlnaSeekOutcome { CONFIRMED, DEFERRED, UNCONFIRMED }
 
@@ -42,6 +47,38 @@ internal fun dlnaPositionMatches(actual: Long?, target: Long): Boolean =
 // long：接收端重启后可能把空会话报告为 1 秒，断线前的位置应保留到重新投送确认。
 internal fun shouldRetainDlnaPositionAfterReconnect(connectionWasLost: Boolean, previous: Long?, actual: Long): Boolean =
     connectionWasLost && previous != null && actual + 5 < previous
+
+// long：DLNA 速度值使用整数或有理数字符串，按设备 SCPD 原值发送并以一位小数呈现给用户。
+internal fun dlnaSpeedLabel(speed: String): String? {
+    val parts = speed.split('/')
+    val numerator = parts.firstOrNull()?.toFloatOrNull() ?: return null
+    val denominator = parts.getOrNull(1)?.toFloatOrNull() ?: 1f
+    if (denominator == 0f || parts.size > 2) return null
+    val value = numerator / denominator
+    return value.takeIf { it.isFinite() && it > 0f && it <= 8f }
+        ?.let { "${String.format(Locale.ROOT, "%.1f", it)}x" }
+}
+
+// long：只向用户暴露渲染器在 AVTransport SCPD 明确声明的正向倍速，未声明时退回标准 1x。
+internal fun parseDlnaPlaySpeeds(scpd: String): List<String> {
+    val stateVariable = Regex("(?is)<(?:[\\w.-]+:)?stateVariable\\b[^>]*>(.*?)</(?:[\\w.-]+:)?stateVariable>")
+        .findAll(scpd)
+        .firstOrNull { block ->
+            Regex("(?is)<(?:[\\w.-]+:)?name\\b[^>]*>\\s*TransportPlaySpeed\\s*</(?:[\\w.-]+:)?name>")
+                .containsMatchIn(block.groupValues[1])
+        }?.groupValues?.get(1) ?: return listOf("1")
+    val valuesBlock = Regex("(?is)<(?:[\\w.-]+:)?allowedValueList\\b[^>]*>(.*?)</(?:[\\w.-]+:)?allowedValueList>")
+        .find(stateVariable)?.groupValues?.get(1) ?: return listOf("1")
+    val advertised = Regex("(?is)<(?:[\\w.-]+:)?allowedValue\\b[^>]*>\\s*([^<]+?)\\s*</(?:[\\w.-]+:)?allowedValue>")
+        .findAll(valuesBlock)
+        .map { it.groupValues[1].trim() }
+        .filter { dlnaSpeedLabel(it) != null }
+        .distinct()
+        .toList()
+    return (listOf("1") + advertised).distinctBy { dlnaSpeedLabel(it) }
+}
+
+internal fun isDlnaPlayingState(state: String?): Boolean = state == "PLAYING" || state == "TRANSITIONING"
 
 internal object DlnaCast {
     private const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:"
@@ -102,13 +139,15 @@ internal object DlnaCast {
             var name = ""
             var service = ""
             var control = ""
+            var scpd = ""
             var inService = false
             while (parser.eventType != XmlPullParser.END_DOCUMENT) {
                 if (parser.eventType == XmlPullParser.START_TAG) when (parser.name) {
                     "friendlyName" -> if (name.isBlank()) name = parser.nextText()
-                    "service" -> { service = ""; control = ""; inService = true }
+                    "service" -> { service = ""; control = ""; scpd = ""; inService = true }
                     "serviceType" -> if (inService) service = parser.nextText()
                     "controlURL" -> if (inService) control = parser.nextText()
+                    "SCPDURL" -> if (inService) scpd = parser.nextText()
                 }
                 if (parser.eventType == XmlPullParser.END_TAG && parser.name == "service") {
                     inService = false
@@ -116,7 +155,10 @@ internal object DlnaCast {
                         val endpoint = description.resolve(control)?.takeIf {
                             it.host == description.host && it.username.isEmpty() && it.password.isEmpty()
                         } ?: return null
-                        return DlnaDevice(name.ifBlank { description.host }, service, endpoint)
+                        val playSpeeds = description.resolve(scpd)?.takeIf {
+                            it.host == description.host && it.username.isEmpty() && it.password.isEmpty()
+                        }?.let(::readPlaySpeeds) ?: listOf("1")
+                        return DlnaDevice(name.ifBlank { description.host }, service, endpoint, playSpeeds)
                     }
                 }
                 parser.next()
@@ -135,7 +177,8 @@ internal object DlnaCast {
         play(device)
     }
 
-    suspend fun play(device: DlnaDevice) = send(device, "Play", "Speed" to "1")
+    suspend fun play(device: DlnaDevice, speed: String = "1") =
+        send(device, "Play", "Speed" to speed)
     suspend fun pause(device: DlnaDevice) = send(device, "Pause")
     suspend fun stop(device: DlnaDevice) = send(device, "Stop")
     suspend fun seek(device: DlnaDevice, seconds: Long) = send(device, "Seek", "Unit" to "REL_TIME",
@@ -213,6 +256,14 @@ internal object DlnaCast {
             parser.next()
         }
         return null
+    }
+
+    private fun readPlaySpeeds(scpd: HttpUrl): List<String> = try {
+        http.newCall(Request.Builder().url(scpd).build()).execute().use { response ->
+            if (response.isSuccessful) parseDlnaPlaySpeeds(response.peekBody(128 * 1024).string()) else listOf("1")
+        }
+    } catch (_: Exception) {
+        listOf("1")
     }
 
     private suspend fun send(device: DlnaDevice, action: String, vararg params: Pair<String, String>): String =

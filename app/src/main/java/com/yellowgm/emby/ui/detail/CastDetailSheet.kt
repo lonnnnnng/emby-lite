@@ -1,12 +1,28 @@
 package com.yellowgm.emby.ui.detail
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -14,10 +30,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.DlnaCast
 import com.yellowgm.emby.data.DlnaDevice
 import com.yellowgm.emby.data.DlnaSeekConfirmation
@@ -27,16 +53,30 @@ import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.dlnaPositionMatches
+import com.yellowgm.emby.data.dlnaSpeedLabel
+import com.yellowgm.emby.data.isDlnaPlayingState
 import com.yellowgm.emby.data.shouldRetainDlnaPositionAfterReconnect
 import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.ui.player.PauseGlyph
+import com.yellowgm.emby.ui.player.PlayGlyph
+import com.yellowgm.emby.ui.player.PlayerHudButton
+import com.yellowgm.emby.ui.player.PlayerHudColors
+import com.yellowgm.emby.ui.player.StepSeekGlyph
+import com.yellowgm.emby.ui.player.drawSeekTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal data class DetailCastSession(val owner: Session, val itemId: String, val device: DlnaDevice)
+internal data class DetailCastSession(
+    val owner: Session,
+    val itemId: String,
+    val device: DlnaDevice,
+    val playSpeed: String = "1",
+)
 
 private const val RECEIVER_DISCONNECTED = "接收设备连接中断，可重新搜索设备"
 private const val RECEIVER_SESSION_RESET = "接收端播放会话已重置，可重新搜索设备"
+private const val CAST_SEEK_STEP_SECONDS = 10L
 
 @Composable
 internal fun CastDetailSheet(
@@ -63,6 +103,10 @@ internal fun CastDetailSheet(
     var lastKnownPosition by remember(item.id) { mutableStateOf<Long?>(null) }
     var dragging by remember { mutableStateOf<Float?>(null) }
     var pendingSeek by remember { mutableStateOf<Long?>(null) }
+    var playing by remember(receiving?.controlUrl) { mutableStateOf(false) }
+    var speedMenuOpen by remember { mutableStateOf(false) }
+    var endCastConfirmation by remember { mutableStateOf(false) }
+    val playSpeed = cast?.takeIf { it.owner == owner && it.itemId == item.id }?.playSpeed ?: "1"
     var connectionWasLost by remember(item.id) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     fun scan() = task.run { devices = DlnaCast.find(context) }
@@ -89,6 +133,14 @@ internal fun CastDetailSheet(
         val device = receiving ?: return@LaunchedEffect
         while (true) {
             if (!task.busy && dragging == null) {
+                val state = try {
+                    DlnaCast.transportState(device)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (state != null) playing = isDlnaPlayingState(state)
                 val actual = try {
                     DlnaCast.position(device)
                 } catch (cancelled: CancellationException) {
@@ -120,7 +172,29 @@ internal fun CastDetailSheet(
             delay(2_500)
         }
     }
-    DetailSheet(onDismiss, "投屏", busy = task.busy) {
+    DetailSheet(
+        onDismiss,
+        "投屏",
+        busy = task.busy,
+        titleAction = if (receiving != null) {
+            {
+                Button(
+                    enabled = !task.busy,
+                    onClick = { endCastConfirmation = true },
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Icon(Icons.Outlined.StopCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("结束", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else null,
+    ) {
         Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(item.name, style = MaterialTheme.typography.titleSmall)
             TaskFeedback(task)
@@ -176,50 +250,120 @@ internal fun CastDetailSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (duration > 0 && (position != null || dragging != null)) {
-                    Slider(
-                        value = dragging ?: position?.toFloat()?.coerceIn(0f, duration.toFloat()) ?: 0f,
-                        onValueChange = { dragging = it },
-                        valueRange = 0f..duration.toFloat(),
+                    val seekPosition = dragging ?: position?.toFloat()?.coerceIn(0f, duration.toFloat()) ?: 0f
+                    CastSeekTrack(
+                        progress = (seekPosition / duration.toFloat()).coerceIn(0f, 1f),
                         enabled = !task.busy,
-                        onValueChangeFinished = {
-                            val seek = dragging?.toLong()
-                            dragging = null
-                            if (seek != null) task.run {
-                                applySeekConfirmation(seek, DlnaCast.seekAndConfirm(device, seek))
-                            }
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        onPreview = { fraction -> dragging = fraction?.times(duration.toFloat()) },
+                        onSeek = { fraction ->
+                            val seek = (fraction * duration.toFloat()).toLong().coerceIn(0L, duration)
+                            task.run { applySeekConfirmation(seek, DlnaCast.seekAndConfirm(device, seek)) }
+                            true
                         },
                     )
                     Text("${formatClock((position ?: 0L) * 1000)} / ${formatClock(duration * 1000)}")
                 }
                 Text("关闭控制面板后，接收端继续播放。", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled = !task.busy, onClick = {
-                        task.run {
-                            DlnaCast.play(device)
-                            val target = pendingSeek
-                            if (target != null) {
-                                delay(500)
-                                val actual = DlnaCast.position(device)
-                                if (dlnaPositionMatches(actual, target)) {
-                                    position = actual
-                                    pendingSeek = null
-                                    notice = null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerHudButton(
+                        description = "快退 ${CAST_SEEK_STEP_SECONDS} 秒",
+                        enabled = !task.busy && (position ?: 0L) > 0L,
+                        width = 52.dp,
+                        height = 52.dp,
+                        surface = PlayerHudColors.buttonSurface,
+                        onClick = {
+                            val target = ((position ?: 0L) - CAST_SEEK_STEP_SECONDS).coerceAtLeast(0L)
+                            task.run { applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target)) }
+                        },
+                    ) { tint -> StepSeekGlyph(Modifier.size(25.dp), tint, backward = true, seconds = CAST_SEEK_STEP_SECONDS.toInt()) }
+                    PlayerHudButton(
+                        description = if (playing) "暂停" else "播放",
+                        enabled = !task.busy,
+                        width = 52.dp,
+                        height = 52.dp,
+                        surface = PlayerHudColors.buttonSurface,
+                        onClick = {
+                            task.run {
+                                if (playing) {
+                                    DlnaCast.pause(device)
+                                    playing = false
                                 } else {
-                                    applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target))
+                                    DlnaCast.play(device, playSpeed)
+                                    playing = true
+                                    val target = pendingSeek
+                                    if (target != null) {
+                                        delay(500)
+                                        val actual = DlnaCast.position(device)
+                                        if (dlnaPositionMatches(actual, target)) {
+                                            position = actual
+                                            pendingSeek = null
+                                            notice = null
+                                        } else {
+                                            applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target))
+                                        }
+                                    }
                                 }
                             }
+                        },
+                    ) { tint -> if (playing) PauseGlyph(Modifier.size(24.dp), tint) else PlayGlyph(Modifier.size(24.dp), tint) }
+                    PlayerHudButton(
+                        description = "快进 ${CAST_SEEK_STEP_SECONDS} 秒",
+                        enabled = !task.busy && duration > 0 && (position ?: 0L) < duration,
+                        width = 52.dp,
+                        height = 52.dp,
+                        surface = PlayerHudColors.buttonSurface,
+                        onClick = {
+                            val target = ((position ?: 0L) + CAST_SEEK_STEP_SECONDS).coerceAtMost(duration)
+                            task.run { applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target)) }
+                        },
+                    ) { tint -> StepSeekGlyph(Modifier.size(25.dp), tint, backward = false, seconds = CAST_SEEK_STEP_SECONDS.toInt()) }
+                }
+                if (device.playSpeeds.distinct().size > 1) {
+                    Box(contentAlignment = Alignment.Center) {
+                        PlayerHudButton(
+                            description = "播放速度 ${dlnaSpeedLabel(playSpeed) ?: "1.0x"}",
+                            enabled = !task.busy,
+                            surface = PlayerHudColors.buttonSurface,
+                            onClick = { speedMenuOpen = true },
+                        ) { tint -> Text(dlnaSpeedLabel(playSpeed) ?: "1.0x", color = tint, fontSize = 12.sp) }
+                        DropdownMenu(
+                            expanded = speedMenuOpen,
+                            onDismissRequest = { speedMenuOpen = false },
+                            containerColor = PlayerHudColors.panel,
+                        ) {
+                            device.playSpeeds.forEach { option ->
+                                val label = dlnaSpeedLabel(option) ?: return@forEach
+                                DropdownMenuItem(
+                                    text = { Text(label, color = PlayerHudColors.primary) },
+                                    onClick = {
+                                        speedMenuOpen = false
+                                        if (option == playSpeed) return@DropdownMenuItem
+                                        task.run {
+                                            val wasPlaying = playing
+                                            try {
+                                                DlnaCast.play(device, option)
+                                                if (!wasPlaying) {
+                                                    delay(250)
+                                                    DlnaCast.pause(device)
+                                                }
+                                                onCastChanged(cast.copy(playSpeed = option))
+                                                notice = "已请求接收端切换到 $label"
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                notice = "接收端无法应用 $label 倍速播放"
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                         }
-                    }) { Text("播放") }
-                    TextButton(enabled = !task.busy, onClick = { task.run { DlnaCast.pause(device) } }) { Text("暂停") }
-                    TextButton(enabled = !task.busy, onClick = {
-                        task.run {
-                            DlnaCast.stop(device)
-                            onCastChanged(null)
-                            position = null
-                            pendingSeek = null
-                            notice = null
-                        }
-                    }) { Text("停止投屏") }
+                    }
                 }
                 if (notice == RECEIVER_DISCONNECTED || notice == RECEIVER_SESSION_RESET ||
                     notice == "接收端未能跳转到续播位置" || task.error != null
@@ -235,6 +379,94 @@ internal fun CastDetailSheet(
                     }) { Text("重新搜索设备") }
                 }
             }
+        }
+        if (endCastConfirmation && receiving != null) {
+            AlertDialog(
+                onDismissRequest = { endCastConfirmation = false },
+                title = { Text("结束投屏？") },
+                text = { Text("将停止接收设备上的当前播放。") },
+                confirmButton = {
+                    TextButton(
+                        enabled = !task.busy,
+                        onClick = {
+                            endCastConfirmation = false
+                            task.run {
+                                // long：结束投屏会停止电视端播放，先二次确认再释放当前投放会话。
+                                DlnaCast.stop(receiving)
+                                onCastChanged(null)
+                                position = null
+                                pendingSeek = null
+                                notice = null
+                            }
+                        },
+                    ) { Text("结束投屏", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(enabled = !task.busy, onClick = { endCastConfirmation = false }) {
+                        Text("继续投屏")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CastSeekTrack(
+    progress: Float,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onPreview: (Float?) -> Unit,
+    onSeek: (Float) -> Boolean,
+) {
+    val currentOnPreview by rememberUpdatedState(onPreview)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    Box(
+        modifier = modifier
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val width = size.width.coerceAtLeast(1).toFloat()
+                    currentOnPreview((down.position.x / width).coerceIn(0f, 1f))
+                    down.consume()
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val fraction = (change.position.x / width).coerceIn(0f, 1f)
+                            if (!change.pressed) {
+                                // long：手指抬起时才向接收端发定位，拖动过程仅更新本地预览。
+                                change.consume()
+                                currentOnSeek(fraction)
+                                break
+                            }
+                            if (change.isConsumed) break
+                            change.consume()
+                            currentOnPreview(fraction)
+                        }
+                    } finally {
+                        currentOnPreview(null)
+                    }
+                }
+            }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "投屏播放进度"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceIn(0f, 1f), 0f..1f)
+                if (enabled) setProgress { currentOnSeek(it.coerceIn(0f, 1f)) }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawSeekTrack(
+                progress = progress,
+                buffered = 0f,
+                trackColor = Color.White.copy(alpha = 0.24f),
+                bufferedColor = Color.White.copy(alpha = 0.38f),
+                progressColor = Color.White,
+                thumbColor = Color.White,
+                trackHeight = 3.dp.toPx(),
+                thumbRadius = 6.dp.toPx(),
+            )
         }
     }
 }

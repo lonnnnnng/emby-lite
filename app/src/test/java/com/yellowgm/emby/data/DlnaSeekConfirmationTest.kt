@@ -1,5 +1,6 @@
 package com.yellowgm.emby.data
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,5 +24,40 @@ class DlnaSeekConfirmationTest {
         assertFalse(shouldRetainDlnaPositionAfterReconnect(true, 190, 187))
         assertFalse(shouldRetainDlnaPositionAfterReconnect(false, 190, 1))
         assertFalse(shouldRetainDlnaPositionAfterReconnect(true, null, 1))
+    }
+
+    @Test
+    fun exposesOnlyPositiveSpeedsAdvertisedByRendererScpd() {
+        val scpd = """
+            <scpd xmlns="urn:schemas-upnp-org:service-1-0">
+              <serviceStateTable>
+                <stateVariable sendEvents="no">
+                  <name>TransportPlaySpeed</name>
+                  <dataType>string</dataType>
+                  <allowedValueList>
+                    <allowedValue>1/2</allowedValue>
+                    <allowedValue>1</allowedValue>
+                    <allowedValue>2</allowedValue>
+                    <allowedValue>-1</allowedValue>
+                    <allowedValue>0</allowedValue>
+                  </allowedValueList>
+                </stateVariable>
+              </serviceStateTable>
+            </scpd>
+        """.trimIndent()
+
+        assertEquals(listOf("1", "1/2", "2"), parseDlnaPlaySpeeds(scpd))
+        assertEquals(listOf("1"), parseDlnaPlaySpeeds("<scpd/>"))
+    }
+
+    @Test
+    fun formatsDlnaSpeedLabelsAndTransportStates() {
+        assertEquals("0.5x", dlnaSpeedLabel("1/2"))
+        assertEquals("2.0x", dlnaSpeedLabel("2"))
+        assertEquals(null, dlnaSpeedLabel("-1"))
+        assertTrue(isDlnaPlayingState("PLAYING"))
+        assertTrue(isDlnaPlayingState("TRANSITIONING"))
+        assertFalse(isDlnaPlayingState("PAUSED_PLAYBACK"))
+        assertFalse(isDlnaPlayingState(null))
     }
 }

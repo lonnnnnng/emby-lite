@@ -181,6 +181,7 @@ internal fun PlayerHudButton(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
     width: androidx.compose.ui.unit.Dp = PlayerHudButtonHeight,
+    height: androidx.compose.ui.unit.Dp = PlayerHudButtonHeight,
     surface: Color = Color.Transparent,
     onClick: () -> Unit,
     icon: @Composable (Color) -> Unit,
@@ -192,7 +193,7 @@ internal fun PlayerHudButton(
     }
     Box(
         modifier = modifier
-            .size(width = width, height = PlayerHudButtonHeight)
+            .size(width = width, height = height)
             .clip(CircleShape)
             .background(if (active) Color.White.copy(alpha = 0.16f) else surface)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)

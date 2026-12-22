@@ -208,7 +208,13 @@ internal fun DetailMenuFlow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DetailSheet(onDismiss: () -> Unit, title: String? = null, busy: Boolean = false, content: @Composable () -> Unit) {
+internal fun DetailSheet(
+    onDismiss: () -> Unit,
+    title: String? = null,
+    busy: Boolean = false,
+    titleAction: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     val canDismiss = androidx.compose.runtime.rememberUpdatedState(!busy)
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -220,7 +226,21 @@ internal fun DetailSheet(onDismiss: () -> Unit, title: String? = null, busy: Boo
             Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp)
                 .size(28.dp, 3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant, CircleShape))
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 14.dp)) {
-                title?.let { Text(it, Modifier.padding(horizontal = 18.dp, vertical = 6.dp), style = MaterialTheme.typography.titleLarge) }
+                title?.let {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            it,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        titleAction?.invoke()
+                    }
+                }
                 content()
             }
         }
