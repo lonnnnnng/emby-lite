@@ -10,8 +10,8 @@ Emby Lite 是面向自建 Emby 服务器的原生 Android 客户端。登录自�
 | --- | --- |
 | 首页 | 在「设置 → 媒体库 → 轮播内容来源」选择随机未看、最新入库、高分未看（7 分及以上）或剧集最近更新，最多显示 5 部。提供下拉刷新、续播和下一集区块独立重试。媒体库快捷入口和分库预览共用按账号保存的顺序与显隐设置。 |
 | 媒体库 | 分页网格与文件夹浏览。支持名称、入库时间、更新日期、公众评分和发行日期排序。电影、剧集可按类型、年份、官方分级、工作室和标签组合筛选，并叠加继续观看、已看、未看或仅收藏条件。可按账号和媒体库记忆排序和筛选，调整海报大小、评分和未看角标。剧集卡片可打开整剧或单集详情，单集头图可选整剧、当前季或当前集。 |
-| 搜索与收藏 | 搜索页自动聚焦，提交后按选择的媒体类型查询，每个来源最多返回 60 条结果。历史可按账号或聚合范围保存和清空。点结果进入详情，可选显示分辨率、HDR、杜比视界和码率。收藏入口一次最多列 200 项。详情可管理收藏、观看状态与续播。 |
-| 详情与选集 | 先显示剧集详情，按需加载当前季和切换后的季。续播入口定位到指定季集并显示时间。可横滑选集或打开选集面板。多版本资源可在详情选片源，电影可在更多菜单查找其他服务器上的同片。按服务器数据展示演职人员、人物作品、相册、类似作品、工作室、外部链接、附加内容和媒体规格。 |
+| 搜索与收藏 | 搜索页自动聚焦，提交后按选择的媒体类型查询，每个来源按需分页读取结果。历史可按账号或聚合范围保存和清空。点结果进入详情，可选显示分辨率、HDR、杜比视界和码率。收藏页及聚合收藏按需分页，并遵循海报评分显示设置。详情可管理收藏、观看状态与续播。 |
+| 详情与选集 | 先显示剧集详情，按需加载当前季和切换后的季。续播入口定位到指定季集并显示时间。可横滑选集或打开选集面板。多版本资源可在详情选片源，电影可在更多菜单查找其他服务器上的同片。合集、文件夹和季分集按服务端总数读取完整内容。按服务器数据展示演职人员、人物作品、相册、类似作品、工作室、外部链接、附加内容和媒体规格。 |
 | 聚合视界 | 按已保存账号汇总继续观看、收藏和媒体库，支持按来源筛选和单区重试。顶部搜索默认查询所有对聚合可见的服务器，并按来源展示。打开条目时先激活对应账号。 |
 | 服务器与设置 | 支持局域网查找、手动登录、多账号切换、备用线路和连接诊断。线路可单独或一起测速，验证同一 Emby Server ID，并可启用按顺序启动回退。服务器页可先连接地址再登录，长按卡片管理账号资料、聚合显示和播放选项，查看媒体库统计与观看记录。可配置启动页、首页区块、外观、媒体展示和播放偏好。 |
 | 播放 | 支持直连与服务端转码、续播、播放列表、上下集切换和自然播完后连播。播放列表打开时定位当前集，也可从「更多」将片源交给设备上兼容的外部播放器。 |
@@ -30,7 +30,7 @@ PGS 字幕可用于内核能解码的直连 MKV。弹幕入口当前显示暂不
 
 ## 安装与连接
 
-当前正式版为 `v1.34.2`（`versionCode 54`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
+当前正式版为 `v1.35.0`（`versionCode 55`），支持 Android 8.0（API 26）及以上。正式包名为 `com.lonnnnnng.emby`，同签名旧版可覆盖安装。Debug 应用使用独立包名 `com.lonnnnnng.emby.debug`。[正式版下载](https://github.com/lonnnnnng/emby-lite/releases/latest)
 
 设置项与 Hills 的对照、实现链路、已验证范围及当前差异见[设置核验记录](docs/hills-settings-verification.md)。
 
@@ -75,9 +75,9 @@ adb -s "$device_serial" reverse tcp:8096 tcp:8096
 
 | 场景 | 请求与主要数据 |
 | --- | --- |
-| 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 查询和分页。`GET /Genres`、`/Years`、`/OfficialRatings` 读取当前库的候选条件，选中后随列表请求发送 `GenreIds`、`Years`、`OfficialRatings`，与 `Filters` 和排序共同生效。 |
+| 媒体库 | `GET /Users/{userId}/Views` 获取库入口，`GET /Users/{userId}/Items` 查询和分页。收藏页和聚合收藏使用 `Filters=IsFavorite`，按 `StartIndex`、`Limit` 分页并读取 `TotalRecordCount`。`GET /Genres`、`/Years`、`/OfficialRatings` 读取当前库的候选条件，选中后随列表请求发送 `GenreIds`、`Years`、`OfficialRatings`，与 `Filters` 和排序共同生效。 |
 | 首页与搜索 | 顶部轮播用 `GET /Users/{userId}/Items` 请求最多 20 部作品，显示最多 5 部有图作品。随机未看用 `SortBy=Random&Filters=IsUnplayed`，按线路、账号和本地日期在进程内复用结果。最新入库、高分未看和剧集最近更新分别按 `DateCreated`、`CommunityRating` 和 `DateLastContentAdded` 排序。各库「最新入库」使用 `GET /Users/{userId}/Items/Latest?ParentId=…&limit=20`，继续观看使用 `GET /Users/{userId}/Items/Resume`，接下来看使用 `GET /Shows/NextUp`。搜索用 Items 的 `SearchTerm`，按服务器通过 `StartIndex` 和 `Limit` 分页，并按组内条目 ID 去重，同时请求剧集连载状态。 |
-| 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Seasons` 读取季目录，`GET /Shows/{seriesId}/Episodes?SeasonId=…` 分页读取目标季。指定集、续播查询及剧级 `GET /Shows/NextUp?SeriesId=…` 用于确定初始季。打开播放器完整列表或兼容缺季目录的服务器时可读取整剧分集。`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
+| 详情、分集与推荐 | `GET /Users/{userId}/Items/{itemId}` 获取详情，`GET /Shows/{seriesId}/Seasons` 读取季目录，`GET /Shows/{seriesId}/Episodes?SeasonId=…` 分页读取目标季。指定集、续播查询及剧级 `GET /Shows/NextUp?SeriesId=…` 用于确定初始季。合集、文件夹和需要完整展示的剧集子项使用 Items 的 `StartIndex`、`Limit` 分页读取。打开播放器完整列表或兼容缺季目录的服务器时可读取整剧分集。`GET /Items/{itemId}/Similar` 获取类似作品。人物作品使用 Items 的 `PersonIds`。 |
 | 图片与附加内容 | 海报、背景图等使用 `GET /Items/{id}/Images/…`。主题媒体、多段影片、花絮分别走 `GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures`。 |
 | 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 写入或取消收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 标记已看或未看。移除续播使用 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`。 |
 | 首页布局 | `GET/POST /DisplayPreferences/EmbyLite-home` 读写用户偏好，使用 `Client=EmbyLite` 和 `CustomPrefs.homeSections`。 |

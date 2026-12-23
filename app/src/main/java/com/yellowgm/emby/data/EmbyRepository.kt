@@ -1355,6 +1355,15 @@ class EmbyRepository(
     suspend fun favorites(session: Session, limit: Int = 200): List<EmbyItem> =
         api.favorites(session, limit).items
 
+    suspend fun favoritesPage(startIndex: Int, limit: Int = PAGE_SIZE): QueryResult =
+        api.favorites(requireSession(), limit = limit, startIndex = startIndex)
+
+    internal suspend fun aggregateFavoritesPage(accountId: String, startIndex: Int, limit: Int): QueryResult {
+        val session = imageSessionFor(accountId, _session.value, _accounts.value)
+            ?: error("账号已失效，请重新登录")
+        return api.favorites(session, limit = limit, startIndex = startIndex)
+    }
+
     suspend fun setPlayed(itemId: String, played: Boolean) {
         val session = requireSession()
         api.setPlayed(session, itemId, played)
@@ -1750,16 +1759,19 @@ class EmbyRepository(
         } else null
 
     // long：聚合分段复用首页同一份持久快照，进程内结果先命中，冷启动再从磁盘回调后访问服务器。
-    internal suspend fun feedItems(
+    internal suspend fun feedPage(
         accountId: String,
         feed: Feed,
         forceRefresh: Boolean = false,
-        onCachedResult: (List<EmbyItem>) -> Unit = {},
-    ): List<EmbyItem> {
+        onCachedResult: (QueryResult) -> Unit = {},
+    ): QueryResult {
         val cacheKey = AggregateFeedCache.Key(accountId, feed)
         val useCache = _mediaPreferences.value.dataCacheEnabled
         if (!forceRefresh && useCache) {
-            aggregateFeedCache.cached(cacheKey, _mediaPreferences.value.dataCacheTtlDays)?.let { return it }
+            aggregateFeedCache.cached(cacheKey, _mediaPreferences.value.dataCacheTtlDays)?.let {
+                // long：旧快照只保存首屏内容，满页时允许从它的末尾继续向服务器请求。
+                return QueryResult(items = it)
+            }
         }
         val request = aggregateFeedCache.beginRequest(cacheKey)
         val session = imageSessionFor(accountId, _session.value, _accounts.value)
@@ -1776,7 +1788,9 @@ class EmbyRepository(
             name = cacheName,
             limit = limit,
             forceRefresh = forceRefresh,
-            onCachedResult = { cached -> onCachedResult(cached.items.distinctBy { it.id }) },
+            onCachedResult = { cached ->
+                onCachedResult(cached.copy(items = cached.items.distinctBy { it.id }))
+            },
         ) {
             when (feed) {
                 Feed.RESUME -> api.resume(session, limit)
@@ -1790,7 +1804,7 @@ class EmbyRepository(
         }
         val items = result.items.distinctBy { it.id }
         aggregateFeedCache.cacheIfCurrent(cacheKey, request, items, _accounts.value.any { it.id == accountId })
-        return items
+        return result.copy(items = items)
     }
 
     companion object {
@@ -1818,6 +1832,7 @@ internal suspend fun collectItemPages(
         if (page.items.isEmpty() || items.size == previousSize) break
         offset += page.items.size
         total = page.totalRecordCount
-    } while (offset < total)
+        // long：兼容未返回总数的旧服务器，满页时继续探测；短页或不前进的重复页则安全结束。
+    } while (if (total > 0) offset < total else page.items.size >= limit)
     return items.values.toList()
 }

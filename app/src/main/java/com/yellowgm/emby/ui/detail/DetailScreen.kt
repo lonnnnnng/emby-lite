@@ -366,10 +366,11 @@ internal class DetailViewModel(
                         session = session,
                         sortBy = "ParentIndexNumber,IndexNumber",
                     )
-                    "BoxSet", "Folder", "CollectionFolder" -> repository.items(
+                    "BoxSet", "Folder", "CollectionFolder" -> repository.allItems(
                         parentId = item.id,
-                        limit = 300,
-                    ).items
+                        session = session,
+                        limit = EmbyRepository.PAGE_SIZE,
+                    )
                     else -> emptyList()
                 }
                 state.value = state.value.copy(

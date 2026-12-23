@@ -730,28 +730,31 @@ class EmbyApi(
         "api_key" to session.token,
     )
 
-    suspend fun favorites(session: Session, limit: Int = 200): QueryResult {
+    suspend fun favorites(session: Session, limit: Int = 200, startIndex: Int = 0): QueryResult {
         val request = Request.Builder()
             .url(
-                url(
-                    session.serverUrl,
-                    "/Users/${session.userId}/Items",
-                    "Filters" to "IsFavorite",
-                    "Recursive" to "true",
-                    "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio,BoxSet",
-                    "Limit" to limit.toString(),
-                    "SortBy" to "SortName",
-                    "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
-                    "ImageTypeLimit" to "1",
-                    "EnableImageTypes" to "Primary",
-                    "api_key" to session.token,
-                ),
+                favoritesUrl(session, limit, startIndex),
             )
             .header("X-Emby-Token", session.token)
             .get()
             .build()
         return decode(request, QueryResult.serializer())
     }
+
+    internal fun favoritesUrl(session: Session, limit: Int = 200, startIndex: Int = 0) = url(
+        session.serverUrl,
+        "/Users/${session.userId}/Items",
+        "Filters" to "IsFavorite",
+        "Recursive" to "true",
+        "IncludeItemTypes" to "Movie,Series,Episode,Video,MusicVideo,Audio,BoxSet",
+        "Limit" to limit.toString(),
+        "StartIndex" to startIndex.toString(),
+        "SortBy" to "SortName",
+        "Fields" to "PrimaryImageAspectRatio,Overview,RunTimeTicks,SeriesInfo",
+        "ImageTypeLimit" to "1",
+        "EnableImageTypes" to "Primary",
+        "api_key" to session.token,
+    )
 
     suspend fun setFavorite(session: Session, itemId: String, favorite: Boolean) {
         val request = Request.Builder()

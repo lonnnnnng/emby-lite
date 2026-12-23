@@ -102,4 +102,17 @@ class EmbyApiHomeDetailRequestTest {
         assertEquals("movie-1", boxSets.queryParameter("ListItemIds"))
         assertEquals("true", boxSets.queryParameter("Recursive"))
     }
+
+    @Test
+    fun favoritesRequestsCanContinueFromThePreviousPage() {
+        val firstPage = api.favoritesUrl(session, limit = 60, startIndex = 0)
+        val laterPage = api.favoritesUrl(session, limit = 60, startIndex = 60)
+
+        assertEquals("0", firstPage.queryParameter("StartIndex"))
+        assertEquals("60", firstPage.queryParameter("Limit"))
+        assertEquals("60", laterPage.queryParameter("StartIndex"))
+        assertEquals("IsFavorite", laterPage.queryParameter("Filters"))
+        assertEquals("true", laterPage.queryParameter("Recursive"))
+        assertEquals("Movie,Series,Episode,Video,MusicVideo,Audio,BoxSet", laterPage.queryParameter("IncludeItemTypes"))
+    }
 }

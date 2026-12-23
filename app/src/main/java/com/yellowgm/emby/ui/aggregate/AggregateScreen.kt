@@ -33,6 +33,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.EmbyRepository.Feed
+import com.yellowgm.emby.data.ITEM_PAGE_SIZE
+import com.yellowgm.emby.data.mergeItemPage
 import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.data.iconImageUrl
 import com.yellowgm.emby.ui.browse.LibraryShortcut
@@ -50,6 +52,11 @@ private data class Section(
     val items: List<EmbyItem> = emptyList(),
     val loading: Boolean = false,
     val failed: Boolean = false,
+    val nextOffset: Int = 0,
+    val totalRecordCount: Int = 0,
+    val hasMore: Boolean = false,
+    val loadingMore: Boolean = false,
+    val loadMoreError: String? = null,
 )
 
 // long：同一分段可能同时被首载、重试和下拉刷新触发，只允许最后发起的请求提交结果。
@@ -85,6 +92,7 @@ fun AggregateScreen(
 ) {
     val savedAccounts by repository.accounts.collectAsStateWithLifecycle()
     val aggregateCacheRevision by repository.aggregateFeedRevision.collectAsStateWithLifecycle()
+    val mediaPreferences by repository.mediaPreferences.collectAsStateWithLifecycle()
     // long：隐藏只影响聚合内容，账号仍可从服务器页单独打开。
     val accounts = savedAccounts.filterNot(StoredAccount::hiddenFromAggregate)
     val serverGroups = remember(accounts) { aggregateServerGroups(accounts) }
@@ -109,7 +117,15 @@ fun AggregateScreen(
             accounts.forEach { account ->
                 listOf(Feed.RESUME, Feed.FAVORITES, Feed.LIBRARIES, Feed.RECENT).forEach { feed ->
                     repository.cachedFeedItems(account.id, feed)?.let { cached ->
-                        put(SectionKey(account.id, feed), Section(items = cached))
+                        // long：旧收藏快照只保存首屏，满页时仍允许用户向服务器请求下一段。
+                        put(
+                            SectionKey(account.id, feed),
+                            Section(
+                                items = cached,
+                                nextOffset = cached.size,
+                                hasMore = feed == Feed.FAVORITES && cached.size >= ITEM_PAGE_SIZE,
+                            ),
+                        )
                     }
                 }
             }
@@ -118,14 +134,55 @@ fun AggregateScreen(
     // long：重试必须改变 LaunchedEffect 的键，移除失败占位本身不会触发同一 effect 再次执行。
     val retryVersions = remember(accounts) { mutableStateMapOf<SectionKey, Int>() }
     val requestVersions = remember(accounts) { SectionRequestVersions() }
+    val scope = rememberCoroutineScope()
     fun retrySection(section: SectionKey) {
         retryVersions[section] = (retryVersions[section] ?: 0) + 1
         sections.remove(section)
     }
+    fun loadMoreFavorites(section: SectionKey) {
+        val current = sections[section] ?: return
+        if (section.feed != Feed.FAVORITES || !current.hasMore || current.loadingMore) return
+        val offset = current.nextOffset
+        val requestId = requestVersions.begin(section)
+        sections[section] = current.copy(loadingMore = true, loadMoreError = null)
+        scope.launch {
+            try {
+                val response = repository.aggregateFavoritesPage(section.accountId, offset, ITEM_PAGE_SIZE)
+                val latest = sections[section] ?: return@launch
+                if (requestVersions.isCurrent(section, requestId) && latest.nextOffset == offset) {
+                    val page = mergeItemPage(
+                        latest.items, offset, latest.totalRecordCount, response, ITEM_PAGE_SIZE,
+                    )
+                    sections[section] = latest.copy(
+                        items = page.items,
+                        nextOffset = page.nextOffset,
+                        totalRecordCount = page.totalRecordCount,
+                        hasMore = page.hasMore,
+                        loadingMore = false,
+                        loadMoreError = null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val latest = sections[section]
+                if (requestVersions.isCurrent(section, requestId) && latest?.nextOffset == offset) {
+                    sections[section] = latest.copy(
+                        loadingMore = false,
+                        loadMoreError = failure.userMessage(),
+                    )
+                }
+            } finally {
+                val latest = sections[section]
+                if (requestVersions.isCurrent(section, requestId) && latest?.nextOffset == offset && latest.loadingMore) {
+                    sections[section] = latest.copy(loadingMore = false)
+                }
+            }
+        }
+    }
     var refreshing by remember { mutableStateOf(false) }
     val busy by repository.busy.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val resumeState = rememberLazyGridState()
     val favoriteState = rememberLazyGridState()
     val libraryState = rememberLazyGridState()
@@ -150,24 +207,39 @@ fun AggregateScreen(
                     sections[request] = Section(loading = true)
                     try {
                         val updated = try {
-                            Section(
-                                items = repository.feedItems(
+                            val response = repository.feedPage(
                                     account.id,
                                     feed,
                                     forceRefresh = retryVersion > 0,
-                                    onCachedResult = { cachedItems ->
+                                    onCachedResult = { cached ->
                                         // long：磁盘快照先填充当前分段，服务器响应回来后再替换为最新结果。
                                         if (requestVersions.isCurrent(request, requestId)) {
-                                            sections[request] = Section(items = cachedItems, loading = true)
+                                            val cachedPage = mergeItemPage(
+                                                emptyList(), 0, 0, cached, ITEM_PAGE_SIZE,
+                                            )
+                                            sections[request] = Section(
+                                                items = cachedPage.items,
+                                                loading = true,
+                                                nextOffset = cachedPage.nextOffset,
+                                                totalRecordCount = cachedPage.totalRecordCount,
+                                                hasMore = feed == Feed.FAVORITES && cachedPage.hasMore,
+                                            )
                                         }
                                     },
-                                ),
+                                )
+                            val page = mergeItemPage(emptyList(), 0, 0, response, ITEM_PAGE_SIZE)
+                            Section(
+                                items = page.items,
+                                nextOffset = page.nextOffset,
+                                totalRecordCount = page.totalRecordCount,
+                                hasMore = feed == Feed.FAVORITES && page.hasMore,
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
                             // long：缓存已经展示时，后台接口失败只标记错误，不能把可用的旧卡片一起清掉。
-                            Section(items = sections[request]?.items.orEmpty(), failed = true)
+                            sections[request]?.copy(loading = false, failed = true, loadingMore = false)
+                                ?: Section(failed = true)
                         }
                         if (requestVersions.isCurrent(request, requestId)) sections[request] = updated
                     } catch (cancelled: CancellationException) {
@@ -205,11 +277,19 @@ fun AggregateScreen(
                         async {
                             val key = SectionKey(account.id, feed)
                             val updated = try {
-                                Section(items = repository.feedItems(account.id, feed, forceRefresh = true))
+                                val response = repository.feedPage(account.id, feed, forceRefresh = true)
+                                val page = mergeItemPage(emptyList(), 0, 0, response, ITEM_PAGE_SIZE)
+                                Section(
+                                    items = page.items,
+                                    nextOffset = page.nextOffset,
+                                    totalRecordCount = page.totalRecordCount,
+                                    hasMore = feed == Feed.FAVORITES && page.hasMore,
+                                )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                Section(items = sections[key]?.items.orEmpty(), failed = true)
+                                sections[key]?.copy(loading = false, failed = true, loadingMore = false)
+                                    ?: Section(failed = true)
                             }
                             Triple(key, requestIds.getValue(key), updated)
                         }
@@ -388,7 +468,47 @@ fun AggregateScreen(
                             }
                             when (feed) {
                                 Feed.RESUME -> WatchCard(item, repository.previewImageUrl(item, accountId = account.id), open)
-                                else -> PosterCard(item, repository.posterUrl(item, accountId = account.id), open, catalog = true)
+                                else -> PosterCard(
+                                    item,
+                                    repository.posterUrl(item, accountId = account.id),
+                                    open,
+                                    catalog = true,
+                                    showRating = mediaPreferences.showPosterRating,
+                                )
+                            }
+                        }
+                        if (feed == Feed.FAVORITES && section != null &&
+                            (section.hasMore || section.loadingMore || section.loadMoreError != null)
+                        ) {
+                            item(key = "${feed.name}:${account.id}:more", span = { GridItemSpan(maxLineSpan) }) {
+                                when {
+                                    section.loadingMore -> Box(
+                                        Modifier.fillMaxWidth().height(48.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) { LoadingIndicator() }
+                                    section.loadMoreError != null -> Row(
+                                        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            section.loadMoreError,
+                                            Modifier.weight(1f),
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(onClick = { loadMoreFavorites(id) }) { Text("重试") }
+                                    }
+                                    else -> TextButton(
+                                        onClick = { loadMoreFavorites(id) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (section.totalRecordCount > 0) {
+                                                "加载更多 · ${section.items.size}/${section.totalRecordCount}"
+                                            } else {
+                                                "加载更多"
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
