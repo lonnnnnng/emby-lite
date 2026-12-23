@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.35.2 — 2026-12-23
+
+- 将播放器的视频画面、背景手势、顶部控制栏、底部按钮、播放进度、轨道面板桥接和信息弹层拆分到独立文件，降低主组合函数的复杂度。
+- Release 默认关闭 R8 optimizer，继续保留代码压缩、混淆和资源收缩，并为播放器文件类及其 Compose 生成类补充定向保留规则。
+- 新增 Release Activity 启动冒烟测试和真机验收门禁，覆盖安装、冷启动、进程检查、播放器人工路径确认及崩溃日志检查。
+- 按次归档验收 APK、mapping、R8 配置和设备日志，并为日志使用独立标记，避免把历史日志或缺失日志当作本次结果。
+
+### 验证
+
+- 通过 JVM 单元测试、Release lint、签名 Release APK 与 Release instrumentation APK 构建。
+- POCO F2 Pro 真机覆盖安装，验证冷启动、详情进入、起播、横屏播放及退出后恢复竖屏详情。未发现本轮 `FATAL EXCEPTION` 或 `VerifyError`。
+- Release instrumentation 曾在同一台真机通过两项测试。发布候选包的回归使用保留账号数据的覆盖安装门禁，不重复运行可能卸载正式包的 Gradle instrumentation 流程。
+- 正式 APK 包名为 `com.lonnnnnng.emby`，版本号为 `1.35.2`（`versionCode 57`），签名证书沿用上一版。本轮验收覆盖一台真机，其他 Android/ART 版本仍需后续覆盖。
+
 ## v1.35.1 — 2026-12-23
 
 - 修复 Release 播放器首次打开时因 R8 横向合并导致的 `VerifyError` 闪退，保留播放器主组合函数的原始字节码。

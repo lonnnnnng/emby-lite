@@ -11,6 +11,10 @@ android {
     namespace = "com.yellowgm.emby"
     compileSdk = 36
 
+    // long：Release 默认关闭 R8 optimizer，只保留 shrink/obfuscate 与资源压缩，避免播放器 Compose 字节码被横向合并。
+    // long：-PembyLiteReleaseOptimize=true 仅用于受控对比，正式发布门禁继续要求关闭 optimizer。
+    val optimizeRelease = providers.gradleProperty("embyLiteReleaseOptimize").orNull == "true"
+
     signingConfigs {
         create("release") {
             val storePath = providers.gradleProperty("embyLiteReleaseStoreFile").orNull
@@ -27,9 +31,11 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 56
-        versionName = "1.35.1"
+        versionCode = 57
+        versionName = "1.35.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testBuildType = "release"
+        testProguardFile("proguard-test-rules.pro")
     }
 
     buildTypes {
@@ -37,7 +43,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(
+                getDefaultProguardFile(
+                    if (optimizeRelease) "proguard-android-optimize.txt" else "proguard-android.txt",
+                ),
+                "proguard-rules.pro",
+            )
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -101,4 +112,6 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    // long：Release instrumentation 会单独经过 R8，保留 AndroidX Test 使用的注解类，避免测试 APK 因缺失类型无法压缩。
+    androidTestImplementation(libs.errorprone.annotations)
 }

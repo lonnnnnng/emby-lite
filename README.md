@@ -108,7 +108,9 @@ adb -s "$device_serial" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$device_serial" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.emby.MainActivity
 ```
 
-项目另有 Android Keystore 设备测试，可在连接目标真机后运行 `./gradlew :app:connectedDebugAndroidTest`。如需本地构建正式包，在本机 Gradle 用户配置中提供 `embyLiteReleaseStoreFile`、`embyLiteReleaseStorePassword`、`embyLiteReleaseKeyAlias` 和 `embyLiteReleaseKeyPassword`，再运行 `./gradlew :app:lintRelease :app:assembleRelease`。
+项目另有 Android Keystore 设备测试，可在可清理的验收真机上运行 `./gradlew :app:connectedReleaseAndroidTest`。正式变体默认使用 R8 shrink、改名和资源压缩，同时关闭 optimizer，避免 Compose 播放器生成类发生横向合并。`-PembyLiteReleaseOptimize=true` 仅用于受控对比，正式门禁会检查并拒绝这类 APK。如需本地构建正式包，在本机 Gradle 用户配置中提供 `embyLiteReleaseStoreFile`、`embyLiteReleaseStorePassword`、`embyLiteReleaseKeyAlias` 和 `embyLiteReleaseKeyPassword`，再运行 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`。
+
+发布前使用 `DEVICE_SERIAL=<真机 serial> ./tools/release-device-gate.sh --manual-player-smoke`。脚本会确认 APK 包名、R8 已关闭 optimizer、mapping 与配置文件齐全，覆盖安装而不清理应用数据，冷启动正式包并持续采集 logcat。它会等待操作者在同一台真机完成详情进入、起播、横竖屏切换和退出播放器，发现 `FATAL EXCEPTION` 或 `VerifyError` 时以非零状态结束。发布流程应在门禁通过后再打正式标签。`connectedReleaseAndroidTest` 另有 `--release-instrumentation` 选项，但 Gradle 可能在测试收尾卸载正式包，只能用于可清理的验收设备。APK、mapping、R8 配置、冷启动截图和设备日志保存在被 `.gitignore` 排除的 `reports/release-gate/` 下。
 
 历次发行功能见 [CHANGELOG.md](CHANGELOG.md)，后续开发与真机验收见 [待实现功能清单](docs/hills-feature-backlog.md)。
 

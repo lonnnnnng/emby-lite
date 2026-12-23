@@ -7,5 +7,7 @@
     *** Companion;
 }
 
-# long：播放器主组合函数参数较多，保留其原始字节码，避免 R8 横向合并后触发 ART VerifyError。
--keep class com.yellowgm.emby.ui.player.PlayerScreenKt { *; }
+# long：播放器的 Compose 文件类包含状态桥接和生成的 lambda，冻结这些类及其嵌套类，避免 R8 横向合并后触发 ART VerifyError。
+-keep class com.yellowgm.emby.ui.player.Player*Kt { *; }
+-keep class com.yellowgm.emby.ui.player.Player*Kt$* { *; }
+-keep class com.yellowgm.emby.ui.player.ComposableSingletons$Player* { *; }
