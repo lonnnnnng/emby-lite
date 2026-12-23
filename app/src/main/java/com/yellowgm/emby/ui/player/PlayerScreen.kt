@@ -185,12 +185,17 @@ internal fun PlayerScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val prefs by repository.playbackPrefs.collectAsStateWithLifecycle()
     val host = LocalContext.current as? ComponentActivity
+    val entryOrientation = LocalConfiguration.current.orientation
     // long：在整个播放页内保留进入时的方向。切集或换源会重建画面，此时的横屏属于播放器。
     val originalOrientation = remember(host) { host?.requestedOrientation }
+    val orientationToRestore = remember(host, entryOrientation, originalOrientation) {
+        playerOrientationToRestore(originalOrientation, entryOrientation)
+    }
     DisposableEffect(host) {
         onDispose {
-            if (host != null && originalOrientation != null && host.requestedOrientation != originalOrientation) {
-                host.requestedOrientation = originalOrientation
+            if (host != null && orientationToRestore != null && host.requestedOrientation != orientationToRestore) {
+                // long：未指定方向的详情页进入播放器前可能是竖屏，直接恢复 UNSPECIFIED 会把播放器横屏姿态带回详情页。
+                host.requestedOrientation = orientationToRestore
             }
         }
     }
@@ -318,6 +323,13 @@ private const val MIN_SPEED_TENTHS = 1
 private const val NORMAL_SPEED_TENTHS = 10
 private const val MAX_SPEED_TENTHS = 80
 private const val HOLD_SPEED_DELAY_MS = 420L
+
+internal fun playerOrientationToRestore(requestedOrientation: Int?, entryOrientation: Int): Int? = when {
+    requestedOrientation == null || requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED -> requestedOrientation
+    entryOrientation == Configuration.ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    entryOrientation == Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    else -> requestedOrientation
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
