@@ -12,6 +12,86 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbyApiSearchPagingTest {
+    private fun pageBody(ids: Iterable<String>, total: Int): String {
+        // long：完整的分页响应保留稳定条目 ID 与总数，便于检查第二次真实 HTTP 调用的游标。
+        val items = ids.joinToString(",") { id -> """{"Id":"$id","Name":"$id","Type":"Movie"}""" }
+        return """{"Items":[$items],"TotalRecordCount":$total}"""
+    }
+
+    @Test
+    fun filteredSearchPagesKeepTheSameFilterAndAdvanceTheServerOffset() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(pageBody((1..60).map { "movie-$it" }, total = 67)))
+        server.enqueue(MockResponse().setBody(pageBody((61..67).map { "movie-$it" }, total = 67)))
+        server.start()
+        val api = EmbyApi(OkHttpClient(), Json, httpLog = { _, _ -> })
+        val session = Session(server.url("/").toString(), "user-1", "Test", "token-1", "device-1")
+
+        try {
+            val first = kotlinx.coroutines.runBlocking {
+                api.search(session, "pilot", "Movie", startIndex = 0, limit = 60, includeQuality = false)
+            }
+            val second = kotlinx.coroutines.runBlocking {
+                api.search(session, "pilot", "Movie", startIndex = 60, limit = 60, includeQuality = false)
+            }
+            val firstRequest = server.takeRequest()
+            val secondRequest = server.takeRequest()
+
+            assertEquals(67, first.totalRecordCount)
+            assertEquals(60, first.items.size)
+            assertEquals(67, second.totalRecordCount)
+            assertEquals((1..67).map { "movie-$it" }, (first.items + second.items).map { it.id })
+            for ((request, expectedOffset) in listOf(firstRequest to "0", secondRequest to "60")) {
+                assertEquals("pilot", request.requestUrl?.queryParameter("SearchTerm"))
+                assertEquals("Movie", request.requestUrl?.queryParameter("IncludeItemTypes"))
+                assertEquals("60", request.requestUrl?.queryParameter("Limit"))
+                assertEquals(expectedOffset, request.requestUrl?.queryParameter("StartIndex"))
+                assertEquals("token-1", request.getHeader("X-Emby-Token"))
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun officialRatingOptionsAndFilteredItemsUseTheirEmbyEndpoints() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"Items":[{"Id":"rating-1","Name":"PG-13","Type":"OfficialRating"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"Items":[{"Id":"movie-1","Name":"Sample","Type":"Movie","OfficialRating":"PG-13"}],"TotalRecordCount":1}"""))
+        server.start()
+        val api = EmbyApi(OkHttpClient(), Json, httpLog = { _, _ -> })
+        val session = Session(server.url("/").toString(), "user-1", "Test", "token-1", "device-1")
+
+        try {
+            val options = kotlinx.coroutines.runBlocking {
+                api.libraryFacet(session, "library-1", "Movie", LibraryFacet.RATING)
+            }
+            val filtered = kotlinx.coroutines.runBlocking {
+                api.items(
+                    session = session,
+                    parentId = "library-1",
+                    includeItemTypes = "Movie",
+                    recursive = true,
+                    facets = LibraryFacets(ratings = setOf("PG-13")),
+                )
+            }
+            val optionsRequest = server.takeRequest()
+            val filteredRequest = server.takeRequest()
+
+            assertEquals(listOf("PG-13"), options.map { it.name })
+            assertEquals(listOf("PG-13"), filtered.items.mapNotNull { it.officialRating })
+            assertEquals("/OfficialRatings", optionsRequest.requestUrl?.encodedPath)
+            assertEquals("library-1", optionsRequest.requestUrl?.queryParameter("ParentId"))
+            assertEquals("Movie", optionsRequest.requestUrl?.queryParameter("IncludeItemTypes"))
+            assertEquals("token-1", optionsRequest.getHeader("X-Emby-Token"))
+            assertEquals("PG-13", filteredRequest.requestUrl?.queryParameter("OfficialRatings"))
+            assertEquals("true", filteredRequest.requestUrl?.queryParameter("Recursive"))
+            assertEquals("token-1", filteredRequest.getHeader("X-Emby-Token"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test
     fun searchUrlIncludesStartIndexAndLimit() {
         val api = EmbyApi(OkHttpClient(), Json)

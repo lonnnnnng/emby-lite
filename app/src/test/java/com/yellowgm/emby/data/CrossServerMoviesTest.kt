@@ -37,8 +37,39 @@ class CrossServerMoviesTest {
         val origin = StoredAccount("a", "http://a", userId = "user", userName = "User", serverId = "server")
         val other = origin.copy(id = "b", serverUrl = "http://b", serverId = "other")
         assertEquals(true, other.isCrossServerSource(origin))
+        assertFalse(other.copy(serverId = "server").isCrossServerSource(origin))
+        assertTrue(other.copy(serverUrl = "http://a").isCrossServerSource(origin))
         assertFalse(other.copy(hiddenFromAggregate = true).isCrossServerSource(origin))
         assertFalse(other.copy(routeServerId = "server").isCrossServerSource(origin))
+    }
+
+    @Test
+    fun overlappingLocalItemIdsDoNotOverrideProviderIdentityConflicts() {
+        val origin = movie("shared-local-id", "Sample", "123", 2025)
+        val sameServerLocalIdButDifferentMovie = movie("shared-local-id", "Sample", "456", 2025)
+
+        assertNull(crossServerMovieMatch(origin, sameServerLocalIdButDifferentMovie))
+    }
+
+    @Test
+    fun sourceSessionKeepsTheSourceServerRouteAndCredential() {
+        val source = StoredAccount(
+            id = "source",
+            serverUrl = "http://source.example:8096",
+            userId = "source-user",
+            userName = "Source",
+            token = "source-token",
+            routes = listOf(ServerRoute("lan", "LAN", "http://source.lan:8096", "source-server")),
+            activeRouteId = "lan",
+            routeServerId = "source-server",
+            serverId = "source-server",
+        )
+
+        val session = source.toSession()
+        assertEquals("http://source.lan:8096", session.serverUrl)
+        assertEquals("source-user", session.userId)
+        assertEquals("source-token", session.token)
+        assertEquals("source-server", session.serverId)
     }
 
     @Test

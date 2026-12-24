@@ -80,6 +80,60 @@ internal fun startupAccount(accounts: List<StoredAccount>, activeId: String?): S
 internal fun isExpiredAccountToken(error: Throwable): Boolean =
     error is EmbyException && error.code in setOf(401, 403)
 
+internal suspend fun verifyStoredRouteIdentity(
+    api: EmbyApi,
+    account: StoredAccount,
+    route: ServerRoute?,
+    info: PublicSystemInfo,
+): String {
+    val observed = checkNotNull(info.id?.takeIf(String::isNotBlank)) { "无法确认此地址的 Emby Server ID" }
+    val expected = account.routeServerId ?: if (route == null) observed
+    else checkNotNull(api.publicInfo(account.serverUrl, forRoute = true).id?.takeIf(String::isNotBlank)) {
+        "无法确认主线路身份，请先连接主线路"
+    }
+    check(expected == observed) { "此地址对应另一台 Emby，请通过新增服务器连接" }
+    return expected
+}
+
+internal suspend fun validateStoredRoute(
+    api: EmbyApi,
+    account: StoredAccount,
+    routeId: String?,
+    probed: PublicSystemInfo? = null,
+): StoredAccount {
+    val route = routeId?.let { id -> account.routes.first { it.id == id } }
+    val address = route?.url ?: account.serverUrl
+    val info = probed ?: api.publicInfo(address, forRoute = true)
+    val serverId = verifyStoredRouteIdentity(api, account, route, info)
+    val target = account.toSession().copy(serverUrl = address, serverId = serverId)
+    // long：线路身份先确认属于原服务器，再验证 token 或发送保存密码，避免线路地址被改向其他 Emby 后泄漏凭据。
+    val user = if (target.token.isEmpty()) null else try {
+        api.currentUser(target, forRoute = true)
+    } catch (error: EmbyException) {
+        if (!isExpiredAccountToken(error)) throw error
+        null
+    }
+    val (verifiedUser, token) = if (user != null) user to target.token else {
+        check(account.password.isNotBlank()) { "线路可达，但该账号无法在此线路认证" }
+        val auth = api.authenticate(address, account.userName, account.password, account.deviceId, forRoute = true)
+        check(auth.accessToken.isNotBlank() && (auth.serverId == null || auth.serverId == serverId)) { "线路认证响应无效" }
+        checkNotNull(auth.user) { "线路认证响应缺少用户信息" } to auth.accessToken
+    }
+    check(verifiedUser.id == account.userId) { "此线路返回了不同的账号身份" }
+    return account.copy(
+        activeRouteId = routeId,
+        routes = account.routes.map { if (it.id == routeId) it.copy(verifiedServerId = serverId) else it },
+        routeServerId = serverId,
+        token = token,
+        userName = verifiedUser.name ?: account.userName,
+        serverName = info.serverName ?: account.serverName,
+        serverVersion = info.version ?: account.serverVersion,
+        serverId = serverId,
+        avatarTag = verifiedUser.primaryImageTag?.takeIf(String::isNotBlank),
+        lastUsedAt = System.currentTimeMillis(),
+    )
+}
+
 internal fun imageSessionFor(accountId: String?, active: Session?, accounts: List<StoredAccount>): Session? {
     if (accountId == null) return active
     // long：聚合页的媒体 ID 只在来源服务器内有效。来源账号移除后显示占位图，不能借当前账号去查。
@@ -718,7 +772,7 @@ class EmbyRepository(
             val route = routeId?.let { id -> account.routes.first { it.id == id } }
             val info = api.publicInfo(route?.url ?: account.serverUrl, forRoute = true)
             val latency = (System.nanoTime() - started) / 1_000_000L
-            verifyRouteIdentity(account, route, info)
+            verifyStoredRouteIdentity(api, account, route, info)
             RouteProbe(latency)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -740,7 +794,7 @@ class EmbyRepository(
                 val info = api.publicInfo(route?.url ?: current.serverUrl, forRoute = true)
                 if (route == null) {
                     // long：旧账号的备用线路可能覆盖过 serverId。只有主地址的公开身份能建立迁移基线。
-                    val id = verifyRouteIdentity(current, null, info)
+                    val id = verifyStoredRouteIdentity(api, current, null, info)
                     current = current.copy(routeServerId = id)
                 }
                 validateRoute(current, routeId, info)
@@ -754,48 +808,8 @@ class EmbyRepository(
         }
     }
 
-    private suspend fun verifyRouteIdentity(account: StoredAccount, route: ServerRoute?, info: PublicSystemInfo): String {
-        val observed = checkNotNull(info.id?.takeIf(String::isNotBlank)) { "无法确认此地址的 Emby Server ID" }
-        val expected = account.routeServerId ?: if (route == null) observed
-        else checkNotNull(api.publicInfo(account.serverUrl, forRoute = true).id?.takeIf(String::isNotBlank)) {
-            "无法确认主线路身份，请先连接主线路"
-        }
-        check(expected == observed) { "此地址对应另一台 Emby，请通过新增服务器连接" }
-        return expected
-    }
-
     private suspend fun validateRoute(account: StoredAccount, routeId: String?, probed: PublicSystemInfo? = null): StoredAccount {
-        val route = routeId?.let { id -> account.routes.first { it.id == id } }
-        val address = route?.url ?: account.serverUrl
-        val info = probed ?: api.publicInfo(address, forRoute = true)
-        val serverId = verifyRouteIdentity(account, route, info)
-        val target = account.toSession().copy(serverUrl = address, serverId = serverId)
-        // long：地址确认属于原服务器后才发送账号凭据。普通网络故障只回退线路，不重复发送密码。
-        val user = if (target.token.isEmpty()) null else try {
-            api.currentUser(target, forRoute = true)
-        } catch (error: EmbyException) {
-            if (error.code !in setOf(401, 403)) throw error
-            null
-        }
-        val (verifiedUser, token) = if (user != null) user to target.token else {
-            check(account.password.isNotBlank()) { "线路可达，但该账号无法在此线路认证" }
-            val auth = api.authenticate(address, account.userName, account.password, account.deviceId, forRoute = true)
-            check(auth.accessToken.isNotBlank() && (auth.serverId == null || auth.serverId == serverId)) { "线路认证响应无效" }
-            checkNotNull(auth.user) { "线路认证响应缺少用户信息" } to auth.accessToken
-        }
-        check(verifiedUser.id == account.userId) { "此线路返回了不同的账号身份" }
-        return account.copy(
-            activeRouteId = routeId,
-            routes = account.routes.map { if (it.id == routeId) it.copy(verifiedServerId = serverId) else it },
-            routeServerId = serverId,
-            token = token,
-            userName = verifiedUser.name ?: account.userName,
-            serverName = info.serverName ?: account.serverName,
-            serverVersion = info.version ?: account.serverVersion,
-            serverId = serverId,
-            avatarTag = verifiedUser.primaryImageTag?.takeIf(String::isNotBlank),
-            lastUsedAt = System.currentTimeMillis(),
-        )
+        return validateStoredRoute(api, account, routeId, probed)
     }
 
     private suspend fun refreshAccountAvatar(accountId: String, session: Session) {

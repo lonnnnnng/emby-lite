@@ -32,6 +32,10 @@ class EmbyApi(
     private val clientName: String = CLIENT_NAME,
     private val clientVersion: String = CLIENT_VERSION,
     private val appContext: android.content.Context? = null,
+    // long：保留生产环境的脱敏请求日志，同时允许 JVM HTTP 测试注入空日志器而不依赖 Android Log Stub。
+    private val httpLog: (warning: Boolean, message: String) -> Unit = { warning, message ->
+        if (warning) android.util.Log.w("EmbyDebug", message) else android.util.Log.d("EmbyDebug", message)
+    },
 ) {
 
     private val apiClient by lazy {
@@ -1241,10 +1245,10 @@ class EmbyApi(
         val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
         requestClient.newCall(finalRequest).execute().use { response ->
             // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
-            android.util.Log.d("EmbyDebug", safeHttpLog(finalRequest, response.code))
+            httpLog(false, safeHttpLog(finalRequest, response.code))
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                android.util.Log.w("EmbyDebug", "request failed status=${response.code}")
+                httpLog(true, "request failed status=${response.code}")
                 val safeUrl = request.url.newBuilder()
                     .username("")
                     .password("")
