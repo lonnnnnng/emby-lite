@@ -97,4 +97,23 @@ class ItemPagingTest {
         assertEquals(0, page.totalRecordCount)
         assertTrue(!page.hasMore)
     }
+
+    @Test
+    fun favoritePagingAdvancesByRawCountWhenIdsAreBlankOrDuplicated() {
+        val page = mergeItemPage(
+            existingItems = listOf(EmbyItem(id = "movie-1")),
+            currentOffset = 2,
+            currentTotal = 4,
+            response = QueryResult(
+                items = listOf(EmbyItem(id = ""), EmbyItem(id = "movie-1"), EmbyItem(id = "movie-2")),
+                totalRecordCount = 4,
+            ),
+            pageSize = ITEM_PAGE_SIZE,
+        )
+
+        assertEquals(listOf("movie-1", "movie-2"), page.items.map(EmbyItem::id))
+        assertEquals(5, page.nextOffset)
+        assertEquals(4, page.totalRecordCount)
+        assertTrue(!page.hasMore)
+    }
 }

@@ -6,7 +6,7 @@
 
 面向自建 Emby 服务的 Android 客户端。连接自己的服务器后，可以浏览媒体库、管理多个账号、查找作品、播放视频、下载离线观看，也可以将内容投放到局域网中的 DLNA 接收设备。
 
-> 当前源码版本为 **v1.35.3**，`versionCode` 为 `58`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
+> 当前源码版本为 **v1.35.4**，`versionCode` 为 `59`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
 
 **快速入口**　[下载 APK](https://github.com/lonnnnnng/emby-lite/releases/latest) · [更新日志](CHANGELOG.md) · [设置项核验](docs/hills-settings-verification.md) · [开发与真机验收](#开发与发布验收)
 
@@ -205,22 +205,26 @@ adb -s "$DEVICE_SERIAL" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.
 执行正式构建与静态检查：
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+./tools/release-preflight.sh
 ```
 
 Release 默认保留代码压缩、混淆和资源压缩，并关闭 R8 optimizer，以降低播放器生成类被优化后闪退的风险。`-PembyLiteReleaseOptimize=true` 仅用于受控对比，正式门禁会拒绝该优化配置。
 
+GitHub Actions 会在 PR、推送到 `main` 和手动触发时运行 JVM 单测、Debug lint 与 Debug 构建，并归档测试和 lint 报告。该 CI 不签名或发布正式 APK。
+
+本机预检会运行 JVM 单测、Release lint、Release instrumentation 测试 APK **编译**和正式 APK 构建。它不连接设备，也不执行 instrumentation。随后会核对 APK 与 Gradle 输出元数据中的包名和版本、Release 非 debuggable 状态、单一签名证书指纹、R8 optimizer 关闭状态、mapping 文件和 zipalign，并保存 APK、mapping 及证书摘要。发布证书指纹固定在 [`tools/release-certificate.sha256`](tools/release-certificate.sha256)，如果计划换签名证书，需要先独立核验升级兼容性并同步更新指纹。预检报告写入被 Git 忽略的 `reports/release-preflight/`。
+
 ### 发布前真机门禁
 
-使用明确的设备序列号执行覆盖安装和冷启动检查：
+使用明确的设备序列号执行覆盖安装和冷启动检查。门禁会自动重跑上述预检，并只安装本轮构建的正式 APK：
 
 ```sh
 DEVICE_SERIAL='真机序列号' ./tools/release-device-gate.sh --manual-player-smoke
 ```
 
-脚本会校验正式包名、R8 配置与 mapping 文件，在不清除应用数据的情况下覆盖安装并冷启动。随后需要在同一台设备上手动完成详情进入、视频起播、横竖屏切换及退出播放器。日志检测到 `FATAL EXCEPTION` 或 `VerifyError` 时门禁失败。
+脚本会在不清除应用数据的情况下覆盖安装并冷启动。随后需要在同一台设备上手动完成详情进入、视频起播、横竖屏切换及退出播放器。日志检测到 `FATAL EXCEPTION` 或 `VerifyError` 时门禁失败。门禁证据会另存到 `reports/release-gate/`，其中包含本轮预检摘要和签名证书摘要。
 
-`--release-instrumentation` 会执行 `connectedReleaseAndroidTest`，Gradle 可能在测试结束时卸载正式包，因此只适合可清理的验收设备。设备日志、APK、mapping 和门禁结果归档在被 Git 忽略的 `reports/release-gate/`。
+`--release-instrumentation` 会实际执行 `connectedReleaseAndroidTest`，Gradle 可能在测试结束时卸载正式包，因此只适合可清理的验收设备。设备日志、APK、mapping 和门禁结果归档在被 Git 忽略的 `reports/release-gate/`。
 
 ## 测试媒体
 

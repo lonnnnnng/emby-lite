@@ -8,6 +8,14 @@ internal data class CrossServerMovie(
     val qualities: List<String>,
 )
 
+internal fun crossServerQualityLabels(streams: List<MediaStream>): List<String> =
+    streams.sortedByDescending { stream ->
+        maxOf(stream.width ?: 0, stream.height ?: 0)
+    }.mapNotNull { stream ->
+        // long：超宽 4K 片源的高度可能只有 1608p，跨服卡片沿用详情页双边识别避免低估清晰度。
+        mediaResolutionLabel(stream.width, stream.height)
+    }.distinct()
+
 internal fun movieProviderIds(item: EmbyItem): Map<String, String> = item.providerIds.entries.mapNotNull { (key, value) ->
     val provider = key.lowercase(Locale.ROOT)
     val id = value.trim().lowercase(Locale.ROOT)
@@ -30,6 +38,20 @@ internal fun crossServerMovieMatch(origin: EmbyItem, candidate: EmbyItem): Boole
         origin.productionYear != candidate.productionYear
     ) return null
     return false.takeIf { origin.name.isNotBlank() && origin.name.trim().equals(candidate.name.trim(), ignoreCase = true) }
+}
+
+internal suspend fun resolveCrossServerCandidates(
+    origin: EmbyItem,
+    exactCandidates: List<EmbyItem>,
+    titleFallback: suspend () -> List<EmbyItem>,
+): List<Pair<EmbyItem, Boolean>> {
+    val confirmed = exactCandidates.filter { crossServerMovieMatch(origin, it) == true }
+    // long：资料 ID 命中时不混入同名歧义项；精确查询为空才请求标题候选，并保留待用户确认的状态。
+    val candidates = confirmed.ifEmpty { titleFallback() }
+    return candidates.distinctBy(EmbyItem::id)
+        .mapNotNull { candidate -> crossServerMovieMatch(origin, candidate)?.let { candidate to it } }
+        .sortedByDescending { it.second }
+        .take(4)
 }
 
 internal fun StoredAccount.isCrossServerSource(origin: StoredAccount): Boolean {

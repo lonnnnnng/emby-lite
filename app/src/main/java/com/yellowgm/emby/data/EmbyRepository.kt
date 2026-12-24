@@ -594,16 +594,14 @@ class EmbyRepository(
         val itemType = if (isEpisode) "Series" else "Movie"
         val ids = movieProviderIds(titleItem)
         val exact = if (ids.isEmpty()) emptyList() else {
-            api.matchingTitles(sourceSession, providerIds = ids, itemType = itemType).filter { crossServerMovieMatch(titleItem, it) == true }
+            api.matchingTitles(sourceSession, providerIds = ids, itemType = itemType)
         }
-        val matches = exact.ifEmpty {
+        val matches = resolveCrossServerCandidates(titleItem, exact) {
             titleItem.name.trim().takeIf(String::isNotEmpty)
                 ?.let { api.matchingTitles(sourceSession, title = it, itemType = itemType) }.orEmpty()
         }
         return coroutineScope {
-            matches.distinctBy(EmbyItem::id).mapNotNull { movie ->
-                crossServerMovieMatch(titleItem, movie)?.let { verified -> movie to verified }
-            }.sortedByDescending { it.second }.take(4).map { (movie, verified) ->
+            matches.map { (movie, verified) ->
                 async {
                     val playable = if (isEpisode) {
                         findMatchingEpisode(sourceSession, movie.id, item) ?: return@async null
@@ -618,9 +616,7 @@ class EmbyRepository(
                     }
                     val streams = detailed.mediaSources.mapNotNull { it.video }
                         .ifEmpty { detailed.mediaStreams.filter { it.type == "Video" } }
-                    val qualities = streams.mapNotNull { stream -> stream.height?.takeIf { it > 0 } }
-                        .distinct().sortedDescending().map { if (it >= 2160 && it < 4320) "4K" else "${it}p" }.distinct()
-                    CrossServerMovie(playable, verified, qualities)
+                    CrossServerMovie(playable, verified, crossServerQualityLabels(streams))
                 }
             }.awaitAll().filterNotNull()
         }
@@ -739,9 +735,7 @@ class EmbyRepository(
         val routeIds = if (account.routeFailoverEnabled) listOf(null) + account.routes.map { it.id }
             else listOf(account.activeRouteId)
         var current = account
-        var lastFailure: Exception? = null
-        for (routeId in routeIds) {
-            try {
+        return when (val result = firstSuccessfulRoute(routeIds) { routeId ->
                 val route = routeId?.let { id -> current.routes.first { it.id == id } }
                 val info = api.publicInfo(route?.url ?: current.serverUrl, forRoute = true)
                 if (route == null) {
@@ -749,16 +743,15 @@ class EmbyRepository(
                     val id = verifyRouteIdentity(current, null, info)
                     current = current.copy(routeServerId = id)
                 }
-                return validateRoute(current, routeId, info)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                lastFailure = failure
+                validateRoute(current, routeId, info)
+            }) {
+            is RouteAttemptResult.Connected -> result.value
+            is RouteAttemptResult.Exhausted -> {
+                val message = if (account.routeFailoverEnabled) "没有可用线路，请重试或手动选择线路"
+                    else "无法连接当前线路，请重试或手动选择线路"
+                error(if (result.lastFailure is IllegalStateException) "$message · ${result.lastFailure.message}" else message)
             }
         }
-        val message = if (account.routeFailoverEnabled) "没有可用线路，请重试或手动选择线路"
-            else "无法连接当前线路，请重试或手动选择线路"
-        error(if (lastFailure is IllegalStateException) "$message · ${lastFailure.message}" else message)
     }
 
     private suspend fun verifyRouteIdentity(account: StoredAccount, route: ServerRoute?, info: PublicSystemInfo): String {

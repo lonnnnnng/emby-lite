@@ -9,6 +9,7 @@ cd "$repo_root"
 
 device_serial=${DEVICE_SERIAL:-}
 apk_path=${APK_PATH:-app/build/outputs/apk/release/app-release.apk}
+requested_apk_path=${APK_PATH:-}
 package_name=${EXPECTED_PACKAGE:-com.lonnnnnng.emby}
 manual_player_smoke=false
 include_release_instrumentation=false
@@ -25,7 +26,8 @@ for argument in "$@"; do
   DEVICE_SERIAL  必填，禁止自动选择错误设备
   APK_PATH       默认为 app/build/outputs/apk/release/app-release.apk
 
-默认执行正式包校验、覆盖安装、冷启动、进程存活检查和日志归档，不运行 instrumentation。
+默认先执行 `tools/release-preflight.sh`，再做正式包校验、覆盖安装、冷启动、进程存活检查和日志归档，不清除账号数据，也不运行 instrumentation。
+设置 APK_PATH 时，指定文件必须与本轮预检构建的 APK 字节完全一致。
 加 --manual-player-smoke 后，脚本会等待操作者在同一台真机完成详情、起播、横竖屏切换和退出，再检查崩溃日志。
 加 --release-instrumentation 会先运行 connectedReleaseAndroidTest。Gradle 可能在测试结束时卸载正式包，只能用于可清理的验收设备，不能用于保留账号数据的主力手机。
 USAGE
@@ -36,7 +38,6 @@ USAGE
 done
 
 [[ -n "$device_serial" ]] || { print -u2 "必须设置 DEVICE_SERIAL，避免多台设备时误操作"; exit 2; }
-[[ -f "$apk_path" ]] || { print -u2 "APK 不存在：$apk_path"; exit 2; }
 command -v adb >/dev/null || { print -u2 "找不到 adb"; exit 2; }
 
 device_state=$(adb devices | awk -v serial="$device_serial" '$1 == serial { print $2 }')
@@ -44,6 +45,27 @@ device_state=$(adb devices | awk -v serial="$device_serial" '$1 == serial { prin
     print -u2 "目标设备未处于 device 状态：${device_state:-$device_serial}"
     exit 2
 }
+
+# long：真机门禁每次先重跑完整预检，保证安装的 APK 与本次单测、lint 和 R8 配置来自同一轮构建。
+preflight_output=$(./tools/release-preflight.sh)
+print -r -- "$preflight_output"
+preflight_dir=$(print -r -- "$preflight_output" | sed -n 's/^PREFLIGHT_ARTIFACT_DIR=//p' | tail -n 1)
+[[ -n "$preflight_dir" && -s "$preflight_dir/preflight-result.txt" ]] || {
+    print -u2 "无法定位本轮 Release 预检证据"
+    exit 3
+}
+if [[ -n "$requested_apk_path" ]]; then
+    built_hash=$(shasum -a 256 app/build/outputs/apk/release/app-release.apk | awk '{print $1}')
+    requested_hash=$(shasum -a 256 "$requested_apk_path" 2>/dev/null | awk '{print $1}')
+    [[ -n "$requested_hash" && "$requested_hash" == "$built_hash" ]] || {
+        print -u2 "APK_PATH 必须与本次预检构建的正式 APK 字节一致"
+        exit 3
+    }
+    apk_path=$requested_apk_path
+else
+    apk_path=app/build/outputs/apk/release/app-release.apk
+fi
+[[ -f "$apk_path" ]] || { print -u2 "APK 不存在：$apk_path"; exit 2; }
 
 if command -v apkanalyzer >/dev/null; then
     apk_summary=$(apkanalyzer apk summary "$apk_path")
@@ -84,6 +106,8 @@ done
 cp "$apk_path" "$artifact_dir/app-release.apk"
 shasum -a 256 "$apk_path" > "$artifact_dir/apk.sha256"
 shasum -a 256 "$artifact_dir/mapping.txt" > "$artifact_dir/mapping.sha256"
+cp "$preflight_dir/preflight-result.txt" "$artifact_dir/preflight-result.txt"
+cp "$preflight_dir/signer.sha256" "$artifact_dir/signer.sha256"
 
 logcat_pid=""
 stop_logcat_capture() {

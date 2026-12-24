@@ -98,18 +98,9 @@ fun AggregateScreen(
     val serverGroups = remember(accounts) { aggregateServerGroups(accounts) }
     var selected by rememberSaveable { mutableStateOf(Feed.RESUME) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val visible = if (selected == Feed.LIBRARIES) {
-        accounts.filter { filter == null || it.aggregateServerKey() == filter }
-    } else {
-        accounts.filter { filter == null || it.id == filter }
-    }
+    val visible = aggregateAccountsForFilter(accounts, selected, filter)
     LaunchedEffect(accounts, selected) {
-        val validFilters = if (selected == Feed.LIBRARIES) {
-            aggregateServerGroups(accounts).map(AggregateServerGroup::key).toSet()
-        } else {
-            accounts.map(StoredAccount::id).toSet()
-        }
-        if (filter != null && filter !in validFilters) filter = null
+        if (shouldClearAggregateFilter(filter, aggregateFilterKeys(accounts, selected))) filter = null
     }
     // long：仓库缓存清理后同步丢弃 Compose 持有的旧分段，避免返回页面仍复用过期卡片。
     val sections = remember(accounts, aggregateCacheRevision) {
@@ -525,6 +516,27 @@ internal fun aggregateServerGroups(accounts: List<StoredAccount>): List<Aggregat
         else group.copy(name = "${group.name} · ${group.accounts.first().serverUrl}")
     }
 }
+
+internal fun aggregateFilterKeys(accounts: List<StoredAccount>, feed: Feed): Set<String> =
+    if (feed == Feed.LIBRARIES) {
+        aggregateServerGroups(accounts).map(AggregateServerGroup::key).toSet()
+    } else {
+        accounts.map(StoredAccount::id).toSet()
+    }
+
+internal fun aggregateAccountsForFilter(
+    accounts: List<StoredAccount>,
+    feed: Feed,
+    filter: String?,
+): List<StoredAccount> = when {
+    filter == null -> accounts
+    feed == Feed.LIBRARIES -> accounts.filter { it.aggregateServerKey() == filter }
+    else -> accounts.filter { it.id == filter }
+}
+
+// long：媒体库筛选使用服务器组 key，其余 feed 使用账号 ID；切换页签或账号列表变化后清除失效 key，避免错误地隐藏全部分段。
+internal fun shouldClearAggregateFilter(filter: String?, validKeys: Set<String>): Boolean =
+    filter != null && filter !in validKeys
 
 @Composable
 private fun FeedTabs(selected: Feed, onSelect: (Feed) -> Unit) {

@@ -1,7 +1,9 @@
 package com.yellowgm.emby.ui.aggregate
 
+import com.yellowgm.emby.data.EmbyRepository.Feed
 import com.yellowgm.emby.data.StoredAccount
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +61,27 @@ class AggregateFilterTest {
         val second = account("2", "guest").copy(serverUrl = "http://media.local:8096")
 
         assertEquals(1, aggregateServerGroups(listOf(first, second)).size)
+    }
+
+    @Test
+    fun libraryFilterUsesServerKeysWhileOtherFeedsUseAccountIds() {
+        val lan = account("1", "viewer").copy(serverId = "server-1")
+        val wan = account("2", "guest").copy(serverUrl = "https://media.example.com", serverId = "server-1")
+        val other = account("3", "viewer").copy(serverUrl = "http://other.local", serverId = "server-2")
+        val accounts = listOf(lan, wan, other)
+
+        assertEquals(listOf(lan, wan), aggregateAccountsForFilter(accounts, Feed.LIBRARIES, "id:server-1"))
+        assertEquals(listOf(wan), aggregateAccountsForFilter(accounts, Feed.FAVORITES, "2"))
+        assertEquals(setOf("id:server-1", "id:server-2"), aggregateFilterKeys(accounts, Feed.LIBRARIES))
+        assertEquals(setOf("1", "2", "3"), aggregateFilterKeys(accounts, Feed.RESUME))
+    }
+
+    @Test
+    fun filterIsClearedWhenItsServerOrAccountIsNoLongerVisible() {
+        val visible = account("1", "viewer").copy(serverId = "server-1")
+
+        assertFalse(shouldClearAggregateFilter("id:server-1", aggregateFilterKeys(listOf(visible), Feed.LIBRARIES)))
+        assertTrue(shouldClearAggregateFilter("id:removed", aggregateFilterKeys(listOf(visible), Feed.FAVORITES)))
     }
 
     private fun account(id: String, user: String) = StoredAccount(
