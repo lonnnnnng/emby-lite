@@ -991,7 +991,8 @@ internal fun LibraryShortcut(
         .take(4)
         .toList() else emptyList()
     Column(
-        Modifier.width(166.dp)
+        // long：首页媒体库卡片沿用 Hills 的紧凑横排密度，让「合集」等后续入口更早进入可见区域。
+        Modifier.width(148.dp)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))) {
