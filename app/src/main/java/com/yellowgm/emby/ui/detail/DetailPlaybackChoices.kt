@@ -227,10 +227,10 @@ internal fun DetailPlaybackChoiceGroup(
     Column(
         Modifier.fillMaxWidth()
             .padding(top = 4.dp)
-            .background(colors.onSurface.copy(alpha = 0.035f), choiceShape)
+            .background(colors.onSurface.copy(alpha = 0.055f), choiceShape)
             .clip(choiceShape)
             // long：低透明度前景色叠在海报底色上，暖色页面仍透出，同时保留柔和圆角边界。
-            .border(1.dp, colors.onSurface.copy(alpha = 0.045f), choiceShape),
+            .border(1.dp, colors.onSurface.copy(alpha = 0.12f), choiceShape),
     ) {
         episodeTitle?.takeIf(String::isNotBlank)?.let {
             PlaybackChoiceLabel(it)
@@ -283,7 +283,7 @@ internal fun DetailPlaybackChoiceGroup(
 internal fun PlaybackChoiceLabel(title: String) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VersionGlyph(colors.onSurfaceVariant)
@@ -291,7 +291,7 @@ internal fun PlaybackChoiceLabel(title: String) {
         Text(
             title,
             Modifier.weight(1f),
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             color = colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -303,7 +303,7 @@ internal fun PlaybackChoiceLabel(title: String) {
 private fun ChoiceRowDivider() {
     HorizontalDivider(
         Modifier.padding(horizontal = 12.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.11f),
     )
 }
 
@@ -326,14 +326,14 @@ private fun ChoiceIconAnchor(
     ) {
         if (inline) {
             Box(
-                Modifier.fillMaxWidth().height(36.dp).onSizeChanged { inlineAnchorWidthPx = it.width },
+                Modifier.fillMaxWidth().height(40.dp).onSizeChanged { inlineAnchorWidthPx = it.width },
             ) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .height(36.dp)
+                        .height(40.dp)
                         .clickable(enabled = enabled, role = Role.Button) { onExpandedChange(!expanded) }
                         .semantics { contentDescription = description }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     icon(colors.onSurfaceVariant)
@@ -341,7 +341,7 @@ private fun ChoiceIconAnchor(
                     Text(
                         rowValue.orEmpty(),
                         Modifier.weight(1f),
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

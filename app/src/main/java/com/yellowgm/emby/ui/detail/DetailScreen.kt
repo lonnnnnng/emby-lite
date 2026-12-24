@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MoreVert
@@ -1116,16 +1117,17 @@ private fun DetailActions(
         listOf(metadata, item.genres).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
                 parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp), color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
         if (specs.isNotEmpty()) {
             Text(
                 specs.joinToString(" · "),
-                Modifier.padding(vertical = 1.dp).heightIn(min = 32.dp),
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
-                color = colors.onSurfaceVariant,
+                Modifier.padding(vertical = 1.dp).heightIn(min = 24.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1134,16 +1136,15 @@ private fun DetailActions(
         when {
             sourceSpecificationsLoading && specs.isEmpty() -> SpecificationSkeleton()
             sourceSpecificationsUnavailable && source == null -> Text(
-                "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp).heightIn(min = 32.dp),
+                "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp).heightIn(min = 24.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(8.dp))
         val playButtonShape = CircleShape
         Button(
             onClick = { target?.let { onPlay(it.id, it.name) } },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
             shape = playButtonShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color.Transparent,
@@ -1155,14 +1156,20 @@ private fun DetailActions(
             enabled = target != null,
         ) {
             Box(
-                Modifier.weight(1f).heightIn(min = 48.dp).clip(playButtonShape)
-                    .background(if (target != null) colors.primary else colors.surfaceVariant),
+                Modifier.weight(1f).heightIn(min = 44.dp).clip(playButtonShape)
+                    // long：续播进度以左侧亮色表示已播放比例，右侧半透明底色表示剩余时长，阅读方向与时间轴一致。
+                    .background(
+                        when {
+                            target == null -> colors.surfaceVariant
+                            resumeProgress != null -> colors.primary.copy(alpha = 0.72f)
+                            else -> colors.primary
+                        },
+                    ),
             ) {
                 resumeProgress?.let { fraction ->
-                    // long：续播进度用按钮内部的低对比度色块表示，不遮挡文字也不改变主按钮尺寸。
                     Box(
-                        Modifier.fillMaxWidth(fraction).height(48.dp)
-                            .background(colors.onPrimary.copy(alpha = 0.14f)),
+                        Modifier.fillMaxWidth(fraction).height(44.dp)
+                            .background(colors.primary),
                     )
                 }
                 Row(
@@ -1249,14 +1256,15 @@ private fun DetailActions(
         item.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
             var expandable by remember(overview) { mutableStateOf(false) }
+            // long：版本与轨道面板结束后给简介留出独立起始间距，避免长文案紧贴操作控件。
             Text(
                 overview,
                 modifier = Modifier.fillMaxWidth().clickable(
                     enabled = expandable, onClickLabel = if (expanded) "收起简介" else "展开简介",
-                ) { expanded = !expanded }.padding(vertical = 6.dp),
+                ) { expanded = !expanded }.padding(top = 12.dp, bottom = 6.dp),
                 maxLines = if (expanded) Int.MAX_VALUE else 3,
-                overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                overflow = TextOverflow.Ellipsis, color = colors.onSurface.copy(alpha = 0.88f),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp, lineHeight = 22.sp),
                 onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
             )
         }
@@ -1265,8 +1273,8 @@ private fun DetailActions(
 
 @Composable
 private fun SpecificationSkeleton() {
-    Box(Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
-        // long：规格在手机宽度通常显示为单行，骨架按文字行高占位，避免切集时播放按钮上下跳动。
+    Box(Modifier.fillMaxWidth().heightIn(min = 24.dp).padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
+        // long：规格行按单行文字留出稳定高度，切集补取片源时不撑开播放按钮与选集区域。
         ImageSkeleton(Modifier.widthIn(max = 340.dp).fillMaxWidth(.86f).height(16.dp).clip(CircleShape))
     }
 }
@@ -1298,7 +1306,8 @@ private fun SeasonSelector(
                     selected?.number?.let(::seasonName)
                         ?: selected?.name?.takeIf(String::isNotBlank)
                         ?: "选择季",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.onBackground,
                 )
                 if (seasons.size > 1) {
@@ -1327,7 +1336,7 @@ private fun SeasonSelector(
             }
         }
         if (count != null) Text(
-            "共 $count 集",
+            "(共${count}集)",
             style = MaterialTheme.typography.labelSmall,
             color = colors.onSurfaceVariant,
         )
@@ -1672,12 +1681,8 @@ private fun EpisodeCard(
                 ),
         ) {
             MediaCover(item, repository.previewImageUrl(item, 300), Modifier.fillMaxSize())
-            val tag = when {
-                item.userData?.played == true -> "已看"
-                item.runTimeTicks != null -> formatRuntime(item.runTimeTicks / 10_000)
-                else -> ""
-            }
-            if (tag.isNotBlank()) {
+            val tag = item.runTimeTicks?.let { formatRuntime(it / 10_000) }.orEmpty()
+            if (tag.isNotBlank() && item.userData?.played != true) {
                 Text(
                     tag, modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
                         .background(Color.Black.copy(alpha = 0.62f), CircleShape)
@@ -1685,15 +1690,15 @@ private fun EpisodeCard(
                     style = MaterialTheme.typography.labelSmall, color = Color.White,
                 )
             }
-            if (isPlayTarget) {
-                Text(
-                    "待播",
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.72f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                )
+            // long：Hills 用右上角圆形勾标识已看状态，选中待播集则以海报描边突出，避免角标叠文字。
+            if (item.userData?.played == true) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp)
+                        .background(Color.White, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Check, "已看", Modifier.size(13.dp), tint = Color(0xFF25282E))
+                }
             }
             progressFraction(item)?.let { progress ->
                 LinearProgressIndicator(
@@ -1704,8 +1709,8 @@ private fun EpisodeCard(
             }
         }
         Text(
-            listOfNotNull(item.indexNumber?.toString(), item.name).joinToString(" · "),
-            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
+            listOfNotNull(item.indexNumber?.let { "$it." }, item.name).joinToString(""),
+            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         item.overview?.takeIf(String::isNotBlank)?.let { overview ->
@@ -1716,7 +1721,7 @@ private fun EpisodeCard(
                     onClickLabel = "查看第 ${item.indexNumber?.let { "$it 集" } ?: ""}剧情",
                     onClick = onOverviewClick,
                 ),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
