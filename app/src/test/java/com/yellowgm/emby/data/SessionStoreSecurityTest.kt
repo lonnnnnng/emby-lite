@@ -209,12 +209,15 @@ class SessionStoreSecurityTest {
         val old = store.playbackPrefs()
         assertEquals("eng", old.audioLanguage)
         assertEquals(PlayerControlPreferences(), old.controls)
+        assertTrue(old.controls.mediaSessionEnabled)
+        assertFalse(old.controls.backgroundAudioOnly)
         assertEquals(PlayerOptions(), old.options)
         val updated = old.copy(
             orientationMode = PlaybackOrientation.FULL_SENSOR.id,
             subtitleDelayMs = 450,
             skipCredits = true,
-            controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true),
+            controls = old.controls.copy(rewindSeconds = 20, showStatusTime = false, adjustHoldSpeed = true,
+                mediaSessionEnabled = false, backgroundAudioOnly = true),
             options = old.options.copy(autoSkipIntro = true, nextEpisodePreloadMb = 32,
                 versionPreference = VersionPreference.HIGHEST,
                 bufferSizeMb = 512, bufferDurationSeconds = 180, diskCacheSizeGb = 4,

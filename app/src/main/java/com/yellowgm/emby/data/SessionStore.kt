@@ -144,6 +144,10 @@ data class PlayerControlPreferences(
     val adjustHoldSpeed: Boolean = false,
     val autoPictureInPicture: Boolean = true,
     val backgroundPlayback: Boolean = false,
+    // long：系统媒体会话可单独关闭，后台音频模式仍通过播放器前台服务保持播放。
+    val mediaSessionEnabled: Boolean = true,
+    // long：离开应用时只保留声音是独立播放模式，不改变用户选择的媒体会话开关。
+    val backgroundAudioOnly: Boolean = false,
 )
 
 @Serializable

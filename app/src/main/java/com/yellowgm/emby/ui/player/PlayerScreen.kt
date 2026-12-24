@@ -294,6 +294,7 @@ internal fun PlayerScreen(
                         itemTitle = if (plan.itemId == itemId) title.ifBlank { plan.title } else plan.title,
                         mediaItem = state.mediaItem,
                         notice = state.notice.orEmpty(),
+                        audioOnly = state.audioOnly,
                         episodeQueue = state.episodeQueue,
                         episodeQueueLoading = state.episodeQueueLoading,
                         episodeQueueError = state.episodeQueueError,
@@ -339,6 +340,7 @@ private fun PlayerStage(
     itemTitle: String,
     mediaItem: EmbyItem?,
     notice: String,
+    audioOnly: Boolean,
     episodeQueue: List<EmbyItem>,
     episodeQueueLoading: Boolean,
     episodeQueueError: String?,
@@ -375,7 +377,6 @@ private fun PlayerStage(
         subtitleDelayMs = prefs.subtitleDelayMs.coerceIn(-3000, 3000)
         rendering.subtitleDelayMs = subtitleDelayMs
     }
-    var audioOnly by remember(player) { mutableStateOf(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes) }
     var audioDisabled by remember(player) { mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes) }
     var selectedAudio by remember(handle.id) { mutableStateOf(initialAudioIndex(plan).takeUnless { audioDisabled }) }
     var selectedSubtitle by remember(handle.id) { mutableStateOf(plan.defaultSubtitleIndex) }
@@ -750,14 +751,14 @@ private fun PlayerStage(
         val ratio = videoWidth.toFloat() / videoHeight
         if (ratio in 0.42f..2.38f) Rational(videoWidth, videoHeight) else Rational(16, 9)
     }
-    // long：进后台只在正在播放时自动进入小窗，退出播放器后恢复普通的返回桌面行为。
-    DisposableEffect(activity, supportsPip, pipRatio, playing, inPip, controls.autoPictureInPicture) {
+    // long：仅音频模式优先于自动小窗，避免离开播放器后仍把视频画面留在桌面。
+    DisposableEffect(activity, supportsPip, pipRatio, playing, inPip, controls.autoPictureInPicture, controls.backgroundAudioOnly) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPip) {
             runCatching {
                 activity.setPictureInPictureParams(
                     PictureInPictureParams.Builder()
                         .setAspectRatio(pipRatio)
-                        .setAutoEnterEnabled(controls.autoPictureInPicture && playing && !inPip)
+                        .setAutoEnterEnabled(shouldAutomaticallyEnterPictureInPicture(controls, playing, inPip))
                         .build(),
                 )
             }
@@ -784,10 +785,11 @@ private fun PlayerStage(
         }
     }
     val currentEnterPip by rememberUpdatedState(enterPip)
-    DisposableEffect(activity, supportsPip, player, controls.autoPictureInPicture) {
+    DisposableEffect(activity, supportsPip, player, controls.autoPictureInPicture, controls.backgroundAudioOnly) {
         // long：Android 11 及更早版本需要拦截用户离开，其他后台路径仍由生命周期暂停。
         val host = (activity as? ComponentActivity)?.takeIf {
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S && supportsPip && controls.autoPictureInPicture
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S && supportsPip &&
+                shouldAutomaticallyEnterPictureInPicture(controls, playing = true, inPictureInPicture = false)
         }
         val listener = Runnable { if (player.isPlaying && !subtitlePickerOpen) currentEnterPip() }
         host?.addOnUserLeaveHintListener(listener)
@@ -1296,9 +1298,7 @@ private fun PlayerStage(
                             availableSubtitleIndex, localSubtitle, audioDisabled)
                     },
                     onAudioOnly = {
-                        audioOnly = !audioOnly
-                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+                        vm.setManualAudioOnly(!audioOnly)
                         morePanel = false
                     },
                     statsVisible = statsVisible,

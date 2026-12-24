@@ -1,0 +1,53 @@
+package com.yellowgm.emby.ui.player
+
+import com.yellowgm.emby.data.PlayerControlPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class BackgroundPlaybackModeTest {
+
+    @Test
+    fun backgroundAudioOnlyKeepsAudioWithoutVideoAndWorksWithoutVideoBackgroundPreference() {
+        val controls = PlayerControlPreferences(backgroundAudioOnly = true)
+
+        assertEquals(
+            BackgroundPlaybackMode.AUDIO_ONLY,
+            backgroundPlaybackMode(foreground = false, inPictureInPicture = false, controls = controls),
+        )
+    }
+
+    @Test
+    fun existingBackgroundPlaybackContinuesVideoWhenAudioOnlyIsDisabled() {
+        val controls = PlayerControlPreferences(backgroundPlayback = true)
+
+        assertEquals(
+            BackgroundPlaybackMode.VIDEO,
+            backgroundPlaybackMode(foreground = false, inPictureInPicture = false, controls = controls),
+        )
+    }
+
+    @Test
+    fun noBackgroundPreferencePausesAndPictureInPictureKeepsVideoForegrounded() {
+        assertEquals(
+            BackgroundPlaybackMode.PAUSE,
+            backgroundPlaybackMode(foreground = false, inPictureInPicture = false, controls = PlayerControlPreferences()),
+        )
+        assertEquals(
+            BackgroundPlaybackMode.FOREGROUND,
+            backgroundPlaybackMode(
+                foreground = false,
+                inPictureInPicture = true,
+                controls = PlayerControlPreferences(backgroundAudioOnly = true),
+            ),
+        )
+    }
+
+    @Test
+    fun backgroundAudioOnlySuppressesAutomaticPictureInPicture() {
+        val controls = PlayerControlPreferences(autoPictureInPicture = true, backgroundAudioOnly = true)
+
+        assertEquals(false, shouldAutomaticallyEnterPictureInPicture(controls, playing = true, inPictureInPicture = false))
+        assertEquals(true, shouldAutomaticallyEnterPictureInPicture(controls.copy(backgroundAudioOnly = false), playing = true, inPictureInPicture = false))
+        assertEquals(false, shouldAutomaticallyEnterPictureInPicture(controls.copy(backgroundAudioOnly = false), playing = false, inPictureInPicture = false))
+    }
+}

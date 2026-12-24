@@ -18,6 +18,7 @@ import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.PlaybackPrefs
+import com.yellowgm.emby.data.PlayerControlPreferences
 import com.yellowgm.emby.data.Session
 import com.yellowgm.emby.data.ThumbnailFrame
 import com.yellowgm.emby.data.ThumbnailSet
@@ -33,6 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
@@ -43,6 +46,28 @@ internal fun acceptsPlaybackChange(bitrate: Int, audio: Int?, plan: PlaybackPlan
 internal fun audioOutputDisabledAfterStreamChange(audioIndex: Int?, explicitlyDisabled: Boolean): Boolean =
     // long：无音轨索引表示交由服务器默认选轨，只有用户明确关闭声音时才停用音频渲染器。
     audioIndex == null && explicitlyDisabled
+
+internal enum class BackgroundPlaybackMode { FOREGROUND, PAUSE, VIDEO, AUDIO_ONLY }
+
+internal fun backgroundPlaybackMode(
+    foreground: Boolean,
+    inPictureInPicture: Boolean,
+    controls: PlayerControlPreferences,
+): BackgroundPlaybackMode = when {
+    foreground || inPictureInPicture -> BackgroundPlaybackMode.FOREGROUND
+    controls.backgroundAudioOnly -> BackgroundPlaybackMode.AUDIO_ONLY
+    controls.backgroundPlayback -> BackgroundPlaybackMode.VIDEO
+    else -> BackgroundPlaybackMode.PAUSE
+}
+
+internal fun shouldAutomaticallyEnterPictureInPicture(
+    controls: PlayerControlPreferences,
+    playing: Boolean,
+    inPictureInPicture: Boolean,
+): Boolean {
+    // long：用户选择后台仅音频时必须抑制系统自动小窗，否则视频轨仍会继续显示在桌面上。
+    return controls.autoPictureInPicture && !controls.backgroundAudioOnly && playing && !inPictureInPicture
+}
 
 internal class PlayerViewModel(
     private val context: Context,
@@ -89,6 +114,7 @@ internal class PlayerViewModel(
         val episodeQueueError: String? = null,
         val canPlayPreviousEpisode: Boolean = false,
         val canPlayNextEpisode: Boolean = false,
+        val audioOnly: Boolean = false,
     )
 
     private val _state = MutableStateFlow(
@@ -101,6 +127,8 @@ internal class PlayerViewModel(
     private var service: PlaybackService? = null
     private var bound = false
     private var foreground = true
+    private var manualAudioOnly = false
+    private var backgroundAudioOnlyActive = false
     private var stopped = false
     private var pending: PreparedPlayback? = null
     private var activeCache: PrefetchedEpisode? = null
@@ -139,6 +167,7 @@ internal class PlayerViewModel(
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (stopped) return
             service = (binder as PlaybackService.PlayerBinding).service
+            service?.setMediaSessionEnabled(repository.playbackPrefs.value.controls.mediaSessionEnabled)
             openPending()
         }
 
@@ -166,6 +195,12 @@ internal class PlayerViewModel(
         }
         bound = context.bindService(PlaybackService.bindingIntent(context), serviceConnection, Context.BIND_AUTO_CREATE)
         if (bound) {
+            viewModelScope.launch {
+                // long：媒体会话偏好可在播放服务存活期间变更，立即移除或恢复系统锁屏与耳机控制。
+                repository.playbackPrefs.map { it.controls.mediaSessionEnabled }.distinctUntilChanged().collect { enabled ->
+                    service?.setMediaSessionEnabled(enabled)
+                }
+            }
             reload(forceTranscode = repository.shouldForceTranscode())
             viewModelScope.launch {
                 repository.session.collect { session ->
@@ -424,9 +459,30 @@ internal class PlayerViewModel(
 
     fun setForeground(visible: Boolean, inPictureInPicture: Boolean) {
         foreground = visible || inPictureInPicture
-        if (!foreground && !repository.playbackPrefs.value.controls.backgroundPlayback) {
-            _state.value.player?.pause()
+        val controls = repository.playbackPrefs.value.controls
+        val mode = backgroundPlaybackMode(visible, inPictureInPicture, controls)
+        backgroundAudioOnlyActive = mode == BackgroundPlaybackMode.AUDIO_ONLY
+        val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
+        _state.value.player?.let { player ->
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
         }
+        _state.value = _state.value.copy(audioOnly = audioOnly)
+        service?.setBackgroundPlaybackActive(
+            active = mode == BackgroundPlaybackMode.VIDEO || mode == BackgroundPlaybackMode.AUDIO_ONLY,
+            audioOnly = mode == BackgroundPlaybackMode.AUDIO_ONLY,
+        )
+        if (mode == BackgroundPlaybackMode.PAUSE) _state.value.player?.pause()
+    }
+
+    fun setManualAudioOnly(enabled: Boolean) {
+        manualAudioOnly = enabled
+        val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
+        _state.value.player?.let { player ->
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+        }
+        _state.value = _state.value.copy(audioOnly = audioOnly)
     }
 
     fun playEpisode(episode: EmbyItem) {
@@ -495,8 +551,10 @@ internal class PlayerViewModel(
         val previous = _state.value.player
         val wasPlaying = previous?.playWhenReady
         val speed = previous?.playbackParameters?.speed
-        val audioOnly = previous?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_VIDEO) == true
         val playbackOptions = repository.playbackPrefs.value.options
+        val backgroundMode = backgroundPlaybackMode(foreground, false, repository.playbackPrefs.value.controls)
+        backgroundAudioOnlyActive = backgroundMode == BackgroundPlaybackMode.AUDIO_ONLY
+        val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
         val player = try {
             rendering.applyDecoderPreferences(playbackOptions.videoDecoderPreference, playbackOptions.audioDecoderPreference)
             host.open(
@@ -507,6 +565,7 @@ internal class PlayerViewModel(
                 rendering,
                 playbackOptions,
                 change?.localSubtitle,
+                mediaSessionEnabled = repository.playbackPrefs.value.controls.mediaSessionEnabled,
             )
         } catch (error: RuntimeException) {
             prepared.discard()
@@ -532,6 +591,7 @@ internal class PlayerViewModel(
         if (change != null) forceTranscodeNext = handle.plan.transcode
         _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle,
             player = player, notice = null, bitrateMbps = change?.bitrate,
+            audioOnly = audioOnly,
             // long：初次开播后保留已解析的轨道，回退转码才能继续协商同一条音轨和字幕。
             selectedAudioIndex = (if (change != null) change.audio else initialAudioIndex(handle.plan))
                 .takeUnless { disableAudioOnOpen },
@@ -585,7 +645,12 @@ internal class PlayerViewModel(
                 }
             }
         })
-        player.playWhenReady = (change == null || wasPlaying == true) && (foreground || prefs.controls.backgroundPlayback)
+        player.playWhenReady = (change == null || wasPlaying == true) &&
+            backgroundMode != BackgroundPlaybackMode.PAUSE
+        service?.setBackgroundPlaybackActive(
+            active = backgroundMode == BackgroundPlaybackMode.VIDEO || backgroundMode == BackgroundPlaybackMode.AUDIO_ONLY,
+            audioOnly = backgroundMode == BackgroundPlaybackMode.AUDIO_ONLY,
+        )
         player.prepare()
         playbackLoop?.cancel()
         playbackLoop = viewModelScope.launch {

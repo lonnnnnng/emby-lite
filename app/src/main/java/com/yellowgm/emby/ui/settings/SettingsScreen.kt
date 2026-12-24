@@ -405,15 +405,32 @@ private fun InteractionOptions(repository: EmbyRepository) {
         HillsDivider()
         val leaveActions = listOf("暂停播放", "后台继续播放") + if (supportsPip) listOf("进入画中画") else emptyList()
         val currentAction = when {
+            controls.backgroundAudioOnly -> "后台仅音频播放"
             controls.backgroundPlayback -> "后台继续播放"
             supportsPip && controls.autoPictureInPicture -> "进入画中画"
             else -> "暂停播放"
         }
-        HillsChoiceRow("返回桌面时", currentAction, leaveActions) { index ->
-            val action = leaveActions[index]
+        val availableLeaveActions = leaveActions + "后台仅音频播放"
+        HillsChoiceRow("返回桌面时", currentAction, availableLeaveActions) { index ->
+            val action = availableLeaveActions[index]
             update {
-                it.copy(backgroundPlayback = action == "后台继续播放", autoPictureInPicture = action == "进入画中画")
+                it.copy(
+                    backgroundPlayback = action == "后台继续播放",
+                    backgroundAudioOnly = action == "后台仅音频播放",
+                    autoPictureInPicture = action == "进入画中画",
+                )
             }
+        }
+        HillsDivider()
+        HillsToggleRow("启用 MediaSession", controls.mediaSessionEnabled,
+            "允许锁屏媒体控件和蓝牙耳机按键控制播放") { enabled ->
+            update { it.copy(mediaSessionEnabled = enabled) }
+        }
+        HillsDivider()
+        HillsToggleRow("后台仅音频播放", controls.backgroundAudioOnly,
+            "离开应用后继续播放声音并关闭视频画面") { enabled ->
+            // long：独立开关只覆盖运行时后台行为，关闭时保留用户原先的返回桌面偏好。
+            update { it.copy(backgroundAudioOnly = enabled) }
         }
     }
     HillsSectionTitle("长按倍速")
