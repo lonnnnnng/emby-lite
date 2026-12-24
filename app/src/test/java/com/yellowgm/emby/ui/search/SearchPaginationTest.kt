@@ -71,4 +71,27 @@ class SearchPaginationTest {
         assertFalse(last.hasMore)
         assertEquals(listOf("1", "2", "3"), last.items.map(EmbyItem::id))
     }
+
+    @Test
+    fun searchResultsContinuePastTheSixtyItemFirstPage() {
+        val firstItems = (1..60).map { EmbyItem(id = it.toString()) }
+        val first = mergeSearchPage(
+            existingItems = emptyList(),
+            currentOffset = 0,
+            currentTotal = 0,
+            response = QueryResult(items = firstItems, totalRecordCount = 67),
+        )
+        val second = mergeSearchPage(
+            existingItems = first.items,
+            currentOffset = first.nextOffset,
+            currentTotal = first.totalRecordCount,
+            response = QueryResult(items = (61..67).map { EmbyItem(id = it.toString()) }, totalRecordCount = 67),
+        )
+
+        assertEquals(60, first.nextOffset)
+        assertTrue(first.hasMore)
+        assertEquals(67, second.items.size)
+        assertEquals(67, second.nextOffset)
+        assertFalse(second.hasMore)
+    }
 }

@@ -52,8 +52,14 @@ class PlaybackService : MediaSessionService() {
         localSubtitle: androidx.media3.common.MediaItem.SubtitleConfiguration? = null,
     ): ExoPlayer {
         val plan = handle.plan
-        val isLowRamDevice = getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
-        val bufferPolicy = playbackBufferPolicy(isLowRamDevice, options.bufferSizeMb, options.bufferDurationSeconds)
+        val activityManager = getSystemService(ActivityManager::class.java)
+        val isLowRamDevice = activityManager?.isLowRamDevice == true
+        val bufferPolicy = playbackBufferPolicy(
+            isLowRamDevice = isLowRamDevice,
+            bufferSizeMb = options.bufferSizeMb,
+            bufferDurationSeconds = options.bufferDurationSeconds,
+            memoryClassMb = activityManager?.memoryClass,
+        )
         val cacheLease = handle.session?.let { PlaybackStreamCache.acquire(this, options.diskCacheSizeGb) }
         var playerBeingBuilt: ExoPlayer? = null
         val player = try {

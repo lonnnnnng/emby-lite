@@ -25,6 +25,23 @@ internal class AggregateFeedCache {
         entry.items
     }
 
+    // long：网络请求开始后再读取缓存时也要绑定同一代请求，避免失效操作和缓存命中交错时返回旧首屏。
+    fun cachedIfCurrent(key: Key, request: Request, ttlDays: Int = 7): List<EmbyItem>? = synchronized(lock) {
+        if (!isCurrentLocked(key, request)) return@synchronized null
+        val entry = items[key] ?: return@synchronized null
+        if (mediaCacheEntryExpired(entry.savedAtMs, System.currentTimeMillis(), ttlDays)) {
+            invalidateLocked(key)
+            _revision.value += 1L
+            return@synchronized null
+        }
+        entry.items
+    }
+
+    // long：回调和服务端响应都必须在同一请求代内提交，页面才能丢弃失效前已经发出的慢响应。
+    fun isCurrent(key: Key, request: Request): Boolean = synchronized(lock) {
+        isCurrentLocked(key, request)
+    }
+
     fun revision(key: Key): Long = synchronized(lock) { revisions[key] ?: 0L }
 
     // long：同一分段只接受最后发起的请求，防止较早的慢响应覆盖手动刷新或状态变更后的结果。
@@ -37,7 +54,7 @@ internal class AggregateFeedCache {
     // long：检查版本与写入放在同一临界区，避免失效刚清缓存时旧响应又把旧快照写回来。
     fun cacheIfCurrent(key: Key, request: Request, result: List<EmbyItem>, accountExists: Boolean): Boolean =
         synchronized(lock) {
-            if (!accountExists || requests[key] != request.generation || (revisions[key] ?: 0L) != request.revision) {
+            if (!accountExists || !isCurrentLocked(key, request)) {
                 return@synchronized false
             }
             items[key] = Entry(result, System.currentTimeMillis())
@@ -74,4 +91,7 @@ internal class AggregateFeedCache {
         revisions[key] = (revisions[key] ?: 0L) + 1L
         requests[key] = (requests[key] ?: 0L) + 1L
     }
+
+    private fun isCurrentLocked(key: Key, request: Request): Boolean =
+        requests[key] == request.generation && (revisions[key] ?: 0L) == request.revision
 }

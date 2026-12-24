@@ -50,6 +50,20 @@ class AggregateFeedCacheTest {
         assertEquals(listOf(EmbyItem(id = "new")), cache.cached(key))
     }
 
+    @Test
+    fun cacheReadAndResponseAreRejectedAfterInvalidation() {
+        val cache = AggregateFeedCache()
+        val key = AggregateFeedCache.Key("account-a", EmbyRepository.Feed.RESUME)
+        cacheItem(cache, key, EmbyItem(id = "old"))
+        val request = cache.beginRequest(key)
+        assertEquals(listOf(EmbyItem(id = "old")), cache.cachedIfCurrent(key, request))
+        cache.invalidate("account-a", setOf(EmbyRepository.Feed.RESUME))
+
+        assertNull(cache.cachedIfCurrent(key, request))
+        assertFalse(cache.isCurrent(key, request))
+        assertFalse(cache.cacheIfCurrent(key, request, listOf(EmbyItem(id = "stale")), accountExists = true))
+    }
+
     private fun cacheItem(cache: AggregateFeedCache, key: AggregateFeedCache.Key, item: EmbyItem) {
         val request = cache.beginRequest(key)
         assertTrue(cache.cacheIfCurrent(key, request, listOf(item), accountExists = true))

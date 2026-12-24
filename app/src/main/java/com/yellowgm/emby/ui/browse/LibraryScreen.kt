@@ -235,7 +235,9 @@ class LibraryViewModel(
                             // long：磁盘缓存先恢复可见网格，服务端刷新继续进行，网络慢时也不让页面空白。
                             cachedWasShown = true
                             startIndex = cachedResult.items.size
-                            val cachedCanLoadMore = startIndex < cachedResult.totalRecordCount && cachedResult.items.isNotEmpty()
+                            val cachedCanLoadMore = libraryPageHasMore(
+                                0, cachedResult.items.size, cachedResult.totalRecordCount, EmbyRepository.PAGE_SIZE,
+                            )
                             _state.value = _state.value.copy(
                                 loading = false,
                                 refreshing = true,
@@ -275,6 +277,7 @@ class LibraryViewModel(
                 } else {
                     currentItems + result.items
                 }.distinctBy { it.id }
+                val responseOffset = if (reset) 0 else startIndex
                 startIndex = nextLibraryPageOffset(
                     reset = reset,
                     currentOffset = startIndex,
@@ -290,14 +293,18 @@ class LibraryViewModel(
                     loadMoreError = null,
                     items = merged,
                     total = result.totalRecordCount,
-                    canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
+                    canLoadMore = libraryPageHasMore(
+                        responseOffset, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
+                    ),
                     pageCursor = startIndex,
                 )
                 levelCache[level] = CachedLevel(
                     items = merged,
                     total = result.totalRecordCount,
                     startIndex = startIndex,
-                    canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
+                    canLoadMore = libraryPageHasMore(
+                        responseOffset, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
+                    ),
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -343,7 +350,9 @@ class LibraryViewModel(
             _state.value = current.copy(
                 items = merged,
                 total = result.totalRecordCount,
-                canLoadMore = startIndex < result.totalRecordCount && result.items.isNotEmpty(),
+                canLoadMore = libraryPageHasMore(
+                    0, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
+                ),
                 pageCursor = startIndex,
                 loading = false,
                 refreshing = false,
@@ -716,18 +725,12 @@ private fun LaunchedMore(loading: Boolean, error: String?, count: Int, cursor: I
     androidx.compose.runtime.LaunchedEffect(count, cursor) {
         if (!loading && error == null) onTrigger()
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp),
-        contentAlignment = androidx.compose.ui.Alignment.Center,
-    ) {
-        if (loading) {
-            LoadingIndicator()
-        } else if (error != null) {
-            TextButton(onClick = onTrigger) { Text("加载失败，点击重试") }
-        } else {
-            Spacer(Modifier.height(22.dp))
-        }
-    }
+    com.yellowgm.emby.ui.common.PagingFooter(
+        loading = loading,
+        error = error,
+        loadedCount = count,
+        totalCount = 0,
+        onRetry = onTrigger,
+        onLoadMore = onTrigger,
+    )
 }

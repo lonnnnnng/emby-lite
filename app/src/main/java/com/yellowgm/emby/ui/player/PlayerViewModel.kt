@@ -438,6 +438,7 @@ internal class PlayerViewModel(
         resolveJob = null
         val prepared = preloaded?.takeIf {
             it.handle.plan.itemId == episode.id && it.prefs == repository.playbackPrefs.value &&
+                !repository.shouldForceTranscode() && !it.handle.plan.transcode &&
                 it.handle.session?.let { owner ->
                     repository.allowsEpisodePreload(owner) && samePlaybackIdentity(owner, repository.session.value)
                 } == true

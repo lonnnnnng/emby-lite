@@ -42,7 +42,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.StoredAccount
@@ -50,6 +49,7 @@ import com.yellowgm.emby.data.searchQualityLabel
 import com.yellowgm.emby.ui.aggregate.feedName
 import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.PosterCard
+import com.yellowgm.emby.ui.common.PagingFooter
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -240,6 +240,62 @@ private class SearchViewModel(private val repository: EmbyRepository, initialAgg
         pageJob.start()
     }
 
+    fun retry(accountId: String) {
+        val snapshot = _state.value
+        val query = snapshot.submitted ?: return
+        val group = snapshot.groups.firstOrNull { it.account.id == accountId } ?: return
+        val version = requestVersion.current()
+        val itemTypes = SearchType.entries.filter { it in snapshot.types }.joinToString(",") { it.itemTypes }
+        val aggregate = snapshot.aggregate
+        pageJobs[accountId]?.cancel()
+        _state.value = snapshot.copy(groups = snapshot.groups.map {
+            if (it.account.id == accountId) it.copy(
+                items = group.items,
+                loading = true,
+                error = null,
+                loadingMore = false,
+                loadMoreError = null,
+            ) else it
+        })
+        lateinit var retryJob: Job
+        retryJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val response = searchRequests.withPermit {
+                    repository.search(
+                        accountId, query, itemTypes, aggregate,
+                        startIndex = 0,
+                        limit = SEARCH_PAGE_SIZE,
+                    )
+                }
+                val page = mergeSearchPage(emptyList(), 0, 0, response)
+                if (requestVersion.isCurrent(version) && _state.value.submitted == query) {
+                    _state.value = _state.value.copy(groups = _state.value.groups.map {
+                        if (it.account.id == accountId) it.copy(
+                            items = page.items,
+                            nextOffset = page.nextOffset,
+                            totalRecordCount = page.totalRecordCount,
+                            hasMore = page.hasMore,
+                            loading = false,
+                            error = null,
+                        ) else it
+                    })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (requestVersion.isCurrent(version) && _state.value.submitted == query) {
+                    _state.value = _state.value.copy(groups = _state.value.groups.map {
+                        if (it.account.id == accountId) it.copy(loading = false, error = failure.userMessage()) else it
+                    })
+                }
+            } finally {
+                if (pageJobs[accountId] === retryJob) pageJobs.remove(accountId)
+            }
+        }
+        pageJobs[accountId] = retryJob
+        retryJob.start()
+    }
+
     private fun updatePageGroup(
         accountId: String,
         version: Long,
@@ -325,7 +381,7 @@ internal fun SearchScreen(
                 state.submitted == null && history.isNotEmpty() -> SearchHistory(history, ::submit) { clearHistory = true }
                 state.submitted == null -> Unit
                 groups.isEmpty() -> SearchStatus(if (state.aggregate) "暂无可搜索的服务器" else "当前服务器不可用")
-                groups.all { !it.loading && it.error == null && it.items.isEmpty() } -> SearchStatus("没有找到相关内容")
+                groups.all { !it.loading && it.error == null && it.items.isEmpty() && !it.hasMore } -> SearchStatus("没有找到相关内容")
                 else -> key(state.submitted, state.types, state.aggregate) {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(98.dp * media.posterSizeMultiplier),
@@ -335,7 +391,7 @@ internal fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         groups.forEach { group ->
-                            if (!group.loading && group.error == null && group.items.isEmpty()) return@forEach
+                            if (!group.loading && group.error == null && group.items.isEmpty() && !group.hasMore) return@forEach
                             val sourceName = group.account.feedName(accounts)
                             if (state.aggregate) item(key = "${group.account.id}:title", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(sourceName, style = MaterialTheme.typography.titleSmall)
@@ -347,7 +403,7 @@ internal fun SearchScreen(
                                 item(key = "${group.account.id}:error", span = { GridItemSpan(maxLineSpan) }) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                                        TextButton(onClick = { state.submitted?.let(vm::submit) }) { Text("重试") }
+                                    TextButton(onClick = { vm.retry(group.account.id) }) { Text("重试") }
                                     }
                                 }
                             }
@@ -358,6 +414,7 @@ internal fun SearchScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     catalog = true,
                                     showRating = media.showPosterRating,
+                                    hideUnplayedCount = media.hideUnplayedCount,
                                     qualityLabel = if (media.showSearchQuality) item.searchQualityLabel() else null,
                                     onClick = {
                                         if (!opening) {
@@ -376,37 +433,14 @@ internal fun SearchScreen(
                             }
                             if (group.loadingMore || group.hasMore || group.loadMoreError != null) {
                                 item(key = "${group.account.id}:more", span = { GridItemSpan(maxLineSpan) }) {
-                                    when {
-                                        group.loadingMore -> Box(
-                                            Modifier.fillMaxWidth().height(48.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            LoadingIndicator()
-                                        }
-                                        group.loadMoreError != null -> Row(
-                                            Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                group.loadMoreError,
-                                                Modifier.weight(1f),
-                                                color = MaterialTheme.colorScheme.error,
-                                            )
-                                            TextButton(onClick = { vm.loadMore(group.account.id) }) { Text("重试") }
-                                        }
-                                        else -> TextButton(
-                                            onClick = { vm.loadMore(group.account.id) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                if (group.totalRecordCount > 0) {
-                                                    "加载更多 · ${group.items.size}/${group.totalRecordCount}"
-                                                } else {
-                                                    "加载更多"
-                                                },
-                                            )
-                                        }
-                                    }
+                                    PagingFooter(
+                                        loading = group.loadingMore,
+                                        error = group.loadMoreError,
+                                        loadedCount = group.items.size,
+                                        totalCount = group.totalRecordCount,
+                                        onRetry = { vm.loadMore(group.account.id) },
+                                        onLoadMore = { vm.loadMore(group.account.id) },
+                                    )
                                 }
                             }
                         }

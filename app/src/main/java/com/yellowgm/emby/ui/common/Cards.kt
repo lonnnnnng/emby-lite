@@ -367,3 +367,34 @@ fun EmptyState(text: String, modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** long：所有分页列表共用同一页脚，避免圆环、错误重试和“加载更多”在不同页面变成不同样式。 */
+@Composable
+fun PagingFooter(
+    loading: Boolean,
+    error: String?,
+    loadedCount: Int,
+    totalCount: Int,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            loading -> LoadingIndicator(size = 24.dp)
+            error != null -> Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onRetry) { Text("重试") }
+            }
+            else -> TextButton(onClick = onLoadMore) {
+                Text(if (totalCount > 0) "加载更多 · $loadedCount/$totalCount" else "加载更多")
+            }
+        }
+    }
+}

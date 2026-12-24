@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -16,7 +15,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +43,7 @@ import com.yellowgm.emby.data.mergeItemPage
 import com.yellowgm.emby.ui.common.EmptyState
 import com.yellowgm.emby.ui.common.ErrorState
 import com.yellowgm.emby.ui.common.LoadingState
+import com.yellowgm.emby.ui.common.PagingFooter
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
@@ -153,7 +152,7 @@ fun FavoritesScreen(
             when {
                 loading -> LoadingState(Modifier.fillMaxSize())
                 error != null -> ErrorState(error!!, onRetry = { reloadKey++ })
-                items.isEmpty() -> EmptyState("还没有收藏。在详情页点右上角的心形即可收藏")
+                items.isEmpty() && !hasMore -> EmptyState("还没有收藏。在详情页点右上角的心形即可收藏")
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -178,26 +177,14 @@ fun FavoritesScreen(
                     }
                     if (hasMore || loadingMore || loadMoreError != null) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when {
-                                    loadingMore -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                                    loadMoreError != null -> TextButton(onClick = ::loadMore) {
-                                        Text("加载失败，点击重试")
-                                    }
-                                    else -> TextButton(onClick = ::loadMore) {
-                                        Text(
-                                            if (totalRecordCount > 0) {
-                                                "加载更多 · ${items.size}/$totalRecordCount"
-                                            } else {
-                                                "加载更多"
-                                            },
-                                        )
-                                    }
-                                }
-                            }
+                            PagingFooter(
+                                loading = loadingMore,
+                                error = loadMoreError,
+                                loadedCount = items.size,
+                                totalCount = totalRecordCount,
+                                onRetry = ::loadMore,
+                                onLoadMore = ::loadMore,
+                            )
                         }
                     }
                 }

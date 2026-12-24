@@ -52,6 +52,17 @@ class PlaybackBufferPolicyTest {
     }
 
     @Test
+    fun ordinaryDeviceBufferBudgetRespectsAvailableAppHeap() {
+        val policy = playbackBufferPolicy(
+            isLowRamDevice = false,
+            bufferSizeMb = 1024,
+            memoryClassMb = 384,
+        )
+
+        assertEquals(256 * 1024 * 1024, policy.targetBufferBytes)
+    }
+
+    @Test
     fun nextEpisodePreloadSizeIsClampedAndConvertedToBytes() {
         assertEquals(16L * 1024 * 1024, episodePreloadLimitBytes(16))
         assertEquals(2L * 1024 * 1024, episodePreloadLimitBytes(Int.MIN_VALUE))

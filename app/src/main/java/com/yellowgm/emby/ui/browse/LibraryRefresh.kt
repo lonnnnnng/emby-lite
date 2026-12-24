@@ -32,3 +32,10 @@ internal fun nextLibraryPageOffset(reset: Boolean, currentOffset: Int, responseS
     reset -> responseSize
     else -> currentOffset + responseSize
 }
+
+// long：旧 Emby 可能省略 TotalRecordCount。满页继续探测，短页或空页才结束，避免把首屏误判成完整媒体库。
+internal fun libraryPageHasMore(offset: Int, responseSize: Int, total: Int, pageSize: Int = 100): Boolean {
+    if (responseSize <= 0) return false
+    val next = offset + responseSize
+    return if (total > 0) next < total else responseSize >= pageSize
+}

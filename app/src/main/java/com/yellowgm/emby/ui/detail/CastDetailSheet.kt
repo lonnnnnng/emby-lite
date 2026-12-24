@@ -106,10 +106,14 @@ internal fun CastDetailSheet(
     var playing by remember(receiving?.controlUrl) { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var endCastConfirmation by remember { mutableStateOf(false) }
+    var controlEpoch by remember { mutableStateOf(0L) }
     val playSpeed = cast?.takeIf { it.owner == owner && it.itemId == item.id }?.playSpeed ?: "1"
     var connectionWasLost by remember(item.id) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    fun scan() = task.run { devices = DlnaCast.find(context) }
+    fun scan() = task.run {
+        controlEpoch += 1
+        devices = DlnaCast.find(context)
+    }
     fun applySeekConfirmation(target: Long, confirmation: DlnaSeekConfirmation) {
         position = confirmation.positionSeconds
         confirmation.positionSeconds?.let { lastKnownPosition = it }
@@ -133,6 +137,7 @@ internal fun CastDetailSheet(
         val device = receiving ?: return@LaunchedEffect
         while (true) {
             if (!task.busy && dragging == null) {
+                val epoch = controlEpoch
                 val state = try {
                     DlnaCast.transportState(device)
                 } catch (cancelled: CancellationException) {
@@ -140,15 +145,24 @@ internal fun CastDetailSheet(
                 } catch (_: Exception) {
                     null
                 }
-                if (state != null) playing = isDlnaPlayingState(state)
+                if (epoch == controlEpoch && !task.busy && dragging == null && state != null) {
+                    playing = isDlnaPlayingState(state)
+                }
                 val actual = try {
                     DlnaCast.position(device)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    connectionWasLost = true
-                    if (pendingSeek == null) notice = RECEIVER_DISCONNECTED
+                    if (epoch == controlEpoch && !task.busy && dragging == null) {
+                        connectionWasLost = true
+                        if (pendingSeek == null) notice = RECEIVER_DISCONNECTED
+                    }
                     null
+                }
+                // long：状态和位置是两次独立 SOAP 请求，控制指令可能在中间完成。迟到轮询不能覆盖新状态。
+                if (epoch != controlEpoch || task.busy || dragging != null) {
+                    delay(2_500)
+                    continue
                 }
                 if (actual != null) {
                     val previous = lastKnownPosition
@@ -210,6 +224,7 @@ internal fun CastDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (source != null) task.run {
+                            controlEpoch += 1
                             val url = repository.handoffStream(owner, item, source)
                             val mime = when (source.container?.lowercase()) {
                                 "mp4", "m4v", "mov" -> "video/mp4"
@@ -258,7 +273,10 @@ internal fun CastDetailSheet(
                         onPreview = { fraction -> dragging = fraction?.times(duration.toFloat()) },
                         onSeek = { fraction ->
                             val seek = (fraction * duration.toFloat()).toLong().coerceIn(0L, duration)
-                            task.run { applySeekConfirmation(seek, DlnaCast.seekAndConfirm(device, seek)) }
+                            task.run {
+                                controlEpoch += 1
+                                applySeekConfirmation(seek, DlnaCast.seekAndConfirm(device, seek))
+                            }
                             true
                         },
                     )
@@ -278,7 +296,10 @@ internal fun CastDetailSheet(
                         surface = PlayerHudColors.buttonSurface,
                         onClick = {
                             val target = ((position ?: 0L) - CAST_SEEK_STEP_SECONDS).coerceAtLeast(0L)
-                            task.run { applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target)) }
+                            task.run {
+                                controlEpoch += 1
+                                applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target))
+                            }
                         },
                     ) { tint -> StepSeekGlyph(Modifier.size(25.dp), tint, backward = true, seconds = CAST_SEEK_STEP_SECONDS.toInt()) }
                     PlayerHudButton(
@@ -289,6 +310,7 @@ internal fun CastDetailSheet(
                         surface = PlayerHudColors.buttonSurface,
                         onClick = {
                             task.run {
+                                controlEpoch += 1
                                 if (playing) {
                                     DlnaCast.pause(device)
                                     playing = false
@@ -319,7 +341,10 @@ internal fun CastDetailSheet(
                         surface = PlayerHudColors.buttonSurface,
                         onClick = {
                             val target = ((position ?: 0L) + CAST_SEEK_STEP_SECONDS).coerceAtMost(duration)
-                            task.run { applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target)) }
+                            task.run {
+                                controlEpoch += 1
+                                applySeekConfirmation(target, DlnaCast.seekAndConfirm(device, target))
+                            }
                         },
                     ) { tint -> StepSeekGlyph(Modifier.size(25.dp), tint, backward = false, seconds = CAST_SEEK_STEP_SECONDS.toInt()) }
                 }
@@ -344,6 +369,7 @@ internal fun CastDetailSheet(
                                         speedMenuOpen = false
                                         if (option == playSpeed) return@DropdownMenuItem
                                         task.run {
+                                            controlEpoch += 1
                                             val wasPlaying = playing
                                             try {
                                                 DlnaCast.play(device, option)
@@ -391,6 +417,7 @@ internal fun CastDetailSheet(
                         onClick = {
                             endCastConfirmation = false
                             task.run {
+                                controlEpoch += 1
                                 // long：结束投屏会停止电视端播放，先二次确认再释放当前投放会话。
                                 DlnaCast.stop(receiving)
                                 onCastChanged(null)

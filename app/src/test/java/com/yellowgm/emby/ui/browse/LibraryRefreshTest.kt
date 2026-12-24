@@ -60,4 +60,11 @@ class LibraryRefreshTest {
         assertFalse(merged.keptExistingTail)
         assertEquals(listOf("first", "second"), merged.items.map { it.id })
     }
+
+    @Test
+    fun missingTotalKeepsAFullPageEligibleForAnotherRequest() {
+        assertTrue(libraryPageHasMore(0, 100, 0, 100))
+        assertFalse(libraryPageHasMore(0, 99, 0, 100))
+        assertFalse(libraryPageHasMore(100, 100, 100, 100))
+    }
 }

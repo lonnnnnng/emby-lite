@@ -60,4 +60,34 @@ class DlnaSeekConfirmationTest {
         assertFalse(isDlnaPlayingState("PAUSED_PLAYBACK"))
         assertFalse(isDlnaPlayingState(null))
     }
+
+    @Test
+    fun waitsForReceiverPositionToAdvanceBeforeResuming() {
+        // long：投影仪在流加载期间可能先回报 PLAYING 与零秒，此时 Seek 会被忽略，首帧推进后再恢复更可靠。
+        assertTrue(isDlnaResumeReady("PLAYING", 1))
+        assertTrue(isDlnaResumeReady("PAUSED_PLAYBACK", 1))
+        assertFalse(isDlnaResumeReady("TRANSITIONING", 1))
+        assertFalse(isDlnaResumeReady("PLAYING", 0))
+        assertFalse(isDlnaResumeReady("PLAYING", null))
+        assertFalse(isDlnaResumeReady("STOPPED", 1))
+    }
+
+    @Test
+    fun rejectsSoapFaultEvenWhenRendererReturnsHttp200() {
+        val body = """
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+              <s:Fault><detail><UPnPError><errorCode>701</errorCode></UPnPError></detail></s:Fault>
+            </s:Body></s:Envelope>
+        """.trimIndent()
+
+        assertEquals("设备未接受指令（UPnP 701）", dlnaSoapFailure(200, body))
+        assertEquals("设备未接受指令（HTTP 500）", dlnaSoapFailure(500, ""))
+        assertEquals(null, dlnaSoapFailure(200, "<response/>"))
+    }
+
+    @Test
+    fun malformedDlnaSpeedIsNotPresentedAsOneX() {
+        assertEquals(null, dlnaSpeedLabel("2/bad"))
+        assertEquals(null, dlnaSpeedLabel("2/3/4"))
+    }
 }

@@ -16,11 +16,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal const val MIN_EPISODE_PRELOAD_MB = 2
 internal const val MAX_EPISODE_PRELOAD_MB = 64
@@ -84,25 +88,58 @@ internal object NextEpisodeCache {
     ): PrefetchedEpisode? {
         val cacheKey = UUID.randomUUID().toString()
         val preloadBytes = episodePreloadLimitBytes(maxSizeMb)
-        var entry: PrefetchedEpisode? = null
-        try {
-            return runInterruptible(Dispatchers.IO) {
-                val cache = cache(context)
-                val url = handle.plan.url
-                val artifact = PrefetchedEpisode(cache, url, cacheKey).also { entry = it }
-                val range = DataSpec.Builder().setUri(url).setKey(cacheKey).setLength(preloadBytes).build()
-                // long：用户选择的上限只用于同源直连片段，避免预读把流量消耗扩散到转码和外部源。
-                val limitedClient = client.newBuilder().callTimeout(5, TimeUnit.SECONDS)
-                    .followRedirects(false).followSslRedirects(false).build()
-                val dataSource = CacheDataSource.Factory().setCache(cache)
-                    .setUpstreamDataSourceFactory(streamDataSource(limitedClient, requireNotNull(handle.session))).createDataSource()
-                CacheWriter(dataSource, range, null, null).cache()
-                val bytes = cache.getCachedBytes(cacheKey, 0, preloadBytes)
-                diagnostics.record("下一集预加载完成 item=${handle.plan.itemId} bytes=$bytes")
-                artifact.takeIf { bytes > 0 }
-            }.also { if (it == null) entry?.discard() }
+        val entry = AtomicReference<PrefetchedEpisode?>()
+        val writer = AtomicReference<CacheWriter?>()
+        val dataSource = AtomicReference<DataSource?>()
+        return try {
+            suspendCancellableCoroutine { continuation ->
+                val worker = ioScope.launch {
+                    try {
+                        val result = runInterruptible(Dispatchers.IO) {
+                            val localCache = cache(context)
+                            val url = handle.plan.url
+                            val artifact = PrefetchedEpisode(localCache, url, cacheKey)
+                            entry.set(artifact)
+                            val range = DataSpec.Builder().setUri(url).setKey(cacheKey).setLength(preloadBytes).build()
+                            // long：用户选择的上限只用于同源直连片段，避免预读把流量消耗扩散到转码和外部源。
+                            val limitedClient = client.newBuilder().callTimeout(5, TimeUnit.SECONDS)
+                                .followRedirects(false).followSslRedirects(false)
+                                .retryOnConnectionFailure(false).build()
+                            val upstream = CacheDataSource.Factory().setCache(localCache)
+                                .setUpstreamDataSourceFactory(
+                                    streamDataSource(limitedClient, requireNotNull(handle.session)),
+                                ).createDataSource()
+                            dataSource.set(upstream)
+                            val cacheWriter = CacheWriter(upstream, range, null, null)
+                            writer.set(cacheWriter)
+                            try {
+                                cacheWriter.cache()
+                                val bytes = localCache.getCachedBytes(cacheKey, 0, preloadBytes)
+                                diagnostics.record("下一集预加载完成 item=${handle.plan.itemId} bytes=$bytes")
+                                artifact.takeIf { bytes > 0 }
+                            } finally {
+                                writer.compareAndSet(cacheWriter, null)
+                                dataSource.compareAndSet(upstream, null)
+                                runCatching { upstream.close() }
+                            }
+                        }
+                        if (continuation.isActive) continuation.resume(result)
+                        else result?.discard()
+                    } catch (failure: Throwable) {
+                        if (continuation.isActive) continuation.resumeWithException(failure)
+                        else entry.get()?.discard()
+                    }
+                }
+                continuation.invokeOnCancellation {
+                    // long：切集或退出时同时取消 CacheWriter 和数据源，避免预加载继续占用带宽并阻塞下一集。
+                    writer.getAndSet(null)?.cancel()
+                    runCatching { dataSource.getAndSet(null)?.close() }
+                    entry.get()?.discard()
+                    worker.cancel()
+                }
+            }.also { if (it == null) entry.get()?.discard() }
         } catch (failure: Exception) {
-            entry?.discard()
+            entry.get()?.discard()
             throw failure
         }
     }

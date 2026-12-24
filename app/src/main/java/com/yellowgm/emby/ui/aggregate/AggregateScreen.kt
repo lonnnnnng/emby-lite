@@ -481,34 +481,14 @@ fun AggregateScreen(
                             (section.hasMore || section.loadingMore || section.loadMoreError != null)
                         ) {
                             item(key = "${feed.name}:${account.id}:more", span = { GridItemSpan(maxLineSpan) }) {
-                                when {
-                                    section.loadingMore -> Box(
-                                        Modifier.fillMaxWidth().height(48.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) { LoadingIndicator() }
-                                    section.loadMoreError != null -> Row(
-                                        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            section.loadMoreError,
-                                            Modifier.weight(1f),
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                        TextButton(onClick = { loadMoreFavorites(id) }) { Text("重试") }
-                                    }
-                                    else -> TextButton(
-                                        onClick = { loadMoreFavorites(id) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            if (section.totalRecordCount > 0) {
-                                                "加载更多 · ${section.items.size}/${section.totalRecordCount}"
-                                            } else {
-                                                "加载更多"
-                                            },
-                                        )
-                                    }
-                                }
+                                PagingFooter(
+                                    loading = section.loadingMore,
+                                    error = section.loadMoreError,
+                                    loadedCount = section.items.size,
+                                    totalCount = section.totalRecordCount,
+                                    onRetry = { loadMoreFavorites(id) },
+                                    onLoadMore = { loadMoreFavorites(id) },
+                                )
                             }
                         }
                     }

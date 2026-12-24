@@ -15,6 +15,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.xmlpull.v1.XmlPullParser
@@ -28,6 +29,8 @@ import java.net.SocketTimeoutException
 import java.util.Locale
 import kotlin.math.abs
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal data class DlnaDevice(
     val name: String,
@@ -52,8 +55,12 @@ internal fun shouldRetainDlnaPositionAfterReconnect(connectionWasLost: Boolean, 
 internal fun dlnaSpeedLabel(speed: String): String? {
     val parts = speed.split('/')
     val numerator = parts.firstOrNull()?.toFloatOrNull() ?: return null
-    val denominator = parts.getOrNull(1)?.toFloatOrNull() ?: 1f
-    if (denominator == 0f || parts.size > 2) return null
+    val denominator = when (parts.size) {
+        1 -> 1f
+        2 -> parts[1].toFloatOrNull() ?: return null
+        else -> return null
+    }
+    if (denominator == 0f) return null
     val value = numerator / denominator
     return value.takeIf { it.isFinite() && it > 0f && it <= 8f }
         ?.let { "${String.format(Locale.ROOT, "%.1f", it)}x" }
@@ -78,7 +85,27 @@ internal fun parseDlnaPlaySpeeds(scpd: String): List<String> {
     return (listOf("1") + advertised).distinctBy { dlnaSpeedLabel(it) }
 }
 
+// long：部分接收端会用 HTTP 200 返回 SOAP Fault，不能只按 HTTP 状态把拒绝指令当成成功。
+internal fun dlnaSoapFailure(httpCode: Int, body: String): String? {
+    val fault = Regex("(?is)<(?:[\\w.-]+:)?Fault\\b[^>]*>(.*?)</(?:[\\w.-]+:)?Fault>")
+        .find(body)?.groupValues?.getOrNull(1)
+    if (httpCode in 200..299 && fault == null) return null
+    val code = Regex("(?is)<(?:[\\w.-]+:)?errorCode\\b[^>]*>\\s*(\\d+)\\s*</(?:[\\w.-]+:)?errorCode>")
+        .find(body)?.groupValues?.getOrNull(1)
+    return if (code != null) {
+        "设备未接受指令（UPnP $code）"
+    } else if (fault != null) {
+        "设备未接受指令（SOAP Fault）"
+    } else {
+        "设备未接受指令（HTTP $httpCode）"
+    }
+}
+
 internal fun isDlnaPlayingState(state: String?): Boolean = state == "PLAYING" || state == "TRANSITIONING"
+
+// long：部分电视先报告零秒并返回 Play 应答，只有位置开始递增后 Seek 才会进入已就绪的播放管线。
+internal fun isDlnaResumeReady(state: String?, positionSeconds: Long?): Boolean =
+    state in setOf("PLAYING", "PAUSED_PLAYBACK") && positionSeconds != null && positionSeconds > 0
 
 internal object DlnaCast {
     private const val AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:"
@@ -213,22 +240,30 @@ internal object DlnaCast {
     }
 
     suspend fun seekForResume(device: DlnaDevice, seconds: Long) {
-        val deadline = SystemClock.elapsedRealtime() + 12_000L
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
         var lastFailure: Exception? = null
         var attempt = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             try {
-                if (dlnaPositionMatches(position(device), seconds)) return
-                seek(device, seconds)
-                delay(500)
                 val actual = position(device)
                 if (dlnaPositionMatches(actual, seconds)) return
+                val state = if (actual != null && actual > 0) transportState(device) else null
+                if (!isDlnaResumeReady(state, actual)) {
+                    // long：Emby 恢复或电视刚重连时，先等首帧位置递增，避免把尚未就绪的 Seek 连续丢给接收端。
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    if (remaining > 0) delay(minOf(500L, remaining))
+                    continue
+                }
+                seek(device, seconds)
+                delay(500)
+                val confirmed = position(device)
+                if (dlnaPositionMatches(confirmed, seconds)) return
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 lastFailure = failure
             }
-            // long：电视盒子打开直连文件可能比 SOAP 指令应答慢，短重试窗会把成功续播误报成失败。
+            // long：直连片源恢复和接收端解码器就绪需要额外时间，续播窗覆盖一次真实恢复周期。
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining > 0) delay(minOf(if (attempt++ == 0) 300L else 700L, remaining))
         }
@@ -250,8 +285,13 @@ internal object DlnaCast {
         val parser = parser(send(device, "GetPositionInfo"))
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             if (parser.eventType == XmlPullParser.START_TAG && parser.name == "RelTime") {
-                val chunks = parser.nextText().substringBefore('.').split(':').mapNotNull { it.toLongOrNull() }
-                return chunks.takeIf { it.size == 3 }?.let { (h, m, s) -> h * 3600 + m * 60 + s }
+                val chunks = parser.nextText().substringBefore('.').trim().split(':')
+                if (chunks.size != 3) return null
+                val hours = chunks[0].toLongOrNull() ?: return null
+                val minutes = chunks[1].toLongOrNull() ?: return null
+                val seconds = chunks[2].toLongOrNull() ?: return null
+                if (hours < 0 || minutes !in 0..59 || seconds !in 0..59) return null
+                return hours * 3600 + minutes * 60 + seconds
             }
             parser.next()
         }
@@ -267,16 +307,32 @@ internal object DlnaCast {
     }
 
     private suspend fun send(device: DlnaDevice, action: String, vararg params: Pair<String, String>): String =
-        withContext(Dispatchers.IO) {
+        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
             val args = params.joinToString("") { (key, value) -> "<$key>${escape(value)}</$key>" }
             val envelope = """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="${device.service}"><InstanceID>0</InstanceID>$args</u:$action></s:Body></s:Envelope>"""
             val request = Request.Builder().url(device.controlUrl)
                 .header("SOAPACTION", "\"${device.service}#$action\"")
                 .post(envelope.toRequestBody("text/xml; charset=utf-8".toMediaType())).build()
-            http.newCall(request).execute().use {
-                check(it.isSuccessful) { "设备未接受指令（HTTP ${it.code}）" }
-                it.peekBody(32 * 1024).string()
-            }
+            val call = http.newCall(request)
+            // long：面板关闭、设备切换或父协程取消时要真正中止在途 SOAP 请求，避免旧指令延迟写回状态。
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: Response) {
+                    response.use {
+                        try {
+                            val body = response.peekBody(32 * 1024).string()
+                            dlnaSoapFailure(response.code, body)?.let { failure -> error(failure) }
+                            if (continuation.isActive) continuation.resume(body)
+                        } catch (failure: Throwable) {
+                            if (continuation.isActive) continuation.resumeWithException(failure)
+                        }
+                    }
+                }
+            })
         }
 
     private fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;")
