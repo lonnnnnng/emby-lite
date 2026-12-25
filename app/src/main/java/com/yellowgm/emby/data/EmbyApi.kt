@@ -18,6 +18,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.brotli.BrotliInterceptor
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.EventListener
+import okhttp3.Handshake
+import okhttp3.Protocol
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 
 /**
@@ -99,51 +113,160 @@ class EmbyApi(
         return json.decodeFromString(PublicSystemInfo.serializer(), execute(request, mirrorActiveIdentity = false, forRoute = forRoute))
     }
 
-    /**
-     * Layered connectivity probe for the login screen: DNS, TCP, then an HTTP request,
-     * so a failure reads "DNS 失败" instead of a generic timeout message.
-     */
+    /** long：登录诊断沿用正式 OkHttp 的 DNS、代理、TLS 和 HTTP 路径，避免诊断与登录走两套网络规则。 */
     suspend fun diagnose(serverInput: String): String = withContext(Dispatchers.IO) {
         val base = normalizeBase(serverInput)
         val url = runCatching { base.toHttpUrl() }.getOrNull()
-            ?: return@withContext "地址格式不正确：$serverInput"
+            ?: return@withContext "地址格式不正确，请检查协议、主机名和端口"
         val host = url.host
-        val port = if (url.port > 0) url.port else if (url.isHttps) 443 else 8096
-
         val report = StringBuilder()
-        val dnsStart = System.currentTimeMillis()
-        val addresses = runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull()
-        if (addresses.isNullOrEmpty()) {
-            report.append("DNS 解析失败（$host）")
-            return@withContext report.toString()
-        }
-        report.append("DNS ✓ ${addresses.size} 条记录（${System.currentTimeMillis() - dnsStart}ms）")
-
-        val tcpStart = System.currentTimeMillis()
-        val reachable = runCatching {
-            java.net.Socket().use { socket ->
-                socket.connect(java.net.InetSocketAddress(host, port), 4000)
+        val configuredProxy = selectedProxy(client, url)
+        if (configuredProxy != null) {
+            // long：HTTP/SOCKS 代理可能在代理端解析目标域名，不能因手机本地 DNS 不通就提前判定整条链路失败。
+            report.append("DNS — 检测到 ${configuredProxy.type()} 代理，目标域名可能由代理侧解析")
+        } else {
+            val dnsStart = System.nanoTime()
+            val dns = try {
+                // long：诊断与媒体请求共用 OkHttp DNS，DoH 可用时要如实显示回退结果，不能只测系统 DNS。
+                if (client.dns === SmartDns) {
+                    SmartDns.lookupWithDiagnostics(host)
+                } else {
+                    SmartDns.DiagnosticLookup(client.dns.lookup(host), "OkHttp DNS", wasCached = false, usedDohFallback = false)
+                }
+            } catch (error: Exception) {
+                report.append("DNS ✗ $host：${diagnosticFailure(error)}")
+                return@withContext report.toString()
             }
-            true
-        }.getOrDefault(false)
-        report.append(if (reachable) {
-            "\nTCP ✓ $host:$port（${System.currentTimeMillis() - tcpStart}ms）"
-        } else {
-            "\nTCP ✗ 无法连接 $host:$port（端口不通或被防火墙拦截）"
-        })
-        if (!reachable) return@withContext report.toString()
+            val dnsElapsed = elapsedMs(dnsStart)
+            val addresses = dns.addresses.distinct()
+            if (addresses.isEmpty()) return@withContext "DNS ✗ $host：解析器没有返回地址"
+            val resolver = buildString {
+                append(dns.resolver)
+                if (dns.wasCached) append("（缓存命中）")
+                if (dns.usedDohFallback) append("（系统 DNS 不可用，使用 DoH 回退）")
+            }
+            report.append("DNS ✓ $resolver · ${addresses.size} 个地址（${dnsElapsed}ms）")
+            report.append("\n地址：${addresses.take(MAX_DIAGNOSTIC_ADDRESSES).joinToString { it.hostAddress.orEmpty() }}")
+            if (addresses.size > MAX_DIAGNOSTIC_ADDRESSES) report.append(" 等 ${addresses.size} 个")
+        }
 
-        val httpStart = System.currentTimeMillis()
-        val code = runCatching {
-            client.newCall(Request.Builder().url(base + "/System/Info/Public").get().build())
-                .execute().use { it.code }
-        }.getOrNull()
-        report.append(if (code == 200) {
-            "\nHTTP ✓ /System/Info/Public 200（${System.currentTimeMillis() - httpStart}ms）"
-        } else {
-            "\nHTTP ✗ /System/Info/Public 返回 $code（服务端异常或被网关拦截）"
-        })
+        val trace = DiagnosticConnectionTrace()
+        val diagnosticClient = client.newBuilder()
+            // long：诊断必须看单次真实连接结果，避免重试拦截器掩盖首个失败或让用户等待多轮退避。
+            .connectionPool(ConnectionPool())
+            .callTimeout(DIAGNOSTIC_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .eventListener(trace)
+            .apply { interceptors().removeAll { it is RetryInterceptor } }
+            .build()
+        val publicInfoUrl = url.newBuilder()
+            .encodedPath(url.encodedPath.trimEnd('/') + "/System/Info/Public")
+            .query(null)
+            .fragment(null)
+            .build()
+        val requestStart = System.nanoTime()
+        try {
+            diagnosticClient.newCall(Request.Builder().url(publicInfoUrl).get().build()).execute().use { response ->
+                trace.lines().forEach { report.append("\n").append(it) }
+                if (url.isHttps && !trace.tlsSucceeded() && trace.lines().none { it.startsWith("TLS ⚠") }) {
+                    report.append("\nTLS ✓ HTTPS 握手已完成")
+                }
+                val code = response.code
+                report.append("\n").append(httpStatusMessage(code))
+                    .append("（${elapsedMs(requestStart)}ms）")
+            }
+        } catch (error: Exception) {
+            trace.lines().forEach { report.append("\n").append(it) }
+            if (hasDnsFailure(error)) report.append("\nDNS ✗ 请求路径解析失败")
+            if (url.isHttps && !trace.tlsSucceeded() && trace.lines().none { it.startsWith("TLS ✗") }) {
+                val tlsLine = when {
+                    hasTlsFailure(error) -> "TLS ✗ ${diagnosticFailure(error)}"
+                    trace.lines().any { it.startsWith("TCP ✗") } -> "TLS — TCP 连接未建立"
+                    else -> "TLS — 未能确认握手"
+                }
+                report.append("\n").append(tlsLine)
+            }
+            report.append("\nHTTP ✗ 未取得响应：${diagnosticFailure(error)}")
+        } finally {
+            // long：诊断使用独立连接池，完成后立即释放，避免登录失败检查留下空闲套接字。
+            diagnosticClient.connectionPool.evictAll()
+        }
         report.toString()
+    }
+
+    /** long：读取真实 OkHttp 请求事件，代理环境下也不会把代理端口误判成 Emby 服务端口。 */
+    private class DiagnosticConnectionTrace : EventListener() {
+        private val clock = AtomicLong()
+        private val startedConnections = mutableMapOf<String, Long>()
+        private val events = mutableListOf<String>()
+        private var tlsHandshakeSucceeded = false
+
+        @Synchronized
+        override fun dnsStart(call: Call, domainName: String) {
+            clock.set(System.nanoTime())
+        }
+
+        @Synchronized
+        override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) {
+            events += "DNS 请求路径解析 $domainName · ${inetAddressList.size} 个地址（${elapsedMs(clock.get())}ms）"
+        }
+
+        @Synchronized
+        override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+            val key = connectionKey(inetSocketAddress, proxy)
+            startedConnections[key] = System.nanoTime()
+            events += "TCP 尝试 ${inetSocketAddress.hostString}:${inetSocketAddress.port}（${proxy.type()}）"
+        }
+
+        @Synchronized
+        override fun connectEnd(
+            call: Call,
+            inetSocketAddress: InetSocketAddress,
+            proxy: Proxy,
+            protocol: Protocol?,
+        ) {
+            val key = connectionKey(inetSocketAddress, proxy)
+            val startedAt = startedConnections.remove(key)
+            val elapsed = startedAt?.let { elapsedMs(it) }?.let { " · ${it}ms" }.orEmpty()
+            events += "TCP ✓ ${inetSocketAddress.hostString}:${inetSocketAddress.port}$elapsed"
+        }
+
+        @Synchronized
+        override fun connectFailed(
+            call: Call,
+            inetSocketAddress: InetSocketAddress,
+            proxy: Proxy,
+            protocol: Protocol?,
+            ioe: IOException,
+        ) {
+            startedConnections.remove(connectionKey(inetSocketAddress, proxy))
+            val stage = if (hasTlsFailure(ioe)) "TLS" else "TCP"
+            events += "$stage ✗ ${inetSocketAddress.hostString}:${inetSocketAddress.port}（${diagnosticFailure(ioe)}）"
+        }
+
+        @Synchronized
+        override fun secureConnectStart(call: Call) {
+            clock.set(System.nanoTime())
+        }
+
+        @Synchronized
+        override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+            tlsHandshakeSucceeded = handshake != null
+            events += if (handshake != null) {
+                "TLS ✓ HTTPS 握手完成（${elapsedMs(clock.get())}ms）"
+            } else {
+                "TLS ⚠ HTTPS 连接没有握手信息"
+            }
+        }
+
+        @Synchronized
+        fun lines(): List<String> = events.toList()
+
+        @Synchronized
+        fun tlsSucceeded(): Boolean = tlsHandshakeSucceeded
+
+        private fun connectionKey(address: InetSocketAddress, proxy: Proxy): String =
+            "${address.hostString}:${address.port}:${proxy.type()}"
     }
 
     suspend fun authenticate(
@@ -1274,6 +1397,9 @@ class EmbyApi(
     )
 
     companion object {
+        private const val MAX_DIAGNOSTIC_ADDRESSES = 4
+        private const val DIAGNOSTIC_CALL_TIMEOUT_SECONDS = 12L
+
         /** Default cap when the user has not chosen one: 4K remux friendly. */
         const val MAX_BITRATE: Long = 120_000_000L
 
@@ -1287,6 +1413,45 @@ class EmbyApi(
         const val CLIENT_VERSION = "1.8.2"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val EMPTY_BODY = "{}".toRequestBody(JSON_MEDIA)
+
+        private fun httpStatusMessage(code: Int): String = when (code) {
+            in 200..299 -> "HTTP ✓ Emby 公共接口返回 $code"
+            401, 403 -> "HTTP ✗ 公共接口被要求认证或被网关拒绝（$code）"
+            404 -> "HTTP ✗ 找不到 /System/Info/Public（$code），请检查反向代理路径"
+            in 300..399 -> "HTTP ⚠ 接口仍返回重定向（$code），请核对服务地址"
+            in 500..599 -> "HTTP ✗ Emby 服务或反向代理返回错误（$code）"
+            else -> "HTTP ✗ 公共接口返回 $code"
+        }
+
+        private fun diagnosticFailure(error: Throwable): String {
+            val causes = generateSequence(error) { it.cause }.take(12).toList()
+            return when {
+                causes.any { it is UnknownHostException } -> "DNS 无法解析"
+                causes.any { it is SSLException || it is CertificateException } -> "TLS 握手或证书校验失败"
+                causes.any { it is SocketTimeoutException || it is java.io.InterruptedIOException } -> "连接或响应超时"
+                causes.any { it is java.net.ConnectException } -> "目标端口拒绝连接"
+                causes.any { it is java.net.NoRouteToHostException } -> "没有到目标地址的网络路由"
+                else -> "网络请求失败（${causes.lastOrNull()?.javaClass?.simpleName ?: error.javaClass.simpleName}）"
+            }
+        }
+
+        private fun hasTlsFailure(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.take(12).any { it is SSLException || it is CertificateException }
+
+        private fun hasDnsFailure(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.take(12).any { it is UnknownHostException }
+
+        private fun selectedProxy(client: OkHttpClient, url: HttpUrl): Proxy? {
+            client.proxy?.let { configured -> return configured.takeUnless { it.type() == Proxy.Type.DIRECT } }
+            return runCatching {
+                client.proxySelector.select(url.toUri())
+                    .firstOrNull { it.type() != Proxy.Type.DIRECT }
+                    ?.takeUnless { it.type() == Proxy.Type.DIRECT }
+            }.getOrNull()
+        }
+
+        private fun elapsedMs(startedAtNanos: Long): Long =
+            ((System.nanoTime() - startedAtNanos).coerceAtLeast(0) / 1_000_000L)
 
         /**
          * Accepts "ip:port", "http://host:8096" or a URL with trailing slashes.

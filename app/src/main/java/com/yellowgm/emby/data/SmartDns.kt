@@ -18,7 +18,21 @@ object SmartDns : Dns {
     private const val CACHE_TTL_MS = 5 * 60_000L
     private const val SYSTEM_FAIL_MEMO_MS = 120_000L
 
-    private data class CacheEntry(val addresses: List<InetAddress>, val at: Long)
+    internal data class DiagnosticLookup(
+        val addresses: List<InetAddress>,
+        val resolver: String,
+        val wasCached: Boolean,
+        val usedDohFallback: Boolean,
+    )
+
+    private data class CacheEntry(
+        val addresses: List<InetAddress>,
+        val at: Long,
+        val resolver: String,
+        val usedDohFallback: Boolean,
+    )
+
+    private data class DohEndpoint(val name: String, val urlTemplate: String)
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private val systemFailedUntil = ConcurrentHashMap<String, Long>()
@@ -31,41 +45,62 @@ object SmartDns : Dns {
     }
 
     private val endpoints = listOf(
-        "https://dns.alidns.com/resolve?name=%s&type=A",
-        "https://cloudflare-dns.com/dns-query?name=%s&type=A",
+        DohEndpoint("阿里 DNS over HTTPS", "https://dns.alidns.com/resolve?name=%s&type=A"),
+        DohEndpoint("Cloudflare DNS over HTTPS", "https://cloudflare-dns.com/dns-query?name=%s&type=A"),
     )
 
-    override fun lookup(hostname: String): List<InetAddress> {
+    override fun lookup(hostname: String): List<InetAddress> = lookupWithDiagnostics(hostname).addresses
+
+    /** long：登录诊断复用正式 DNS 结果，并区分系统解析、DoH 回退及缓存命中。 */
+    internal fun lookupWithDiagnostics(hostname: String): DiagnosticLookup {
         cache[hostname]?.let { entry ->
-            if (System.currentTimeMillis() - entry.at < CACHE_TTL_MS) return entry.addresses
+            if (System.currentTimeMillis() - entry.at < CACHE_TTL_MS) {
+                return DiagnosticLookup(
+                    addresses = entry.addresses,
+                    resolver = entry.resolver,
+                    wasCached = true,
+                    usedDohFallback = entry.usedDohFallback,
+                )
+            }
         }
 
         val systemSkip = systemFailedUntil[hostname]?.let { it > System.currentTimeMillis() } == true
         if (!systemSkip) {
             runCatching { InetAddress.getAllByName(hostname) }
                 .onSuccess { found ->
-                    remember(hostname, found.toList())
-                    return found.toList()
+                    val addresses = found.toList()
+                    remember(hostname, addresses, "系统 DNS", usedDohFallback = false)
+                    return DiagnosticLookup(
+                        addresses = addresses,
+                        resolver = "系统 DNS",
+                        wasCached = false,
+                        usedDohFallback = false,
+                    )
                 }
                 .onFailure { systemFailedUntil[hostname] = System.currentTimeMillis() + SYSTEM_FAIL_MEMO_MS }
         }
 
         val viaDoh = resolveWithDoh(hostname)
-        if (viaDoh.isNotEmpty()) {
-            remember(hostname, viaDoh)
-            return viaDoh
+        if (viaDoh != null) {
+            remember(hostname, viaDoh.second, viaDoh.first, usedDohFallback = true)
+            return DiagnosticLookup(
+                addresses = viaDoh.second,
+                resolver = viaDoh.first,
+                wasCached = false,
+                usedDohFallback = true,
+            )
         }
-        throw UnknownHostException("无法解析 $hostname")
+        throw UnknownHostException("系统 DNS 与 DNS over HTTPS 均无法解析 $hostname")
     }
 
-    private fun remember(hostname: String, addresses: List<InetAddress>) {
-        cache[hostname] = CacheEntry(addresses, System.currentTimeMillis())
-        systemFailedUntil.remove(hostname)
+    private fun remember(hostname: String, addresses: List<InetAddress>, resolver: String, usedDohFallback: Boolean) {
+        cache[hostname] = CacheEntry(addresses, System.currentTimeMillis(), resolver, usedDohFallback)
+        if (!usedDohFallback) systemFailedUntil.remove(hostname)
     }
 
-    private fun resolveWithDoh(hostname: String): List<InetAddress> {
-        for (template in endpoints) {
-            val url = template.format(hostname)
+    private fun resolveWithDoh(hostname: String): Pair<String, List<InetAddress>>? {
+        for (endpoint in endpoints) {
+            val url = endpoint.urlTemplate.format(hostname)
             val request = Request.Builder().url(url).header("Accept", "application/dns-json").build()
             runCatching {
                 dohClient.newCall(request).execute().use { response ->
@@ -73,9 +108,9 @@ object SmartDns : Dns {
                     val body = response.body?.string().orEmpty()
                     parseAnswers(body)
                 }
-            }.onSuccess { found -> if (found.isNotEmpty()) return found }
+            }.onSuccess { found -> if (found.isNotEmpty()) return endpoint.name to found }
         }
-        return emptyList()
+        return null
     }
 
     /** Extracts A records from the JSON DoH answer (data field holds the IPv4 string). */
