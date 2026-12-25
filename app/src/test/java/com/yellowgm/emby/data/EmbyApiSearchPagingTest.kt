@@ -93,6 +93,49 @@ class EmbyApiSearchPagingTest {
     }
 
     @Test
+    fun studioAndTagFiltersAreCombinedAcrossLibraryPages() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(pageBody((1..2).map { "movie-$it" }, total = 3)))
+        server.enqueue(MockResponse().setBody(pageBody(listOf("movie-3"), total = 3)))
+        server.start()
+        val api = EmbyApi(OkHttpClient(), Json, httpLog = { _, _ -> })
+        val session = Session(server.url("/").toString(), "user-1", "Test", "token-1", "device-1")
+        val facets = LibraryFacets(studioIds = setOf("studio-b", "studio-a"), tags = setOf("tag-2", "tag-1"))
+
+        try {
+            val first = kotlinx.coroutines.runBlocking {
+                api.items(
+                    session, "library-1", "Movie", startIndex = 0, limit = 2,
+                    recursive = true, filters = "IsUnplayed", facets = facets,
+                )
+            }
+            val second = kotlinx.coroutines.runBlocking {
+                api.items(
+                    session, "library-1", "Movie", startIndex = 2, limit = 2,
+                    recursive = true, filters = "IsUnplayed", facets = facets,
+                )
+            }
+            val requests = listOf(server.takeRequest(), server.takeRequest())
+
+            assertEquals(3, first.totalRecordCount)
+            assertEquals(3, second.totalRecordCount)
+            assertEquals("studio-a|studio-b", requests[0].requestUrl?.queryParameter("StudioIds"))
+            assertEquals("tag-1|tag-2", requests[0].requestUrl?.queryParameter("Tags"))
+            assertEquals("0", requests[0].requestUrl?.queryParameter("StartIndex"))
+            assertEquals("2", requests[1].requestUrl?.queryParameter("StartIndex"))
+            for (request in requests) {
+                assertEquals("library-1", request.requestUrl?.queryParameter("ParentId"))
+                assertEquals("true", request.requestUrl?.queryParameter("Recursive"))
+                assertEquals("IsUnplayed", request.requestUrl?.queryParameter("Filters"))
+                assertEquals("studio-a|studio-b", request.requestUrl?.queryParameter("StudioIds"))
+                assertEquals("tag-1|tag-2", request.requestUrl?.queryParameter("Tags"))
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun searchUrlIncludesStartIndexAndLimit() {
         val api = EmbyApi(OkHttpClient(), Json)
         val session = Session(

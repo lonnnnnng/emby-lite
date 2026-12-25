@@ -284,6 +284,26 @@ class LibraryViewModel(
                     responseSize = result.items.size,
                     keptExistingTail = refreshedItems?.keptExistingTail == true,
                 )
+                val effectiveTotal = libraryPageTotalAfterResponse(
+                    previousTotal = _state.value.total,
+                    responseOffset = responseOffset,
+                    responseSize = result.items.size,
+                    responseTotal = result.totalRecordCount,
+                )
+                val hasMore = if (reset) {
+                    libraryRefreshHasMore(
+                        refreshedPageSize = result.items.size,
+                        refreshedTotal = effectiveTotal,
+                        keptExistingTail = refreshedItems?.keptExistingTail == true,
+                        retainedPageCursor = startIndex,
+                        previousCanLoadMore = _state.value.canLoadMore,
+                        pageSize = EmbyRepository.PAGE_SIZE,
+                    )
+                } else {
+                    libraryPageHasMore(
+                        responseOffset, result.items.size, effectiveTotal, EmbyRepository.PAGE_SIZE,
+                    )
+                }
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -292,19 +312,15 @@ class LibraryViewModel(
                     refreshError = null,
                     loadMoreError = null,
                     items = merged,
-                    total = result.totalRecordCount,
-                    canLoadMore = libraryPageHasMore(
-                        responseOffset, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
-                    ),
+                    total = effectiveTotal,
+                    canLoadMore = hasMore,
                     pageCursor = startIndex,
                 )
                 levelCache[level] = CachedLevel(
                     items = merged,
-                    total = result.totalRecordCount,
+                    total = effectiveTotal,
                     startIndex = startIndex,
-                    canLoadMore = libraryPageHasMore(
-                        responseOffset, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
-                    ),
+                    canLoadMore = hasMore,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -347,17 +363,23 @@ class LibraryViewModel(
             val keepTail = samePage && current.total == result.totalRecordCount
             val merged = if (keepTail) result.items + current.items.drop(result.items.size) else result.items
             if (!keepTail) startIndex = result.items.size
+            val hasMore = libraryRefreshHasMore(
+                refreshedPageSize = result.items.size,
+                refreshedTotal = result.totalRecordCount,
+                keptExistingTail = keepTail,
+                retainedPageCursor = startIndex,
+                previousCanLoadMore = current.canLoadMore,
+                pageSize = EmbyRepository.PAGE_SIZE,
+            )
             _state.value = current.copy(
                 items = merged,
                 total = result.totalRecordCount,
-                canLoadMore = libraryPageHasMore(
-                    0, result.items.size, result.totalRecordCount, EmbyRepository.PAGE_SIZE,
-                ),
+                canLoadMore = hasMore,
                 pageCursor = startIndex,
                 loading = false,
                 refreshing = false,
             )
-            levelCache[level] = CachedLevel(merged, result.totalRecordCount, startIndex, _state.value.canLoadMore)
+            levelCache[level] = CachedLevel(merged, result.totalRecordCount, startIndex, hasMore)
         }
     }
 

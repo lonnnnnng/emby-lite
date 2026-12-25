@@ -67,4 +67,47 @@ class LibraryRefreshTest {
         assertFalse(libraryPageHasMore(0, 99, 0, 100))
         assertFalse(libraryPageHasMore(100, 100, 100, 100))
     }
+
+    @Test
+    fun refreshUsesRetainedCursorWhenLoadedTailIsPreserved() {
+        assertFalse(libraryRefreshHasMore(
+            refreshedPageSize = 100,
+            refreshedTotal = 101,
+            keptExistingTail = true,
+            retainedPageCursor = 101,
+            previousCanLoadMore = true,
+            pageSize = 100,
+        ))
+        assertTrue(libraryRefreshHasMore(
+            refreshedPageSize = 100,
+            refreshedTotal = 101,
+            keptExistingTail = true,
+            retainedPageCursor = 100,
+            previousCanLoadMore = true,
+            pageSize = 100,
+        ))
+    }
+
+    @Test
+    fun refreshWithoutTotalKeepsPreviousPaginationStateOnlyWhenTailIsPreserved() {
+        assertFalse(libraryRefreshHasMore(100, 0, true, 100, false, 100))
+        assertTrue(libraryRefreshHasMore(100, 0, true, 100, true, 100))
+        assertTrue(libraryRefreshHasMore(100, 0, false, 100, false, 100))
+    }
+
+    @Test
+    fun emptyLaterPageCannotErasePreviouslyKnownTotal() {
+        assertEquals(101, libraryPageTotalAfterResponse(
+            previousTotal = 101,
+            responseOffset = 101,
+            responseSize = 0,
+            responseTotal = 0,
+        ))
+        assertEquals(0, libraryPageTotalAfterResponse(
+            previousTotal = 101,
+            responseOffset = 0,
+            responseSize = 0,
+            responseTotal = 0,
+        ))
+    }
 }

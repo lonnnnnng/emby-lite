@@ -39,3 +39,29 @@ internal fun libraryPageHasMore(offset: Int, responseSize: Int, total: Int, page
     val next = offset + responseSize
     return if (total > 0) next < total else responseSize >= pageSize
 }
+
+// long：刷新若保留了旧尾页，下一页游标已经越过首屏；按该游标和新总数判断，避免重复请求空页。
+internal fun libraryRefreshHasMore(
+    refreshedPageSize: Int,
+    refreshedTotal: Int,
+    keptExistingTail: Boolean,
+    retainedPageCursor: Int,
+    previousCanLoadMore: Boolean,
+    pageSize: Int = 100,
+): Boolean = when {
+    !keptExistingTail -> libraryPageHasMore(0, refreshedPageSize, refreshedTotal, pageSize)
+    refreshedTotal > 0 -> retainedPageCursor < refreshedTotal
+    else -> previousCanLoadMore
+}
+
+// long：后续空页的缺失总数不能抹掉首屏已确认的数量，第一页真正为空时仍显示空结果。
+internal fun libraryPageTotalAfterResponse(
+    previousTotal: Int,
+    responseOffset: Int,
+    responseSize: Int,
+    responseTotal: Int,
+): Int = if (responseOffset > 0 && responseSize == 0 && responseTotal <= 0 && previousTotal > 0) {
+    previousTotal
+} else {
+    responseTotal
+}
