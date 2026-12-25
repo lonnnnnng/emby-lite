@@ -31,8 +31,8 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 64
-        versionName = "1.35.9"
+        versionCode = 65
+        versionName = "1.35.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testBuildType = "release"
         testProguardFile("proguard-test-rules.pro")
@@ -100,6 +100,7 @@ dependencies {
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media)
 
     implementation(libs.okhttp)
     implementation(libs.okhttp.brotli)

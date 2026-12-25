@@ -80,6 +80,9 @@ private data class BrowseUiState(
     val nextUp: List<EmbyItem> = emptyList(),
     val nextUpLoading: Boolean = false,
     val nextUpError: String? = null,
+    val boxSets: List<EmbyItem> = emptyList(),
+    val boxSetsLoading: Boolean = false,
+    val boxSetsError: String? = null,
     val layout: EmbyRepository.HomeLayout = EmbyRepository.HomeLayout(),
     val libraries: List<EmbyItem> = emptyList(),
 )
@@ -464,10 +467,40 @@ fun BrowseScreen(
             }
         }
 
+        LaunchedEffect(homeRequest, state.layout.showLatest) {
+            if (server == null || !state.layout.showLatest) {
+                vm.state = vm.state.copy(boxSetsLoading = false)
+                return@LaunchedEffect
+            }
+            vm.state = vm.state.copy(boxSetsLoading = true, boxSetsError = null)
+            val result = optionalMedia {
+                repository.items(
+                    parentId = null,
+                    includeItemTypes = "BoxSet",
+                    startIndex = 0,
+                    limit = 20,
+                    recursive = true,
+                    session = server,
+                    onCachedResult = { cached ->
+                        // long：首页先显示已缓存合集，网络结果稍后替换，避免合集区域在冷启动时空白跳动。
+                        vm.state = vm.state.copy(boxSets = cached.items, boxSetsError = null)
+                    },
+                ).items
+            }
+            currentCoroutineContext().ensureActive()
+            val current = vm.state
+            vm.state = current.copy(
+                boxSets = if (result.error == null) result.items else current.boxSets,
+                boxSetsLoading = false,
+                boxSetsError = result.error,
+            )
+        }
+
         val immersive = featured.isNotEmpty()
         val hasVisibleHomeContent = state.libraries.isNotEmpty() || featured.isNotEmpty() ||
             (state.layout.showResume && state.resume.isNotEmpty()) ||
-            (state.layout.showNextUp && state.nextUp.isNotEmpty())
+            (state.layout.showNextUp && state.nextUp.isNotEmpty()) ||
+            (state.layout.showLatest && state.boxSets.isNotEmpty())
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Box(Modifier.fillMaxSize().background(backdrop.brush)) {
@@ -585,9 +618,63 @@ fun BrowseScreen(
                                     onOpenDetail = onOpenDetail,
                                 )
                             }
+                            if (state.boxSets.isNotEmpty() || state.boxSetsLoading || state.boxSetsError != null) {
+                                item(key = "boxset-preview") {
+                                    val boxSetLibrary = state.libraries.firstOrNull {
+                                        it.collectionType.equals("boxsets", ignoreCase = true)
+                                    }
+                                    val openAllBoxSets = boxSetLibrary?.let { library ->
+                                        { onOpenLibrary(library.id, library.name, library.collectionType.orEmpty()) }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        HomeHeading("合集", onClick = openAllBoxSets)
+                                        if (state.boxSets.isNotEmpty()) {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                items(state.boxSets, key = { it.id }) { boxSet ->
+                                                    PosterCard(
+                                                        boxSet,
+                                                        repository.posterUrl(boxSet),
+                                                        { onOpenDetail(boxSet) },
+                                                        width = 116.dp * media.posterSizeMultiplier,
+                                                        catalog = true,
+                                                        showRating = media.showPosterRating,
+                                                        hideUnplayedCount = media.hideUnplayedCount,
+                                                    )
+                                                }
+                                            }
+                                        } else if (state.boxSetsLoading) {
+                                            val posterWidth = 116.dp * media.posterSizeMultiplier
+                                            val density = LocalDensity.current
+                                            val titleLineHeight = with(density) {
+                                                MaterialTheme.typography.bodyMedium.lineHeight.toDp()
+                                            }
+                                            val subtitleLineHeight = with(density) {
+                                                MaterialTheme.typography.labelSmall.lineHeight.toDp()
+                                            }
+                                            LibraryPreviewSkeleton(
+                                                posterWidth,
+                                                posterWidth / .68f + 7.dp + titleLineHeight * 2 + subtitleLineHeight,
+                                                titleLineHeight,
+                                            )
+                                        } else {
+                                            FeedStatus(
+                                                loading = false,
+                                                error = state.boxSetsError,
+                                                onRetry = { vm.refresh++ },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (error == null && featured.isEmpty() && !hasResume && !hasNext && !state.layout.showLibraries &&
-                            (!state.layout.showLatest || homeLibraries.all { vm.previewItems(it.id)?.isEmpty() == true })
+                            (!state.layout.showLatest || (
+                                homeLibraries.all { vm.previewItems(it.id)?.isEmpty() == true } &&
+                                    state.boxSets.isEmpty() && !state.boxSetsLoading
+                                ))
                         ) {
                             item { EmptyState("首页暂无可显示的内容") }
                         }

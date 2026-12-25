@@ -21,6 +21,8 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -41,17 +43,44 @@ import java.net.URL
 
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var sessionPlayer: EpisodeNavigationPlayer? = null
     private var currentHandle: PlaybackHandle? = null
     private var currentPlayer: ExoPlayer? = null
     private var currentCacheLease: PlaybackStreamCache.Lease? = null
     private var clearCacheOnPlaybackEnd = false
     private var backgroundPlaybackRequested = false
     private var backgroundAudioOnly = false
+    private var nextEpisodeAvailable = false
+    private var nextEpisodeAction: (() -> Unit)? = null
     private var ownsForegroundNotification = false
     private val notificationHandler = Handler(Looper.getMainLooper())
     private var notificationArtworkUrl: String? = null
     private var notificationArtwork: Bitmap? = null
     private var notificationArtworkLoading = false
+    private inner class EpisodeNavigationPlayer(player: Player) : ForwardingPlayer(player) {
+        private fun canMoveToNextEpisode(): Boolean = nextEpisodeAvailable && nextEpisodeAction != null
+
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon()
+                .addIf(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, canMoveToNextEpisode())
+                .build()
+
+        override fun hasNextMediaItem(): Boolean = canMoveToNextEpisode()
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun next() {
+            moveToNextEpisode()
+        }
+
+        override fun seekToNextMediaItem() {
+            moveToNextEpisode()
+        }
+
+        private fun moveToNextEpisode() {
+            if (canMoveToNextEpisode()) nextEpisodeAction?.invoke()
+        }
+    }
+
     private val notificationTick = object : Runnable {
         override fun run() {
             syncBackgroundForeground()
@@ -218,9 +247,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun ensureMediaSession(player: ExoPlayer) {
+        val navigablePlayer = EpisodeNavigationPlayer(player)
+        sessionPlayer = navigablePlayer
         val current = session
         if (current != null) {
-            current.player = player
+            current.player = navigablePlayer
             return
         }
         // long：锁屏和蓝牙控制只有开关启用时才注册系统会话，关闭后不留下旧 session。
@@ -229,7 +260,30 @@ class PlaybackService : MediaSessionService() {
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val activity = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, player).setSessionActivity(activity).build().also(::addSession)
+        session = MediaSession.Builder(this, navigablePlayer)
+            .setSessionActivity(activity)
+            .build()
+            .also(::addSession)
+    }
+
+    internal fun setNextEpisodeAction(action: (() -> Unit)?) {
+        nextEpisodeAction = action
+        updateNextEpisodeControl()
+    }
+
+    internal fun setNextEpisodeAvailable(available: Boolean) {
+        nextEpisodeAvailable = available
+        updateNextEpisodeControl()
+    }
+
+    private fun updateNextEpisodeControl() {
+        currentPlayer?.let { player ->
+            // long：用新的转发播放器发布 next 命令能力变化，让系统媒体卡片及时刷新第三个按钮。
+            sessionPlayer = EpisodeNavigationPlayer(player)
+            session?.player = sessionPlayer!!
+        }
+        // long：MediaSession 关闭时通知由本服务维护，队列状态变化后也要同步增删下一集操作。
+        syncBackgroundForeground()
     }
 
     private fun releaseMediaSession() {
@@ -238,6 +292,7 @@ class PlaybackService : MediaSessionService() {
             it.release()
         }
         session = null
+        sessionPlayer = null
     }
 
     private fun syncBackgroundForeground() {
@@ -276,11 +331,17 @@ class PlaybackService : MediaSessionService() {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(shouldKeepAlive)
                 .setOnlyAlertOnce(true)
+                .setStyle(androidx.media.app.NotificationCompat.MediaStyle().setShowActionsInCompactView(0, 1, 2))
                 .addAction(android.R.drawable.ic_media_rew, "快退", serviceAction(ACTION_REWIND))
                 .addAction(
                     if (player.playWhenReady) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                     if (player.playWhenReady) "暂停" else "播放", serviceAction(ACTION_PLAY_PAUSE),
                 )
+                .apply {
+                    if (nextEpisodeAvailable && nextEpisodeAction != null) {
+                        addAction(android.R.drawable.ic_media_next, "下一集", serviceAction(ACTION_NEXT_EPISODE))
+                    }
+                }
                 .addAction(android.R.drawable.ic_media_ff, "快进", serviceAction(ACTION_FORWARD))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", serviceAction(ACTION_STOP))
                 .apply {
@@ -362,6 +423,7 @@ class PlaybackService : MediaSessionService() {
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> currentPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
             ACTION_REWIND -> currentPlayer?.seekBack()
+            ACTION_NEXT_EPISODE -> if (nextEpisodeAvailable) nextEpisodeAction?.invoke()
             ACTION_FORWARD -> currentPlayer?.seekForward()
             ACTION_STOP -> close()
         }
@@ -414,6 +476,7 @@ class PlaybackService : MediaSessionService() {
         private const val MEDIA_SESSION_NOTIFICATION_ID = 1001
         private const val ACTION_PLAY_PAUSE = "com.yellowgm.emby.action.PLAY_PAUSE"
         private const val ACTION_REWIND = "com.yellowgm.emby.action.REWIND"
+        private const val ACTION_NEXT_EPISODE = "com.yellowgm.emby.action.NEXT_EPISODE"
         private const val ACTION_FORWARD = "com.yellowgm.emby.action.FORWARD"
         private const val ACTION_STOP = "com.yellowgm.emby.action.STOP"
 

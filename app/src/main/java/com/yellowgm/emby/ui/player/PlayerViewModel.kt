@@ -173,6 +173,8 @@ internal class PlayerViewModel(
             if (stopped) return
             service = (binder as PlaybackService.PlayerBinding).service
             service?.setMediaSessionEnabled(repository.playbackPrefs.value.controls.mediaSessionEnabled)
+            service?.setNextEpisodeAction { moveEpisode(forward = true) }
+            service?.setNextEpisodeAvailable(_state.value.canPlayNextEpisode)
             openPending()
         }
 
@@ -358,7 +360,21 @@ internal class PlayerViewModel(
     }
 
     private fun loadEpisodeQueue(detail: EmbyItem, session: Session) {
-        val seriesId = detail.seriesId?.takeIf { it.isNotBlank() && detail.type == "Episode" } ?: return
+        val seriesId = detail.seriesId?.takeIf { it.isNotBlank() && detail.type == "Episode" } ?: run {
+            episodeQueueJob?.cancel()
+            episodeQueueJob = null
+            episodeQueue = null
+            episodeQueueSeriesId = null
+            episodeQueueSession = null
+            service?.setNextEpisodeAvailable(false)
+            _state.value = _state.value.copy(
+                episodeQueue = emptyList(),
+                episodeQueueLoading = false,
+                canPlayPreviousEpisode = false,
+                canPlayNextEpisode = false,
+            )
+            return
+        }
         episodeQueueJob?.cancel()
         if (seriesId != episodeQueueSeriesId || !samePlaybackIdentity(session, episodeQueueSession)) {
             playlistJob?.cancel()
@@ -371,18 +387,21 @@ internal class PlayerViewModel(
         val queue = episodeQueue ?: return
         _state.value = _state.value.copy(episodeQueue = listOf(detail),
             canPlayPreviousEpisode = false, canPlayNextEpisode = false, episodeQueueError = null)
+        service?.setNextEpisodeAvailable(false)
         episodeQueueJob = viewModelScope.launch {
             try {
                 val loaded = queue.snapshot(detail)
                 if (queue === episodeQueue && detail.id == itemId && !stopped) {
                     _state.value = _state.value.copy(episodeQueue = loaded.episodes,
                         canPlayPreviousEpisode = loaded.canGoBack, canPlayNextEpisode = loaded.canGoForward)
+                    service?.setNextEpisodeAvailable(loaded.canGoForward)
                     advanceIfEnded()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (queue === episodeQueue && detail.id == itemId && !stopped) {
+                    service?.setNextEpisodeAvailable(false)
                     _state.value = _state.value.copy(episodeQueueError = failure.userMessage())
                 }
             }
@@ -783,6 +802,7 @@ internal class PlayerViewModel(
         playbackLoop?.cancel()
         playbackLoop = null
         cancelPreload()
+        service?.setNextEpisodeAvailable(false)
         val handle = _state.value.handle
         if (handle != null) service?.close(handle)
         activeCache?.discard()
@@ -794,6 +814,8 @@ internal class PlayerViewModel(
     fun stopPlayback() {
         if (stopped) return
         stopped = true
+        service?.setNextEpisodeAction(null)
+        service?.setNextEpisodeAvailable(false)
         resolveRequestId += 1
         resolveJob?.cancel()
         episodeQueueJob?.cancel()
