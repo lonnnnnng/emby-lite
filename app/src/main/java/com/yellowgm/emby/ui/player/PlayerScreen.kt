@@ -121,6 +121,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import android.net.Uri
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -231,19 +234,65 @@ internal fun PlayerScreen(
     val currentExitPlayback by rememberUpdatedState(exitPlayback)
     DisposableEffect(lifecycle, vm, host) {
         var pipExit: Job? = null
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) {
-                if (event == Lifecycle.Event.ON_START) pipExit?.cancel()
-                vm.setForeground(event == Lifecycle.Event.ON_START, host?.isInPictureInPictureMode == true)
+        var unlockRetry: Job? = null
+        fun screenLocked(): Boolean = appContext.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !appContext.getSystemService(android.os.PowerManager::class.java).isInteractive
+        fun restoreVideoAfterUnlock() {
+            unlockRetry?.cancel()
+            unlockRetry = scope.launch {
+                repeat(12) {
+                    delay(250)
+                    val unlocked = !screenLocked()
+                    val visible = host?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
+                    if (unlocked && visible) {
+                        // long：部分 ROM 先恢复 Activity、稍后才解除 Keyguard，延迟重查才能重新启用视频轨。
+                        vm.setForeground(true, host.isInPictureInPictureMode, locked = false)
+                        return@launch
+                    }
+                }
             }
         }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME ||
+                event == Lifecycle.Event.ON_STOP
+            ) {
+                val visible = event != Lifecycle.Event.ON_STOP
+                if (visible) pipExit?.cancel()
+                vm.setForeground(visible, host?.isInPictureInPictureMode == true, screenLocked())
+                if (event == Lifecycle.Event.ON_RESUME) restoreVideoAfterUnlock()
+            }
+        }
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> vm.setForeground(false, false, locked = true)
+                    Intent.ACTION_USER_PRESENT -> {
+                        // long：部分 Android ROM 锁屏只发屏幕广播而不重建 Activity，解锁后显式恢复视频轨。
+                        restoreVideoAfterUnlock()
+                    }
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            appContext,
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         val pipObserver = Consumer<PictureInPictureModeChangedInfo> { info ->
             pipExit?.cancel()
+            vm.setForeground(host?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true,
+                info.isInPictureInPictureMode, screenLocked())
             if (!info.isInPictureInPictureMode && host != null) {
                 // long：展开和关闭小窗都会回调退出，等待前台生命周期恢复后再判断用户是否关闭了播放。
                 pipExit = scope.launch {
                     delay(800)
-                    if (!host.isInPictureInPictureMode && !host.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    // long：系统锁屏会隐藏小窗，只有亮屏主动关闭才退出播放页，熄屏按锁屏偏好继续或暂停。
+                    if (shouldCloseAfterPictureInPicture(host.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                            host.isInPictureInPictureMode, screenLocked())) {
                         currentExitPlayback()
                     }
                 }
@@ -253,8 +302,10 @@ internal fun PlayerScreen(
         host?.addOnPictureInPictureModeChangedListener(pipObserver)
         onDispose {
             pipExit?.cancel()
+            unlockRetry?.cancel()
             host?.removeOnPictureInPictureModeChangedListener(pipObserver)
             lifecycle.removeObserver(lifecycleObserver)
+            appContext.unregisterReceiver(screenReceiver)
         }
     }
 
@@ -1520,11 +1571,19 @@ internal fun formatSpeed(tenths: Int): String = "${tenths / 10}.${tenths % 10}x"
 internal fun buildMediaItem(
     plan: PlaybackPlan,
     subtitleConfiguration: MediaItem.SubtitleConfiguration? = null,
+    artworkUri: Uri? = null,
+    seriesTitle: String? = null,
 ): MediaItem {
     val builder = MediaItem.Builder()
         .setMediaId(plan.itemId)
         .setUri(plan.url)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(plan.title).build())
+        .setMediaMetadata(
+            MediaMetadata.Builder().setTitle(plan.title).setDisplayTitle(plan.title)
+                .setAlbumTitle(seriesTitle ?: "Emby Lite")
+                .setArtist(seriesTitle ?: "正在播放").apply {
+                    artworkUri?.let(::setArtworkUri)
+                }.build(),
+        )
     subtitleConfiguration?.let { builder.setSubtitleConfigurations(listOf(it)) }
     return builder.build()
 }
@@ -1582,7 +1641,8 @@ private fun reloadSubtitleSource(
 ) {
     val position = player.currentPosition
     val wasPlaying = player.playWhenReady
-    player.setMediaItem(buildMediaItem(plan, subtitleConfiguration))
+    // long：切换外挂字幕时保留已补全的封面和集名，避免系统锁屏卡片退回只有片名的状态。
+    player.setMediaItem(buildMediaItem(plan, subtitleConfiguration).buildUpon().setMediaMetadata(player.mediaMetadata).build())
     player.seekTo(position)
     player.prepare()
     player.playWhenReady = wasPlaying

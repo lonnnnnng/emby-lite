@@ -211,6 +211,7 @@ class SessionStoreSecurityTest {
         assertEquals(PlayerControlPreferences(), old.controls)
         assertTrue(old.controls.mediaSessionEnabled)
         assertFalse(old.controls.backgroundAudioOnly)
+        assertTrue(old.controls.continueOnLockScreen)
         assertEquals(PlayerOptions(), old.options)
         val updated = old.copy(
             orientationMode = PlaybackOrientation.FULL_SENSOR.id,

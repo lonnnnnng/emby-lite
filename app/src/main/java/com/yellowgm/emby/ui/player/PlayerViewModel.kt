@@ -53,12 +53,16 @@ internal fun backgroundPlaybackMode(
     foreground: Boolean,
     inPictureInPicture: Boolean,
     controls: PlayerControlPreferences,
+    screenLocked: Boolean = false,
 ): BackgroundPlaybackMode = when {
-    foreground || inPictureInPicture -> BackgroundPlaybackMode.FOREGROUND
-    controls.backgroundAudioOnly -> BackgroundPlaybackMode.AUDIO_ONLY
+    !screenLocked && (foreground || inPictureInPicture) -> BackgroundPlaybackMode.FOREGROUND
+    controls.backgroundAudioOnly || (screenLocked && controls.continueOnLockScreen) -> BackgroundPlaybackMode.AUDIO_ONLY
     controls.backgroundPlayback -> BackgroundPlaybackMode.VIDEO
     else -> BackgroundPlaybackMode.PAUSE
 }
+
+internal fun shouldCloseAfterPictureInPicture(visible: Boolean, inPictureInPicture: Boolean, screenLocked: Boolean): Boolean =
+    !visible && !inPictureInPicture && !screenLocked
 
 internal fun shouldAutomaticallyEnterPictureInPicture(
     controls: PlayerControlPreferences,
@@ -127,6 +131,7 @@ internal class PlayerViewModel(
     private var service: PlaybackService? = null
     private var bound = false
     private var foreground = true
+    private var screenLocked = false
     private var manualAudioOnly = false
     private var backgroundAudioOnlyActive = false
     private var stopped = false
@@ -457,10 +462,11 @@ internal class PlayerViewModel(
     fun thumbnailUrl(handle: PlaybackHandle, frame: ThumbnailFrame): String =
         repository.thumbnailUrl(requireNotNull(handle.session), handle.plan, frame)
 
-    fun setForeground(visible: Boolean, inPictureInPicture: Boolean) {
-        foreground = visible || inPictureInPicture
+    fun setForeground(visible: Boolean, inPictureInPicture: Boolean, locked: Boolean = false) {
+        screenLocked = locked
+        foreground = !locked && (visible || inPictureInPicture)
         val controls = repository.playbackPrefs.value.controls
-        val mode = backgroundPlaybackMode(visible, inPictureInPicture, controls)
+        val mode = backgroundPlaybackMode(visible, inPictureInPicture, controls, locked)
         backgroundAudioOnlyActive = mode == BackgroundPlaybackMode.AUDIO_ONLY
         val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
         _state.value.player?.let { player ->
@@ -552,7 +558,7 @@ internal class PlayerViewModel(
         val wasPlaying = previous?.playWhenReady
         val speed = previous?.playbackParameters?.speed
         val playbackOptions = repository.playbackPrefs.value.options
-        val backgroundMode = backgroundPlaybackMode(foreground, false, repository.playbackPrefs.value.controls)
+        val backgroundMode = backgroundPlaybackMode(foreground, false, repository.playbackPrefs.value.controls, screenLocked)
         backgroundAudioOnlyActive = backgroundMode == BackgroundPlaybackMode.AUDIO_ONLY
         val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
         val player = try {
@@ -566,6 +572,8 @@ internal class PlayerViewModel(
                 playbackOptions,
                 change?.localSubtitle,
                 mediaSessionEnabled = repository.playbackPrefs.value.controls.mediaSessionEnabled,
+                artworkUrl = _state.value.mediaItem?.let { repository.posterUrl(it, maxHeight = 300) },
+                seriesTitle = _state.value.mediaItem?.seriesName,
             )
         } catch (error: RuntimeException) {
             prepared.discard()
@@ -621,7 +629,8 @@ internal class PlayerViewModel(
                     if (handle.plan.isOffline) reportProgress(handle, player)
                     else advanceIfEnded()
                 }
-                if (state == Player.STATE_IDLE && player.playerError == null && startedHandleId == handle.id) {
+                // long：通知的停止也可能发生在首次缓冲期间，同样需要结束服务端会话并释放播放器。
+                if (state == Player.STATE_IDLE && player.playerError == null) {
                     viewModelScope.launch {
                         yield()
                         if (_state.value.handle === handle && player.playbackState == Player.STATE_IDLE && player.playerError == null) {

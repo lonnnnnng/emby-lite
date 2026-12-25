@@ -50,4 +50,26 @@ class BackgroundPlaybackModeTest {
         assertEquals(true, shouldAutomaticallyEnterPictureInPicture(controls.copy(backgroundAudioOnly = false), playing = true, inPictureInPicture = false))
         assertEquals(false, shouldAutomaticallyEnterPictureInPicture(controls.copy(backgroundAudioOnly = false), playing = false, inPictureInPicture = false))
     }
+
+    @Test
+    fun lockScreenContinuesPlaybackIndependentlyFromReturnToHomePreference() {
+        assertEquals(BackgroundPlaybackMode.AUDIO_ONLY,
+            backgroundPlaybackMode(false, false, PlayerControlPreferences(continueOnLockScreen = true), true))
+        assertEquals(BackgroundPlaybackMode.PAUSE,
+            backgroundPlaybackMode(false, false, PlayerControlPreferences(continueOnLockScreen = false), true))
+    }
+
+    @Test
+    fun lockScreenDoesNotClosePictureInPicturePlayback() {
+        assertEquals(false, shouldCloseAfterPictureInPicture(false, false, true))
+        assertEquals(true, shouldCloseAfterPictureInPicture(false, false, false))
+    }
+
+    @Test
+    fun unlockingReturnsToForegroundVideoMode() {
+        val controls = PlayerControlPreferences(continueOnLockScreen = true)
+
+        assertEquals(BackgroundPlaybackMode.AUDIO_ONLY, backgroundPlaybackMode(false, false, controls, screenLocked = true))
+        assertEquals(BackgroundPlaybackMode.FOREGROUND, backgroundPlaybackMode(true, false, controls, screenLocked = false))
+    }
 }

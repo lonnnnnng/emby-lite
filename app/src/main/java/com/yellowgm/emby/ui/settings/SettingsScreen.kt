@@ -3,6 +3,8 @@ package com.yellowgm.emby.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -431,6 +433,32 @@ private fun InteractionOptions(repository: EmbyRepository) {
             "离开应用后继续播放声音并关闭视频画面") { enabled ->
             // long：独立开关只覆盖运行时后台行为，关闭时保留用户原先的返回桌面偏好。
             update { it.copy(backgroundAudioOnly = enabled) }
+        }
+        HillsDivider()
+        HillsToggleRow("锁屏后台继续播放", controls.continueOnLockScreen,
+            "熄灭屏幕后保持播放，锁屏媒体卡片仍可控制") { enabled ->
+            update { it.copy(continueOnLockScreen = enabled) }
+        }
+        HillsDivider()
+        SettingsLink(Icons.Outlined.BatteryChargingFull, "省电策略",
+            "打开系统电池优化设置，为本应用选择不受限制") {
+            val power = context.getSystemService(PowerManager::class.java)
+            val intent = if (power?.isIgnoringBatteryOptimizations(context.packageName) == true) {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            } else {
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(
+                    "package:${context.packageName}".toUri(),
+                )
+            }
+            runCatching { context.startActivity(intent) }
+                .onFailure { Toast.makeText(context, "系统不允许打开省电策略设置", Toast.LENGTH_SHORT).show() }
+        }
+        HillsDivider()
+        SettingsLink(Icons.Outlined.NotificationsActive, "通知设置", "管理播放通知和锁屏媒体卡片") {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            runCatching { context.startActivity(intent) }
+                .onFailure { Toast.makeText(context, "系统不允许打开通知设置", Toast.LENGTH_SHORT).show() }
         }
     }
     HillsSectionTitle("长按倍速")

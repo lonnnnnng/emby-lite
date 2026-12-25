@@ -3,6 +3,7 @@
 package com.yellowgm.emby.ui.player
 
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,9 +11,14 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.content.Intent
+import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
@@ -23,6 +29,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.yellowgm.emby.MainActivity
@@ -30,6 +37,7 @@ import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.PlayerOptions
 import com.yellowgm.emby.data.Session
 import okhttp3.OkHttpClient
+import java.net.URL
 
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
@@ -40,7 +48,39 @@ class PlaybackService : MediaSessionService() {
     private var backgroundPlaybackRequested = false
     private var backgroundAudioOnly = false
     private var ownsForegroundNotification = false
+    private val notificationHandler = Handler(Looper.getMainLooper())
+    private var notificationArtworkUrl: String? = null
+    private var notificationArtwork: Bitmap? = null
+    private var notificationArtworkLoading = false
+    private val notificationTick = object : Runnable {
+        override fun run() {
+            syncBackgroundForeground()
+            if (currentPlayer?.playWhenReady == true && session == null) {
+                notificationHandler.postDelayed(this, 1_000L)
+            }
+        }
+    }
     private val binding = PlayerBinding()
+
+    override fun onCreate() {
+        super.onCreate()
+        // long：明确媒体卡片的锁屏可见级别，避免系统把播放会话按私密通知策略隐藏。
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(
+                MEDIA_SESSION_CHANNEL,
+                getString(com.yellowgm.emby.R.string.media_playback_channel),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply { lockscreenVisibility = Notification.VISIBILITY_PUBLIC },
+        )
+        // long：统一系统锁屏与状态栏的媒体卡片样式，避免 Media3 默认频道名称和图标过于通用。
+        val provider = DefaultMediaNotificationProvider.Builder(this)
+                .setNotificationId(MEDIA_SESSION_NOTIFICATION_ID)
+                .setChannelId(MEDIA_SESSION_CHANNEL)
+                .setChannelName(com.yellowgm.emby.R.string.media_playback_channel)
+                .build()
+                .apply { setSmallIcon(android.R.drawable.ic_media_play) }
+        setMediaNotificationProvider(provider)
+    }
 
     internal inner class PlayerBinding : Binder() {
         val service: PlaybackService get() = this@PlaybackService
@@ -60,6 +100,8 @@ class PlaybackService : MediaSessionService() {
         options: PlayerOptions,
         localSubtitle: androidx.media3.common.MediaItem.SubtitleConfiguration? = null,
         mediaSessionEnabled: Boolean = true,
+        artworkUrl: String? = null,
+        seriesTitle: String? = null,
     ): ExoPlayer {
         val plan = handle.plan
         val activityManager = getSystemService(ActivityManager::class.java)
@@ -117,7 +159,7 @@ class PlaybackService : MediaSessionService() {
                     )
                     it.setMediaItem(buildMediaItem(plan, localSubtitle ?: plan.defaultSubtitleIndex?.let { index ->
                         initialSubtitleConfiguration(plan, index)
-                    }))
+                    }, artworkUrl?.let(Uri::parse), seriesTitle))
                     if (plan.startPositionMs > 0) it.seekTo(plan.startPositionMs)
                 }
         } catch (failure: Throwable) {
@@ -134,10 +176,20 @@ class PlaybackService : MediaSessionService() {
         currentHandle = handle
         currentCacheLease = cacheLease
         clearCacheOnPlaybackEnd = options.clearDiskCacheOnPlaybackEnd
+        if (!mediaSessionEnabled && artworkUrl != notificationArtworkUrl) {
+            notificationArtworkUrl = artworkUrl
+            notificationArtwork = null
+            loadNotificationArtwork(artworkUrl)
+        }
         // long：无 MediaSession 时后台播放也要由应用自己的 mediaPlayback 前台通知托住服务进程。
         player.addListener(object : androidx.media3.common.Player.Listener {
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncBackgroundForeground()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                notificationHandler.removeCallbacks(notificationTick)
+                syncBackgroundForeground()
+                if (playWhenReady && session == null) notificationHandler.postDelayed(notificationTick, 1_000L)
+            }
             override fun onPlaybackStateChanged(playbackState: Int) = syncBackgroundForeground()
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = syncBackgroundForeground()
         })
         syncBackgroundForeground()
         if (previousPlayer != null) {
@@ -191,16 +243,18 @@ class PlaybackService : MediaSessionService() {
     private fun syncBackgroundForeground() {
         val player = currentPlayer
         val shouldKeepAlive = backgroundPlaybackRequested && player?.playWhenReady == true &&
-            player.playbackState != androidx.media3.common.Player.STATE_ENDED
-        if (session != null || !shouldKeepAlive) {
-            stopOwnForegroundNotification()
+            player.playbackState != androidx.media3.common.Player.STATE_ENDED &&
+            player.playbackState != androidx.media3.common.Player.STATE_IDLE
+        if (session != null || player == null) {
+            removeOwnNotification()
             return
         }
         try {
             val notifications = getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 notifications.createNotificationChannel(
-                    NotificationChannel(BACKGROUND_CHANNEL, "后台播放", NotificationManager.IMPORTANCE_LOW),
+                    NotificationChannel(BACKGROUND_CHANNEL, "后台播放", NotificationManager.IMPORTANCE_LOW)
+                        .apply { lockscreenVisibility = Notification.VISIBILITY_PUBLIC },
                 )
             }
             val launch = Intent(this, MainActivity::class.java)
@@ -208,21 +262,49 @@ class PlaybackService : MediaSessionService() {
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val activity = PendingIntent.getActivity(this, BACKGROUND_NOTIFICATION_ID, launch, PendingIntent.FLAG_IMMUTABLE)
+            val title = player.currentMediaItem?.mediaMetadata?.displayTitle
+                ?: player.currentMediaItem?.mediaMetadata?.title
+                ?: "Emby Lite"
             val notification = NotificationCompat.Builder(this, BACKGROUND_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Emby Lite")
-                .setContentText(if (backgroundAudioOnly) "后台仅音频播放" else "正在后台播放")
+                .setContentTitle(title)
+                .setContentText(player.currentMediaItem?.mediaMetadata?.artist
+                    ?: if (backgroundAudioOnly) "后台仅音频播放" else "正在播放")
+                .setLargeIcon(notificationArtwork)
                 .setContentIntent(activity)
                 .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setOngoing(true)
+                .setOngoing(shouldKeepAlive)
                 .setOnlyAlertOnce(true)
+                .addAction(android.R.drawable.ic_media_rew, "快退", serviceAction(ACTION_REWIND))
+                .addAction(
+                    if (player.playWhenReady) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    if (player.playWhenReady) "暂停" else "播放", serviceAction(ACTION_PLAY_PAUSE),
+                )
+                .addAction(android.R.drawable.ic_media_ff, "快进", serviceAction(ACTION_FORWARD))
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", serviceAction(ACTION_STOP))
+                .apply {
+                    if (player.duration > 0) setProgress(player.duration.toInt(), player.currentPosition.toInt(), false)
+                }
                 .build()
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             } else 0
-            ServiceCompat.startForeground(this, BACKGROUND_NOTIFICATION_ID, notification, type)
-            ownsForegroundNotification = true
+            if (shouldKeepAlive) {
+                if (ownsForegroundNotification) {
+                    getSystemService(NotificationManager::class.java).notify(BACKGROUND_NOTIFICATION_ID, notification)
+                } else {
+                    ServiceCompat.startForeground(this, BACKGROUND_NOTIFICATION_ID, notification, type)
+                    ownsForegroundNotification = true
+                }
+            } else if (ownsForegroundNotification) {
+                // long：暂停时保留锁屏/状态栏卡片和恢复按钮，但释放前台服务占用。
+                getSystemService(NotificationManager::class.java).notify(BACKGROUND_NOTIFICATION_ID, notification)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                ownsForegroundNotification = false
+            } else {
+                getSystemService(NotificationManager::class.java).notify(BACKGROUND_NOTIFICATION_ID, notification)
+            }
         } catch (_: IllegalStateException) {
             // long：系统拒绝后台提升时不终止当前音频管线，前台返回后仍可继续控制或停止播放。
         } catch (_: SecurityException) {
@@ -231,9 +313,60 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun stopOwnForegroundNotification() {
-        if (!ownsForegroundNotification) return
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        ownsForegroundNotification = false
+        if (ownsForegroundNotification) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            ownsForegroundNotification = false
+        }
+        getSystemService(NotificationManager::class.java).cancel(BACKGROUND_NOTIFICATION_ID)
+    }
+
+    private fun removeOwnNotification() {
+        notificationHandler.removeCallbacks(notificationTick)
+        stopOwnForegroundNotification()
+        getSystemService(NotificationManager::class.java).cancel(BACKGROUND_NOTIFICATION_ID)
+    }
+
+    private fun loadNotificationArtwork(artworkUrl: String?) {
+        if (artworkUrl.isNullOrBlank() || notificationArtworkLoading) return
+        notificationArtworkLoading = true
+        Thread {
+            val bitmap = runCatching {
+                URL(artworkUrl).openStream().buffered().use { stream ->
+                    stream.mark(8 * 1024 * 1024)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                    stream.reset()
+                    val sample = maxOf(bounds.outWidth / 512, bounds.outHeight / 512, 1)
+                    BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            }.getOrNull()
+            notificationHandler.post {
+                notificationArtworkLoading = false
+                if (notificationArtworkUrl == artworkUrl && bitmap != null) {
+                    notificationArtwork = bitmap
+                    syncBackgroundForeground()
+                }
+            }
+        }.apply { name = "EmbyNotificationArtwork"; isDaemon = true }.start()
+    }
+
+    private fun serviceAction(action: String): PendingIntent = PendingIntent.getService(
+        this,
+        action.hashCode(),
+        Intent(this, PlaybackService::class.java).setAction(action),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_PLAY_PAUSE -> currentPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
+            ACTION_REWIND -> currentPlayer?.seekBack()
+            ACTION_FORWARD -> currentPlayer?.seekForward()
+            ACTION_STOP -> close()
+        }
+        syncBackgroundForeground()
+        return START_NOT_STICKY
     }
 
     internal fun close(handle: PlaybackHandle? = currentHandle) {
@@ -250,6 +383,10 @@ class PlaybackService : MediaSessionService() {
         stopOwnForegroundNotification()
         backgroundPlaybackRequested = false
         backgroundAudioOnly = false
+        notificationHandler.removeCallbacks(notificationTick)
+        notificationArtworkUrl = null
+        notificationArtwork = null
+        notificationArtworkLoading = false
         handle.finish(player.currentPosition)
         player.release()
         PlaybackStreamCache.release(this, cacheLease, clearOnPlaybackEnd = shouldClearCache)
@@ -265,13 +402,20 @@ class PlaybackService : MediaSessionService() {
         close()
         releaseMediaSession()
         stopOwnForegroundNotification()
+        notificationHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     companion object {
         private const val BIND_PLAYER = "com.yellowgm.emby.BIND_PLAYBACK_PLAYER"
-        private const val BACKGROUND_CHANNEL = "player_background_playback"
+        private const val BACKGROUND_CHANNEL = "player_background_playback_v2"
         private const val BACKGROUND_NOTIFICATION_ID = 31
+        private const val MEDIA_SESSION_CHANNEL = "emby_media_playback_v2"
+        private const val MEDIA_SESSION_NOTIFICATION_ID = 1001
+        private const val ACTION_PLAY_PAUSE = "com.yellowgm.emby.action.PLAY_PAUSE"
+        private const val ACTION_REWIND = "com.yellowgm.emby.action.REWIND"
+        private const val ACTION_FORWARD = "com.yellowgm.emby.action.FORWARD"
+        private const val ACTION_STOP = "com.yellowgm.emby.action.STOP"
 
         internal fun bindingIntent(context: Context) = Intent(context, PlaybackService::class.java).setAction(BIND_PLAYER)
     }
