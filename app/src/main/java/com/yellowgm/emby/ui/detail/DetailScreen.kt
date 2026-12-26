@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -117,6 +118,7 @@ import com.yellowgm.emby.ui.common.LoadingState
 import com.yellowgm.emby.ui.common.artworkBackdrop
 import com.yellowgm.emby.ui.common.ArtworkPageBackground
 import com.yellowgm.emby.ui.theme.BackgroundStyle
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import com.yellowgm.emby.ui.theme.LocalAppearance
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yellowgm.emby.ui.common.formatRuntime
@@ -1020,8 +1022,7 @@ private fun DetailContent(
 private fun DetailHeading(title: String) {
     Text(
         title, Modifier.padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 8.dp),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
+        style = AppTextStyles.sectionTitle,
         color = MaterialTheme.colorScheme.onBackground,
     )
 }
@@ -1117,7 +1118,7 @@ private fun DetailActions(
         listOf(metadata, item.genres).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
                 parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                style = AppTextStyles.mediaSpecification,
                 color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
@@ -1126,7 +1127,7 @@ private fun DetailActions(
             Text(
                 specs.joinToString(" · "),
                 Modifier.padding(vertical = 1.dp).heightIn(min = 24.dp),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                style = AppTextStyles.mediaSpecification,
                 color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -1137,7 +1138,7 @@ private fun DetailActions(
             sourceSpecificationsLoading && specs.isEmpty() -> SpecificationSkeleton()
             sourceSpecificationsUnavailable && source == null -> Text(
                 "暂时无法读取片源规格", Modifier.padding(vertical = 1.dp).heightIn(min = 24.dp),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                style = AppTextStyles.supporting, color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
@@ -1264,7 +1265,7 @@ private fun DetailActions(
                 ) { expanded = !expanded }.padding(top = 12.dp, bottom = 6.dp),
                 maxLines = if (expanded) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis, color = colors.onSurface.copy(alpha = 0.88f),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                style = AppTextStyles.longBody,
                 onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
             )
         }
@@ -1337,7 +1338,7 @@ private fun SeasonSelector(
         }
         if (count != null) Text(
             "(共${count}集)",
-            style = MaterialTheme.typography.labelSmall,
+            style = AppTextStyles.metadata,
             color = colors.onSurfaceVariant,
         )
         if (episodesAvailable) {
@@ -1476,7 +1477,13 @@ private fun EpisodeDetailGrid(
         val availableWidth = maxWidth - 32.dp
         val columns = ((availableWidth + spacing) / (minimumCardWidth + spacing)).toInt().coerceAtLeast(1)
         val rows = (episodes.size + columns - 1) / columns
-        val rowHeight = 184.dp
+        val cardWidth = (availableWidth - spacing * (columns - 1).coerceAtLeast(0)) / columns
+        val posterHeight = cardWidth * 3f / 4f
+        val textHeight = with(LocalDensity.current) {
+            AppTextStyles.cardTitle.lineHeight.toDp() + AppTextStyles.metadata.lineHeight.toDp() * 3
+        }
+        // long：梗概固定最多三行，按系统字体缩放计算网格行高，既保留默认紧凑度也避免大字被固定卡片裁切。
+        val rowHeight = maxOf(184.dp, posterHeight + textHeight + 18.dp)
         val gridHeight = rowHeight * rows + spacing * (rows - 1).coerceAtLeast(0)
         val viewportHeight = gridHeight.coerceAtMost(480.dp)
         LaunchedEffect(episodes, selectedEpisodeId) {
@@ -1498,6 +1505,7 @@ private fun EpisodeDetailGrid(
                     item = episode,
                     repository = repository,
                     selected = episode.id == selectedEpisodeId,
+                    rowHeight = rowHeight,
                     onClick = { onSelectEpisode(episode) },
                     onOverviewClick = { onShowEpisodeOverview(episode) },
                 )
@@ -1511,12 +1519,13 @@ private fun EpisodeDetailCard(
     item: EmbyItem,
     repository: EmbyRepository,
     selected: Boolean,
+    rowHeight: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     onOverviewClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().height(184.dp).clickable(
+        Modifier.fillMaxWidth().heightIn(min = rowHeight).clickable(
             role = androidx.compose.ui.semantics.Role.Button,
             onClickLabel = "选择 ${item.indexNumber?.let { "第 ${it} 集 " }.orEmpty()}${item.name}",
             onClick = onClick,
@@ -1546,7 +1555,7 @@ private fun EpisodeDetailCard(
         Text(
             listOfNotNull(item.indexNumber?.toString(), item.name).joinToString(". "),
             Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
+            style = AppTextStyles.cardTitle,
             color = if (selected) colors.primary else colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1559,7 +1568,7 @@ private fun EpisodeDetailCard(
                     onClickLabel = "查看第 ${item.indexNumber?.let { "$it 集" } ?: ""}剧情",
                     onClick = onOverviewClick,
                 ),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                style = AppTextStyles.metadata,
                 color = colors.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -1710,7 +1719,7 @@ private fun EpisodeCard(
         }
         Text(
             listOfNotNull(item.indexNumber?.let { "$it." }, item.name).joinToString(""),
-            modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 5.dp), style = AppTextStyles.cardTitle,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         item.overview?.takeIf(String::isNotBlank)?.let { overview ->
@@ -1721,7 +1730,7 @@ private fun EpisodeCard(
                     onClickLabel = "查看第 ${item.indexNumber?.let { "$it 集" } ?: ""}剧情",
                     onClick = onOverviewClick,
                 ),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                style = AppTextStyles.metadata,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -1762,7 +1771,7 @@ private fun EpisodeOverviewSheet(item: EmbyItem, repository: EmbyRepository, onD
                         append(item.name)
                     },
                     Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = AppTextStyles.sectionTitle,
                     color = colors.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1772,7 +1781,7 @@ private fun EpisodeOverviewSheet(item: EmbyItem, repository: EmbyRepository, onD
                 Text(
                     overview,
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    style = AppTextStyles.longBody,
                     color = colors.onSurface,
                 )
             }
@@ -1815,7 +1824,7 @@ private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.name,
-                style = MaterialTheme.typography.bodyLarge,
+                style = AppTextStyles.cardTitle,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

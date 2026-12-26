@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.NavBackStackEntry
@@ -78,6 +77,7 @@ import com.yellowgm.emby.ui.favorites.FavoritesScreen
 import com.yellowgm.emby.ui.search.SearchScreen
 import com.yellowgm.emby.ui.login.LoginScreen
 import com.yellowgm.emby.ui.player.PlayerScreen
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import com.yellowgm.emby.ui.theme.PlayerTheme
 import com.yellowgm.emby.ui.theme.LocalAppearance
 import com.yellowgm.emby.ui.theme.PageTransition
@@ -616,7 +616,7 @@ private fun BoxScope.RootTabBar(activeRoute: String?, onSelect: (String) -> Unit
                         )
                     }
                     Spacer(Modifier.height(3.dp))
-                    Text(label, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp,
+                    Text(label, style = AppTextStyles.navigationLabel,
                         color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

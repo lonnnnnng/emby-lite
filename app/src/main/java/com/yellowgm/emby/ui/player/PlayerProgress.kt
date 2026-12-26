@@ -22,18 +22,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.ui.theme.AppTextStyles
 
 @Composable
 internal fun PlayerProgressHud(
@@ -49,6 +49,8 @@ internal fun PlayerProgressHud(
     onPreview: (Float?) -> Unit,
     onSeek: (Float) -> Boolean,
 ) {
+    // long：系统字体放大时，左右计时列按比例增宽，避免长视频时间被压缩进度轨道或截掉。
+    val timeColumnWidth = 48.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.8f)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -56,9 +58,7 @@ internal fun PlayerProgressHud(
         androidx.compose.material3.Text(
             text = playbackTitle,
             color = PlayerHudColors.primary,
-            fontSize = 13.sp,
-            lineHeight = 17.sp,
-            fontWeight = FontWeight.Medium,
+            style = AppTextStyles.playerTitle,
             modifier = Modifier
                 .weight(1f)
                 .then(gestureSafety.control())
@@ -71,7 +71,7 @@ internal fun PlayerProgressHud(
             androidx.compose.material3.Text(
                 text = transcodeLabel,
                 color = PlayerHudColors.secondary,
-                fontSize = 10.sp,
+                style = AppTextStyles.badge,
                 maxLines = 1,
             )
         }
@@ -100,9 +100,8 @@ internal fun PlayerProgressHud(
         androidx.compose.material3.Text(
             text = formatClock(seekPreview ?: positionMs),
             color = PlayerHudColors.primary,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            modifier = Modifier.width(48.dp),
+            style = AppTextStyles.playerTime,
+            modifier = Modifier.width(timeColumnWidth),
         )
         SeekTrack(
             progress = seekProgress,
@@ -115,9 +114,8 @@ internal fun PlayerProgressHud(
         androidx.compose.material3.Text(
             text = formatClock(durationMs),
             color = PlayerHudColors.secondary,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            modifier = Modifier.width(48.dp),
+            style = AppTextStyles.playerTime,
+            modifier = Modifier.width(timeColumnWidth),
             textAlign = TextAlign.End,
         )
     }

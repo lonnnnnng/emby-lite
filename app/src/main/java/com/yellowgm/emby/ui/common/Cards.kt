@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.EmbyItem
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlin.math.absoluteValue
 
 private val artPalettes = listOf(
@@ -214,7 +215,7 @@ fun PosterCard(
         Spacer(Modifier.height(7.dp))
         Text(
             text = item.name,
-            style = MaterialTheme.typography.bodyMedium,
+            style = AppTextStyles.cardTitle,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -273,7 +274,7 @@ internal fun WatchCard(item: EmbyItem, imageUrl: String?, onOpenDetail: () -> Un
         }
         Text(
             item.seriesName?.takeIf { it.isNotBlank() } ?: item.name, Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+            style = AppTextStyles.cardTitle, color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         val subtitle = if (item.seriesName.isNullOrBlank()) {
@@ -304,7 +305,7 @@ fun SectionHeader(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = AppTextStyles.sectionTitle,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (actionLabel != null && onAction != null) {
@@ -345,7 +346,7 @@ fun ErrorState(message: String, onRetry: () -> Unit, modifier: Modifier = Modifi
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AppTextStyles.supporting,
                 color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp),
@@ -361,7 +362,7 @@ fun EmptyState(text: String, modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodyMedium,
+            style = AppTextStyles.supporting,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )

@@ -383,7 +383,12 @@ fun AggregateScreen(
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
                                     failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            "加载失败",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                         TextButton(onClick = {
                                             group.accounts.forEach { retrySection(SectionKey(it.id, Feed.LIBRARIES)) }
                                         }) { Text("重试") }
@@ -439,7 +444,12 @@ fun AggregateScreen(
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 when {
                                     section?.failed == true -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("加载失败", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            "加载失败",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                         TextButton(onClick = { retrySection(id) }) { Text("重试") }
                                     }
                                     else -> Text(

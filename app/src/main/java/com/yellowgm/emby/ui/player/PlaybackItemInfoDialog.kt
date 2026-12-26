@@ -31,16 +31,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.data.PersonInfo
 import com.yellowgm.emby.ui.common.LoadingArtwork
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import java.util.Locale
 
 private val PlaybackInfoSurface = Color(0xFF191C22)
@@ -113,9 +112,7 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                             Text(
                                 text = playbackInfoTitle(item),
                                 color = PlaybackInfoPrimary,
-                                fontSize = 16.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = AppTextStyles.sectionTitle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -124,7 +121,7 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                                 Text(
                                     label,
                                     color = PlaybackInfoSecondary,
-                                    fontSize = 12.sp,
+                                    style = AppTextStyles.metadata,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -149,9 +146,9 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                                     tint = PlaybackInfoAccent,
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Text(String.format(Locale.US, "%.1f", rating), color = PlaybackInfoSecondary, fontSize = 11.sp)
+                                Text(String.format(Locale.US, "%.1f", rating), color = PlaybackInfoSecondary, style = AppTextStyles.metadata)
                             }
-                            date?.let { Text(it, color = PlaybackInfoSecondary, fontSize = 11.sp) }
+                            date?.let { Text(it, color = PlaybackInfoSecondary, style = AppTextStyles.metadata) }
                         }
                     }
 
@@ -159,16 +156,15 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                     Text(
                         text = item.overview?.takeIf(String::isNotBlank) ?: "暂无剧情简介",
                         color = PlaybackInfoPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
+                        style = AppTextStyles.longBody,
                     )
 
                     val actors = playbackInfoActors(item)
                     Spacer(Modifier.height(14.dp))
-                    Text("演职人员", color = PlaybackInfoPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("演职人员", color = PlaybackInfoPrimary, style = AppTextStyles.sectionTitle)
                     Spacer(Modifier.height(8.dp))
                     if (actors.isEmpty()) {
-                        Text("暂无演职人员信息", color = PlaybackInfoSecondary, fontSize = 12.sp)
+                        Text("暂无演职人员信息", color = PlaybackInfoSecondary, style = AppTextStyles.metadata)
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -206,8 +202,7 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                                     Text(
                                         person.name.orEmpty(),
                                         color = PlaybackInfoPrimary,
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
+                                        style = AppTextStyles.personName,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -215,9 +210,8 @@ internal fun PlaybackItemInfoDialog(item: EmbyItem, repository: EmbyRepository, 
                                         Text(
                                             role,
                                             color = PlaybackInfoSecondary,
-                                            fontSize = 10.sp,
-                                            lineHeight = 12.sp,
-                                            maxLines = 1,
+                                            style = AppTextStyles.badge,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }

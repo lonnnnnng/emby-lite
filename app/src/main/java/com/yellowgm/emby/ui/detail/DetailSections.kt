@@ -50,7 +50,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
@@ -58,6 +57,7 @@ import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.MediaStream
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.common.PosterCard
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -182,7 +182,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, sources: List<
         Column(Modifier.fillMaxWidth().padding(horizontal = sectionGutter)) {
             Text(
                 listOfNotNull(target.name, target.episodeLabel).joinToString(" "),
-                style = MaterialTheme.typography.titleSmall,
+                style = AppTextStyles.cardTitle,
                 color = colors.onBackground,
             )
         }
@@ -196,7 +196,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, sources: List<
             ) {
                 Text(
                     source.versionLabel(sourceIndex),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = AppTextStyles.cardTitle,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onBackground,
                 )
@@ -211,7 +211,7 @@ internal fun DetailMediaSection(item: EmbyItem, target: EmbyItem, sources: List<
                     },
                 ).joinToString(" · ")
                 if (summary.isNotBlank()) {
-                    Text(summary, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    Text(summary, style = AppTextStyles.metadata, color = colors.onSurfaceVariant)
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     // long：窄屏仍给长字段留出一整张卡的宽度，横滑可以查看当前版本的全部轨道。
@@ -261,8 +261,7 @@ private fun DetailSectionHeading(title: String) {
     Text(
         title,
         Modifier.padding(start = sectionGutter, end = sectionGutter, top = 15.dp),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
+        style = AppTextStyles.sectionTitle,
         color = MaterialTheme.colorScheme.onBackground,
     )
 }
@@ -313,7 +312,7 @@ private fun MediaTrackCard(title: String, stream: MediaStream?, source: MediaSou
                     else -> Icons.Outlined.Info
                 }
                 Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = ink)
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(title, Modifier.weight(1f), style = AppTextStyles.controlLabel)
                 if (stream?.isDefault == true) {
                     Row(
                         modifier = Modifier
@@ -333,7 +332,7 @@ private fun MediaTrackCard(title: String, stream: MediaStream?, source: MediaSou
                         withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(field.label); append("  ") }
                         append(field.value.orEmpty())
                     },
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 15.sp),
+                    style = AppTextStyles.metadata,
                 )
             }
         }

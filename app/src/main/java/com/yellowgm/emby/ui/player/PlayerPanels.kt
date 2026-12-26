@@ -36,16 +36,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.ui.common.formatClock
 import com.yellowgm.emby.ui.common.progressFraction
+import com.yellowgm.emby.ui.theme.AppTextStyles
 
 private val menuColor = Color(0xE820242B)
 private val highlight = Color.White.copy(alpha = .10f)
@@ -100,7 +99,7 @@ internal fun MenuChoice(title: String, selected: Boolean, enabled: Boolean = tru
             if (selected) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = PlayerHudColors.primary)
         }
         Spacer(Modifier.width(6.dp))
-        Text(title, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        Text(title, style = AppTextStyles.controlLabel, maxLines = 3, overflow = TextOverflow.Ellipsis,
             color = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(.48f))
     }
 }
@@ -116,7 +115,7 @@ internal fun TrackMenuChoice(title: String, selected: Boolean, enabled: Boolean 
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2,
+        Text(title, Modifier.weight(1f), style = AppTextStyles.playerSecondary, maxLines = 2,
             overflow = TextOverflow.Ellipsis, color = color)
     }
 }
@@ -141,9 +140,9 @@ internal fun MenuAction(
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { icon(tint) }
         Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = tint, fontSize = 13.sp, lineHeight = 17.sp)
-            if (subtitle != null) Text(subtitle, color = PlayerHudColors.secondary, fontSize = 11.sp,
-                lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = tint, style = AppTextStyles.controlLabel)
+            if (subtitle != null) Text(subtitle, color = PlayerHudColors.secondary, style = AppTextStyles.metadata,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (next) ChevronGlyph(Modifier.size(16.dp), tint)
         else if (active) Icon(Icons.Filled.Check, "已开启", Modifier.size(16.dp), tint)
@@ -157,7 +156,7 @@ internal fun MenuBack(title: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回上一级", Modifier.size(16.dp), PlayerHudColors.primary)
         Spacer(Modifier.width(8.dp))
-        Text(title, color = PlayerHudColors.primary, fontSize = 13.sp)
+        Text(title, color = PlayerHudColors.primary, style = AppTextStyles.controlLabel)
     }
 }
 
@@ -178,7 +177,7 @@ internal fun PlayerDrawer(
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 8.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = PlayerHudColors.primary, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            Text(title, color = PlayerHudColors.primary, style = AppTextStyles.pageTitle,
                 modifier = Modifier.weight(1f))
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.Close, "关闭$title", Modifier.size(20.dp), tint = PlayerHudColors.secondary)
@@ -253,9 +252,10 @@ internal fun EpisodeQueuePanel(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(queueTitle(episode), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                                    lineHeight = 18.sp, color = PlayerHudColors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (duration > 0) Text(formatClock(duration), fontSize = 12.sp, color = PlayerHudColors.secondary)
+                                Text(queueTitle(episode), style = AppTextStyles.cardTitle,
+                                    color = PlayerHudColors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (duration > 0) Text(formatClock(duration), style = AppTextStyles.playerTime,
+                                    color = PlayerHudColors.secondary)
                             }
                         }
                     }

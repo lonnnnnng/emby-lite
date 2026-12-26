@@ -25,9 +25,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.yellowgm.emby.ui.theme.AppTextStyles
 
 @Composable
 internal fun HillsTopBar(
@@ -46,8 +46,7 @@ internal fun HillsTopBar(
             }
             Spacer(Modifier.width(4.dp))
         }
-        Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp,
-            lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = AppTextStyles.pageTitle)
         actions()
     }
 }
@@ -66,7 +65,7 @@ internal fun HillsChevron() {
 @Composable
 internal fun HillsSectionTitle(text: String) {
     Text(text, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp).semantics { heading() },
-        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        style = AppTextStyles.sectionTitle, color = MaterialTheme.colorScheme.onSurface)
 }
 
 @Composable

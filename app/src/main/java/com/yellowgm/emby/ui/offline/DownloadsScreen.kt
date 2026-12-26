@@ -212,9 +212,17 @@ internal fun DownloadsScreen(
                         Icon(painterResource(R.drawable.ic_offline_download), null, Modifier.size(32.dp),
                             tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(10.dp))
-                        Text(loadError ?: if (completeTab) "暂无已完成的下载" else "暂无下载任务")
+                        Text(
+                            loadError ?: if (completeTab) "暂无已完成的下载" else "暂无下载任务",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         if (ready && !completeTab) {
-                            Text("可从影片或单集详情添加下载", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "可从影片或单集详情添加下载",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }

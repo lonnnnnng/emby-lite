@@ -28,7 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlinx.coroutines.delay
 import java.util.Date
 import java.util.Locale
@@ -121,7 +121,7 @@ internal fun PlayerStatusBar(
 private fun StatusText(text: String, modifier: Modifier = Modifier) {
     Text(
         text, modifier, color = PlayerHudColors.primary,
-        fontSize = 11.sp, lineHeight = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+        style = AppTextStyles.diagnostic, fontFamily = FontFamily.Monospace, maxLines = 1,
     )
 }
 

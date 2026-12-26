@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.yellowgm.emby.data.EmbyApi
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class ConnectionErrors(
@@ -79,7 +80,7 @@ internal fun ServerConnectionFields(
         ConnectionTextField(username, onUsernameChange, "账号", enabled = enabled, error = errors.username)
         ServerPasswordField(password, onPasswordChange, "密码", enabled, errors.password, onSubmit)
         Text("支持完整 URL 与代理路径，端口留空时使用地址中的端口或协议默认值。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            style = AppTextStyles.supporting, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -101,7 +102,7 @@ internal fun ConnectionTextField(
     OutlinedTextField(
         value, onChange, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
         label = { Text(label) }, placeholder = placeholder?.let { { Text(it, maxLines = 1) } },
-        isError = error != null, supportingText = error?.let { { Text(it) } },
+        isError = error != null, supportingText = error?.let { { Text(it, style = AppTextStyles.supporting) } },
         shape = RoundedCornerShape(12.dp), textStyle = MaterialTheme.typography.bodyLarge,
         colors = OutlinedTextFieldDefaults.colors(
             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,

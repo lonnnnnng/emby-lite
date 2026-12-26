@@ -40,10 +40,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.MediaSource
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.defaultSubtitleTrackIndex
@@ -53,6 +51,7 @@ import com.yellowgm.emby.ui.player.AudioTrackGlyph
 import com.yellowgm.emby.ui.player.SubtitleGlyph
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.ui.player.menuLabels
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import java.util.Locale
 
 internal fun detailDefaultSubtitleIndex(tracks: List<TrackOption>, language: String, serverDefault: Int?): Int? =
@@ -96,11 +95,11 @@ internal fun VersionChoiceButton(
             DropdownMenuItem(
                 text = {
                     Column {
-                        Text(source.versionLabel(index), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        Text(source.versionLabel(index), style = AppTextStyles.cardTitle,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         versionDetails(source)?.let { details ->
-                            Text(details, fontSize = 11.sp, lineHeight = 15.sp,
+                            Text(details, style = AppTextStyles.metadata,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
@@ -282,8 +281,9 @@ internal fun DetailPlaybackChoiceGroup(
 @Composable
 internal fun PlaybackChoiceLabel(title: String) {
     val colors = MaterialTheme.colorScheme
+    val rowHeight = 40.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
     Row(
-        Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = rowHeight).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VersionGlyph(colors.onSurfaceVariant)
@@ -291,7 +291,7 @@ internal fun PlaybackChoiceLabel(title: String) {
         Text(
             title,
             Modifier.weight(1f),
-            fontSize = 14.sp,
+            style = AppTextStyles.playerTitle,
             color = colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -320,17 +320,19 @@ private fun ChoiceIconAnchor(
 ) {
     val colors = MaterialTheme.colorScheme
     var inlineAnchorWidthPx by remember { mutableIntStateOf(0) }
-    val inlineAnchorWidth = with(LocalDensity.current) { inlineAnchorWidthPx.toDp() }
+    val density = LocalDensity.current
+    val inlineAnchorWidth = with(density) { inlineAnchorWidthPx.toDp() }
+    val inlineRowHeight = 40.dp * density.fontScale.coerceIn(1f, 1.4f)
     Box(
         if (inline) Modifier.fillMaxWidth() else Modifier,
     ) {
         if (inline) {
             Box(
-                Modifier.fillMaxWidth().height(40.dp).onSizeChanged { inlineAnchorWidthPx = it.width },
+                Modifier.fillMaxWidth().heightIn(min = inlineRowHeight).onSizeChanged { inlineAnchorWidthPx = it.width },
             ) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .height(40.dp)
+                        .heightIn(min = inlineRowHeight)
                         .clickable(enabled = enabled, role = Role.Button) { onExpandedChange(!expanded) }
                         .semantics { contentDescription = description }
                         .padding(horizontal = 12.dp),
@@ -341,7 +343,7 @@ private fun ChoiceIconAnchor(
                     Text(
                         rowValue.orEmpty(),
                         Modifier.weight(1f),
-                        fontSize = 14.sp,
+                        style = AppTextStyles.playerTitle,
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -402,7 +404,7 @@ private fun ChoiceChevron(expanded: Boolean, tint: Color) {
 private fun TrackChoiceItem(label: String, selected: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
-            Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface,
+            Text(label, style = AppTextStyles.controlLabel, color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         modifier = choiceItemModifier(selected),

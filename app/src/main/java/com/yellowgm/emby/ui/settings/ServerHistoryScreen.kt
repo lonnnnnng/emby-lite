@@ -44,7 +44,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.data.EmbyRepository
 import com.yellowgm.emby.ui.common.EmptyState
@@ -218,7 +217,7 @@ internal fun ServerHistoryScreen(
                                         Spacer(Modifier.width(5.dp))
                                         Text(
                                             playedAt,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }

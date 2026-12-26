@@ -75,7 +75,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.BitmapImage
 import coil3.request.ImageRequest
@@ -92,6 +91,7 @@ import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.artworkBackdrop
 import com.yellowgm.emby.ui.common.sampleArtworkTone
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -352,8 +352,7 @@ fun PersonScreen(
                                 Column(Modifier.weight(1f).padding(top = 8.dp)) {
                                     Text(
                                         person?.name?.takeIf(String::isNotBlank) ?: personName,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.SemiBold,
+                                        style = AppTextStyles.pageTitle,
                                         color = MaterialTheme.colorScheme.onBackground,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -377,7 +376,7 @@ fun PersonScreen(
                                 Text(
                                     overview,
                                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                    style = AppTextStyles.longBody,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -389,7 +388,7 @@ fun PersonScreen(
                                     Text(
                                         "人物资料加载失败 · $personError",
                                         Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = AppTextStyles.supporting,
                                         color = MaterialTheme.colorScheme.error,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -427,7 +426,7 @@ fun PersonScreen(
                                 Text(
                                     "部分作品类型加载失败：$worksError",
                                     Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppTextStyles.supporting,
                                     color = MaterialTheme.colorScheme.error,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
@@ -442,8 +441,7 @@ fun PersonScreen(
                                 Text(
                                     "外部链接",
                                     Modifier.padding(horizontal = 16.dp),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = AppTextStyles.sectionTitle,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Row(
@@ -502,11 +500,10 @@ private fun PersonWorkSectionRow(
         ) {
             Text(
                 section.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                style = AppTextStyles.sectionTitle,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(" ›", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(" ›", style = AppTextStyles.sectionTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),

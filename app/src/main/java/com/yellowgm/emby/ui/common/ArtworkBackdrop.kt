@@ -48,6 +48,7 @@ import coil3.request.allowHardware
 import com.yellowgm.emby.data.EmbyItem
 import com.yellowgm.emby.ui.theme.BackgroundStyle
 import com.yellowgm.emby.ui.theme.LocalAppearance
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -184,7 +185,7 @@ internal fun ArtworkTitle(title: String, logoUrl: String?, logoHeight: Dp, modif
         if (!logoLoaded) Text(
             title,
             Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 30.sp),
+            style = AppTextStyles.artworkTitle,
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
             maxLines = 2,

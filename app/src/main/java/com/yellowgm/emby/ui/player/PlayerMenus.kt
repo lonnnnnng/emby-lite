@@ -24,6 +24,7 @@ import com.yellowgm.emby.data.DecoderPreference
 import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.data.TrackOption
 import com.yellowgm.emby.data.isPgs
+import com.yellowgm.emby.ui.theme.AppTextStyles
 
 private enum class MoreSubmenu(val title: String) {
     DECODER("解码模式"), BITRATE("码率"), TIMER("定时关闭"), SCALING("画面比例"), EXTERNAL_PLAYER("外部播放器")
@@ -167,7 +168,7 @@ internal fun TrackPanelContent(
                 Text("重置", modifier = Modifier.fillMaxWidth()
                     .clickable(enabled = audioDelayMs != 0, role = Role.Button) { onAudioDelay(0) }
                     .padding(vertical = 10.dp), color = if (audioDelayMs == 0) Color.White.copy(.38f) else Color.White,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontSize = 13.sp)
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = AppTextStyles.controlLabel)
             } else {
                 TrackMenuChoice("关闭", selectedAudio == null) { onAudio(null) }
                 plan.audioTracks.forEach { track ->
@@ -199,7 +200,7 @@ internal fun TrackPanelContent(
                     onClick = onOpenSubtitleSettings)
             }
             TrackPanel.DANMU -> Text("当前播放器暂不支持弹幕播放", Modifier.padding(12.dp),
-                color = PlayerHudColors.secondary, fontSize = 13.sp)
+                color = PlayerHudColors.secondary, style = AppTextStyles.controlLabel)
             TrackPanel.SPEED -> {
                 MenuBack("播放速度", onClose)
                 listOf(5, 8, 10, 13, 15, 20).forEach { tenths ->
@@ -229,7 +230,7 @@ internal fun SyncControls(label: String, value: Int, onChange: (Int) -> Unit) {
         }
         step(-100)
         Text((if (value > 0) "+" else "") + "$value ms", Modifier.weight(1f),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Color.White, fontSize = 13.sp)
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Color.White, style = AppTextStyles.controlLabel)
         step(100)
     }
 }

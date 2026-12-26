@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
@@ -35,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ColorInfo
@@ -43,6 +43,7 @@ import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.data.ChapterMarker
 import com.yellowgm.emby.data.PlayerControlPreferences
 import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.ui.theme.AppTextStyles
 
 internal val PlayerHudButtonHeight = 42.dp
 internal val PlayerHudHorizontalMargin = 10.dp
@@ -114,9 +115,9 @@ fun StatsOverlay(stats: PlaybackStats, decodeMode: String, modifier: Modifier = 
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("播放统计", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("播放统计", color = Color.White, style = AppTextStyles.diagnostic.copy(fontWeight = FontWeight.Bold))
             Spacer(Modifier.width(8.dp))
-            Text(decodeMode, color = MaterialTheme.colorScheme.secondary, fontSize = 10.sp)
+            Text(decodeMode, color = MaterialTheme.colorScheme.secondary, style = AppTextStyles.diagnostic)
         }
         StatsRow("分辨率", stats.width?.let { w -> stats.height?.let { h -> "${w}x$h" } } ?: "-")
         StatsRow("视频编码", stats.videoCodec ?: "-")
@@ -133,8 +134,8 @@ fun StatsOverlay(stats: PlaybackStats, decodeMode: String, modifier: Modifier = 
 @Composable
 private fun StatsRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp, modifier = Modifier.width(64.dp))
-        Text(value, color = Color.White.copy(alpha = 0.92f), fontSize = 10.sp)
+        Text(label, color = Color.White.copy(alpha = 0.6f), style = AppTextStyles.diagnostic, modifier = Modifier.width(64.dp))
+        Text(value, color = Color.White.copy(alpha = 0.92f), style = AppTextStyles.diagnostic)
     }
 }
 
@@ -148,9 +149,13 @@ fun PlayerSpeedControl(
     onSelect: () -> Unit,
     onIncrease: () -> Unit,
 ) {
+    // long：倍速文案遵循系统字号缩放，按钮宽高同步扩展，避免在播放器 HUD 中截断数字或符号。
+    val speedControlScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val speedControlWidth = 42.dp * speedControlScale
+    val speedButtonHeight = 34.dp * speedControlScale
     Column(
         modifier = modifier
-            .width(42.dp)
+            .width(speedControlWidth)
             .clip(CircleShape)
             .background(PlayerHudColors.buttonSurface)
             .padding(vertical = 3.dp),
@@ -160,7 +165,7 @@ fun PlayerSpeedControl(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
+                .height(speedButtonHeight)
                 .clickable(role = Role.Button, onClick = onSelect)
                 .semantics {
                     contentDescription = "播放速度 $speedLabel，打开速度选项"
@@ -168,7 +173,7 @@ fun PlayerSpeedControl(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text(speedLabel, color = PlayerHudColors.primary, fontSize = 11.sp, maxLines = 1)
+            Text(speedLabel, color = PlayerHudColors.primary, style = AppTextStyles.playerTime, maxLines = 1)
         }
         SpeedControlAction("降低播放速度", "−", enabled = canDecrease, onClick = onDecrease)
     }
@@ -251,9 +256,10 @@ private fun SpeedControlAction(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val actionSize = 34.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(actionSize)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -266,8 +272,7 @@ private fun SpeedControlAction(
         Text(
             text = symbol,
             color = if (enabled) PlayerHudColors.primary else PlayerHudColors.secondary.copy(alpha = 0.4f),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
+            style = AppTextStyles.gestureFeedback,
         )
     }
 }
@@ -279,9 +284,13 @@ fun ChapterList(
     modifier: Modifier = Modifier,
     onSeek: (Long) -> Unit,
 ) {
+    val chapterTimeWidth = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val chapterListBaseWidth = if (chapters.any { it.imageUrl != null }) 252.dp else 178.dp
+    // long：时间列随字体放大时同步扩展弹层宽度，给章节名留出可读空间。
+    val chapterListWidth = chapterListBaseWidth + (chapterTimeWidth - 64.dp)
     Column(
         modifier = modifier
-            .width(if (chapters.any { it.imageUrl != null }) 252.dp else 178.dp)
+            .width(chapterListWidth)
             .clip(RoundedCornerShape(18.dp))
             .background(PlayerHudColors.panel.copy(alpha = 0.97f))
             .heightIn(max = 340.dp)
@@ -309,13 +318,13 @@ fun ChapterList(
                 Text(
                     text = formatClock(chapter.startMs),
                     color = if (active) PlayerHudColors.primary else PlayerHudColors.secondary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.width(64.dp),
+                    style = AppTextStyles.playerTime,
+                    modifier = Modifier.width(chapterTimeWidth),
                 )
                 Text(
                     text = chapter.name.ifBlank { "未命名章节" },
                     color = PlayerHudColors.primary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = AppTextStyles.playerSecondary,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -333,7 +342,7 @@ fun SkipChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Text(text, color = Color.White, fontSize = 13.sp)
+        Text(text, color = Color.White, style = AppTextStyles.controlLabel)
     }
 }
 

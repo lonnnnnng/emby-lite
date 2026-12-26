@@ -101,7 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import com.yellowgm.emby.ui.common.LoadingIndicator
@@ -1118,7 +1118,7 @@ private fun PlayerStage(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(activeHint, color = Color.White, fontSize = 16.sp)
+                Text(activeHint, color = Color.White, style = AppTextStyles.gestureFeedback)
                 Spacer(Modifier.height(6.dp))
                 val fraction = when {
                     activeHint.startsWith("音量") -> volume
@@ -1169,7 +1169,7 @@ private fun PlayerStage(
             Text(
                 text = "${formatClock(seekPreview!!)} / ${formatClock(durationMs)}",
                 color = Color.White,
-                fontSize = 18.sp,
+                style = AppTextStyles.seekPreview,
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black.copy(alpha = 0.62f))
@@ -1554,13 +1554,13 @@ private fun ControlChip(
         Text(
             text = label,
             color = Color.White.copy(alpha = if (enabled) 0.85f else 0.35f),
-            style = MaterialTheme.typography.labelSmall,
+            style = AppTextStyles.badge,
         )
         Spacer(Modifier.width(4.dp))
         Text(
             text = value,
             color = if (enabled) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.35f),
-            style = MaterialTheme.typography.labelSmall,
+            style = AppTextStyles.badge,
             maxLines = 1,
         )
     }

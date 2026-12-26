@@ -43,7 +43,6 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yellowgm.emby.data.DlnaCast
 import com.yellowgm.emby.data.DlnaDevice
 import com.yellowgm.emby.data.DlnaSeekConfirmation
@@ -57,6 +56,7 @@ import com.yellowgm.emby.data.dlnaSpeedLabel
 import com.yellowgm.emby.data.isDlnaPlayingState
 import com.yellowgm.emby.data.shouldRetainDlnaPositionAfterReconnect
 import com.yellowgm.emby.ui.common.formatClock
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import com.yellowgm.emby.ui.player.PauseGlyph
 import com.yellowgm.emby.ui.player.PlayGlyph
 import com.yellowgm.emby.ui.player.PlayerHudButton
@@ -252,7 +252,7 @@ internal fun CastDetailSheet(
                     },
                 ) {
                     Column(Modifier.fillMaxWidth()) {
-                        Text(receiver.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(receiver.name, style = AppTextStyles.serverName)
                         Text(receiver.controlUrl.host, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -260,7 +260,7 @@ internal fun CastDetailSheet(
                 TextButton(onClick = ::scan, enabled = !task.busy) { Text("重新搜索") }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("接收设备 · ${device.name}", style = MaterialTheme.typography.bodyMedium)
+                    Text("接收设备 · ${device.name}", style = AppTextStyles.serverName)
                     Text(device.controlUrl.host, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -355,7 +355,13 @@ internal fun CastDetailSheet(
                             enabled = !task.busy,
                             surface = PlayerHudColors.buttonSurface,
                             onClick = { speedMenuOpen = true },
-                        ) { tint -> Text(dlnaSpeedLabel(playSpeed) ?: "1.0x", color = tint, fontSize = 12.sp) }
+                        ) { tint ->
+                            Text(
+                                dlnaSpeedLabel(playSpeed) ?: "1.0x",
+                                color = tint,
+                                style = AppTextStyles.playerTime,
+                            )
+                        }
                         DropdownMenu(
                             expanded = speedMenuOpen,
                             onDismissRequest = { speedMenuOpen = false },

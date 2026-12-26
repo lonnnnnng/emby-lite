@@ -37,6 +37,7 @@ import com.yellowgm.emby.ui.common.HillsTopBar
 import com.yellowgm.emby.ui.common.HillsToggleRow
 import com.yellowgm.emby.ui.common.LoadingIndicator
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -400,7 +401,7 @@ private fun ServerTile(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().heightIn(min = 88.dp).clip(RoundedCornerShape(14.dp))
             .background(if (active) colors.surfaceContainerHigh else colors.surface)
             .combinedClickable(
                 enabled = !busy, role = Role.Button, onClickLabel = if (active) "连接详情" else "切换账号",
@@ -408,7 +409,7 @@ private fun ServerTile(
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center) {
                 ServerIcon(iconUrl, Modifier.fillMaxSize().padding(4.dp))
@@ -420,17 +421,15 @@ private fun ServerTile(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val title = account.serverDisplayName()
-                Text(title, style = MaterialTheme.typography.labelLarge,
+                Text(title, style = AppTextStyles.serverName,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // long：默认名按地址展示时补账号名，自定义或具名服务器则用地址区分同名连接。
-                    val subtitle = if (title == account.serverAddressLabel()) account.displayName
-                    else account.serverAddressLabel()
-                    Text(subtitle, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(lastUseLabel(account.lastUsedAt), style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant)
-                }
+                // long：地址和最近使用时间分开排，服务器名称变长或系统放大字体时仍能完整保留两项信息。
+                val subtitle = if (title == account.serverAddressLabel()) account.displayName
+                else account.serverAddressLabel()
+                Text(subtitle, style = AppTextStyles.metadata, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(lastUseLabel(account.lastUsedAt), style = AppTextStyles.metadata,
+                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {

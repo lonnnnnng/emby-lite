@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.*
+import androidx.compose.ui.platform.LocalDensity
 import com.yellowgm.emby.data.PlayerControlPreferences
 
 /** long：顶栏和倍速控制独立组合，避免播放器主函数同时持有全部 HUD 图标与状态闭包。 */
@@ -44,6 +45,7 @@ internal fun BoxScope.PlayerTopHud(
     onIncreaseSpeed: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val statusBarHeight = 22.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.8f)
     if (!isPortrait && (controls.showStatusTime || controls.showStatusSpeed || controls.showStatusBattery)) {
         PlayerStatusBar(
             showTime = controls.showStatusTime,
@@ -54,7 +56,7 @@ internal fun BoxScope.PlayerTopHud(
                 .fillMaxWidth()
                 .then(hudHorizontal)
                 .padding(top = cutoutTop)
-                .height(22.dp),
+                .height(statusBarHeight),
         )
     }
     Row(

@@ -30,6 +30,7 @@ import com.yellowgm.emby.ui.accounts.serverAddress
 import com.yellowgm.emby.ui.accounts.splitServerAddress
 import com.yellowgm.emby.ui.accounts.validateServerConnection
 import com.yellowgm.emby.ui.common.userMessage
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -86,7 +87,8 @@ fun LoginScreen(repository: EmbyRepository) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding(),
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
         contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 480.dp).fillMaxSize().verticalScroll(rememberScrollState())
@@ -98,7 +100,11 @@ fun LoginScreen(repository: EmbyRepository) {
                 Text("Emby Lite", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.height(28.dp))
-            Text(if (showForm) "连接媒体库" else "欢迎回来", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (showForm) "连接媒体库" else "欢迎回来",
+                style = AppTextStyles.loginHeadline,
+                color = colors.onBackground,
+            )
             Spacer(Modifier.height(8.dp))
             Text(if (showForm) "登录你的 Emby 服务器" else "选择已保存的账号，继续观看", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -173,13 +179,17 @@ fun LoginScreen(repository: EmbyRepository) {
                             }) { Text(if (diagnosing) "正在诊断…" else "诊断连接") }
                         }
                         Spacer(Modifier.height(24.dp))
-                        Button(onClick = ::submit, enabled = !connecting, shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Button(
+                            onClick = ::submit,
+                            enabled = !connecting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        ) {
                             if (connecting) {
                                 LoadingIndicator(size = 18.dp, color = MaterialTheme.colorScheme.onPrimary)
                                 Spacer(Modifier.width(10.dp))
                             }
-                            Text(if (connecting) "正在连接…" else "登录", fontSize = 16.sp)
+                            Text(if (connecting) "正在连接…" else "登录", style = AppTextStyles.controlLabel)
                         }
                     }
                 }
@@ -329,7 +339,7 @@ private fun AccountPicker(
         onClick = onAddAnother,
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(14.dp)),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -337,6 +347,6 @@ private fun AccountPicker(
         ),
         enabled = !busy,
     ) {
-        Text("+ 添加新服务器 / 账号", fontSize = 15.sp)
+        Text("+ 添加新服务器 / 账号", style = AppTextStyles.controlLabel)
     }
 }

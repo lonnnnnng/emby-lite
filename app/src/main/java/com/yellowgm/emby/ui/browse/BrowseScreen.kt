@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -59,6 +58,7 @@ import com.yellowgm.emby.data.HomeLibraryLayout
 import com.yellowgm.emby.data.StoredAccount
 import com.yellowgm.emby.data.iconImageUrl
 import com.yellowgm.emby.ui.common.*
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
@@ -649,7 +649,7 @@ fun BrowseScreen(
                                             val posterWidth = 116.dp * media.posterSizeMultiplier
                                             val density = LocalDensity.current
                                             val titleLineHeight = with(density) {
-                                                MaterialTheme.typography.bodyMedium.lineHeight.toDp()
+                                                AppTextStyles.cardTitle.lineHeight.toDp()
                                             }
                                             val subtitleLineHeight = with(density) {
                                                 MaterialTheme.typography.labelSmall.lineHeight.toDp()
@@ -904,8 +904,7 @@ private fun HomeHeading(title: String, onClick: (() -> Unit)? = null) {
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
+            style = AppTextStyles.sectionTitle,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
@@ -1019,7 +1018,7 @@ private fun FeaturedCarousel(
                         Text(
                             it, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                            style = AppTextStyles.supporting,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1100,8 +1099,7 @@ internal fun LibraryShortcut(
         Text(
             library.name,
             modifier = Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = AppTextStyles.cardTitle,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1129,7 +1127,7 @@ private fun LibraryPreview(
     if (items?.isEmpty() == true && !failed) return
     val posterWidth = 116.dp * media.posterSizeMultiplier
     val density = LocalDensity.current
-    val titleLineHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+    val titleLineHeight = with(density) { AppTextStyles.cardTitle.lineHeight.toDp() }
     val subtitleLineHeight = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
     // long：首页首屏先展示媒体库再取预览，按最终两行标题和副标题的高度预留卡片轨道，避免海报返回后把下方内容推走。
     val previewTrackMinHeight = posterWidth / .68f + 7.dp + titleLineHeight * 2 + subtitleLineHeight

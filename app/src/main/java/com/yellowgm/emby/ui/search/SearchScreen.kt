@@ -50,6 +50,7 @@ import com.yellowgm.emby.ui.aggregate.feedName
 import com.yellowgm.emby.ui.common.ImageSkeleton
 import com.yellowgm.emby.ui.common.PosterCard
 import com.yellowgm.emby.ui.common.PagingFooter
+import com.yellowgm.emby.ui.theme.AppTextStyles
 import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -394,7 +395,7 @@ internal fun SearchScreen(
                             if (!group.loading && group.error == null && group.items.isEmpty() && !group.hasMore) return@forEach
                             val sourceName = group.account.feedName(accounts)
                             if (state.aggregate) item(key = "${group.account.id}:title", span = { GridItemSpan(maxLineSpan) }) {
-                                Text(sourceName, style = MaterialTheme.typography.titleSmall)
+                                Text(sourceName, style = MaterialTheme.typography.titleMedium)
                             }
                             if (group.loading) items(3, key = { "${group.account.id}:loading:$it" }) {
                                 SearchResultSkeleton()
@@ -470,7 +471,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusR
             value = value,
             onValueChange = onChange,
             modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            textStyle = AppTextStyles.searchInput.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearch() }),
@@ -483,7 +484,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusR
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                        if (value.isEmpty()) Text("输入搜索内容", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        if (value.isEmpty()) Text("输入搜索内容", color = colors.onSurfaceVariant, style = AppTextStyles.searchInput)
                         input()
                     }
                     if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, Modifier.size(44.dp)) {
