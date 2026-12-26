@@ -58,14 +58,13 @@ internal data class ArtworkBackdrop(val top: Color, val brush: Brush)
 internal fun artworkBackdrop(tone: Color?): ArtworkBackdrop {
     val colors = MaterialTheme.colorScheme
     val base = colors.background
-    val style = LocalAppearance.current.background
     val dark = base.luminance() < 0.5f
-    val target = when (style) {
-        BackgroundStyle.DYNAMIC -> tone?.let { if (dark) it else lerp(it, base, 0.42f) } ?: base
-        BackgroundStyle.DEFAULT, BackgroundStyle.ARTWORK -> base
-    }
-    // long：浅色主题保留更多头图色相，随后按现有次要文字的对比度限制渐变强度。
-    val top = readableTint(base, target, colors.onSurfaceVariant, if (dark) 0.92f else 0.72f)
+    val top = resolveArtworkBackdropTop(
+        style = LocalAppearance.current.background,
+        tone = tone,
+        base = base,
+        text = colors.onSurfaceVariant,
+    )
     val animatedTop by animateColorAsState(top, tween(320), label = "artwork-background")
     val brush = remember(animatedTop, base, dark) {
         // long：渐变固定在视口，列表滚过海报之后也能延续这张图的色调。
@@ -97,6 +96,23 @@ internal fun ArtworkPageBackground(artwork: String?) {
             1f to base,
         )))
     }
+}
+
+internal fun resolveArtworkBackdropTop(
+    style: BackgroundStyle,
+    tone: Color?,
+    base: Color,
+    text: Color,
+): Color {
+    val dark = base.luminance() < 0.5f
+    val target = when (style) {
+        BackgroundStyle.DYNAMIC -> tone?.let {
+            // long：浅色背景先把海报主色提亮成柔和色，再做对比度校验，避免深色主色被压回默认底色。
+            if (dark) it else lerp(it, Color.White, 0.82f)
+        } ?: base
+        BackgroundStyle.DEFAULT, BackgroundStyle.ARTWORK -> base
+    }
+    return readableTint(base, target, text, if (dark) 0.92f else 0.82f)
 }
 
 private fun readableTint(base: Color, target: Color, text: Color, strength: Float): Color {
