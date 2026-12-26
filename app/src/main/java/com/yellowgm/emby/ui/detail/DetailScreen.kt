@@ -773,9 +773,6 @@ private fun DetailContent(
     }
     var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }
     var selectedEpisodeOverview by remember(item.id) { mutableStateOf<EmbyItem?>(null) }
-    val playChild: (EmbyItem) -> Unit = { child ->
-        if (child.isPlayable) playTarget(child.id, child.name) else onOpenDetail(child)
-    }
 
     val detailListState = rememberLazyListState()
     val artworkBackground = LocalAppearance.current.background == BackgroundStyle.ARTWORK
@@ -870,7 +867,8 @@ private fun DetailContent(
         } else if (children.isNotEmpty()) {
             item { DetailHeading("内容") }
             items(children, key = { "child-${it.id}" }) { child ->
-                ChildRow(item = child, onClick = { playChild(child) })
+                // long：合集与文件夹中的电影也先进入详情页，方便查看资料和版本后再决定播放。
+                ChildRow(item = child, onClick = { onOpenDetail(child) })
             }
         }
 
@@ -1118,7 +1116,8 @@ private fun DetailActions(
         listOf(metadata, item.genres).filter { it.isNotEmpty() }.forEach { parts ->
             Text(
                 parts.joinToString(" · "), Modifier.padding(vertical = 1.dp),
-                style = AppTextStyles.mediaSpecification,
+                // long：首页与详情的作品资料使用同一紧凑字级，切换页面时保持信息层级一致。
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
@@ -1127,7 +1126,7 @@ private fun DetailActions(
             Text(
                 specs.joinToString(" · "),
                 Modifier.padding(vertical = 1.dp).heightIn(min = 24.dp),
-                style = AppTextStyles.mediaSpecification,
+                style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurface.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -1265,7 +1264,7 @@ private fun DetailActions(
                 ) { expanded = !expanded }.padding(top = 12.dp, bottom = 6.dp),
                 maxLines = if (expanded) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis, color = colors.onSurface.copy(alpha = 0.88f),
-                style = AppTextStyles.longBody,
+                style = AppTextStyles.supporting,
                 onTextLayout = { if (!expanded) expandable = it.hasVisualOverflow },
             )
         }

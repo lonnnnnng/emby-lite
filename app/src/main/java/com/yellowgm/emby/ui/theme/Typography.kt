@@ -21,7 +21,6 @@ object AppTextStyles {
     val metadata = TextStyle(fontSize = 12.sp, lineHeight = 18.sp)
     val badge = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
     val navigationLabel = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
-    val mediaSpecification = TextStyle(fontSize = 14.sp, lineHeight = 18.sp)
     val personName = TextStyle(fontSize = 12.sp, lineHeight = 18.sp)
     val serverName = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
 
