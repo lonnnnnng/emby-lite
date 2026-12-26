@@ -1,7 +1,13 @@
 package com.yellowgm.emby.data
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +87,78 @@ class EmbyApiHomeDetailRequestTest {
         assertEquals("1", seasons.queryParameter("ImageTypeLimit"))
         assertTrue(seasons.queryParameter("Fields").orEmpty().contains("RecursiveItemCount"))
         assertTrue(seasons.queryParameter("Fields").orEmpty().contains("ProviderIds"))
+    }
+
+    @Test
+    fun backgroundAudioUsesSeekableHlsAtSelectedBitrate() {
+        val stream = api.audioOnlyStreamUrl(
+            session = session,
+            itemId = "episode-1",
+            mediaSourceId = "source-2",
+            playSessionId = "play-session-3",
+            audioStreamIndex = 4,
+            bitrateKbps = 96,
+        ).toHttpUrl()
+
+        assertEquals("/audio/episode-1/main.m3u8", stream.encodedPath)
+        assertEquals("source-2", stream.queryParameter("MediaSourceId"))
+        assertEquals("play-session-3", stream.queryParameter("PlaySessionId"))
+        assertEquals("device-1", stream.queryParameter("DeviceId"))
+        assertEquals("ts", stream.queryParameter("Container"))
+        assertEquals("aac", stream.queryParameter("AudioCodec"))
+        assertEquals("96000", stream.queryParameter("AudioBitRate"))
+        assertEquals("2", stream.queryParameter("MaxAudioChannels"))
+        assertEquals("4", stream.queryParameter("AudioStreamIndex"))
+        assertEquals("false", stream.queryParameter("EnableAutoStreamCopy"))
+        assertEquals(null, stream.queryParameter("StartTimeTicks"))
+        assertEquals("token", stream.queryParameter("api_key"))
+        assertEquals("false", stream.queryParameter("Static"))
+    }
+
+    @Test
+    fun backgroundAudioBitrateIsClampedToSupportedRange() {
+        val stream = api.audioOnlyStreamUrl(session, "episode-1", "source-1", null, null, 1)
+        assertEquals("32000", stream.toHttpUrl().queryParameter("AudioBitRate"))
+    }
+
+    @Test
+    fun audioOnlyPlaybackProfileOffersAudioHlsWithoutVideoCapabilities() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"MediaSources":[]}"""))
+        server.start()
+        val localApi = EmbyApi(OkHttpClient(), Json, httpLog = { _, _ -> })
+        val localSession = session.copy(serverUrl = server.url("/").toString())
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                localApi.playbackInfo(
+                    session = localSession,
+                    itemId = "episode-1",
+                    forceTranscode = false,
+                    maxHeight = 1080,
+                    audioOnly = true,
+                )
+            }
+            val request = server.takeRequest()
+            val profile = Json.parseToJsonElement(request.body.readUtf8())
+                .jsonObject["DeviceProfile"]!!.jsonObject
+            val directTypes = profile["DirectPlayProfiles"]!!.jsonArray.map {
+                it.jsonObject["Type"]!!.jsonPrimitive.content
+            }
+            val transcodeProfiles = profile["TranscodingProfiles"]!!.jsonArray.map { it.jsonObject }
+
+            assertEquals("/Items/episode-1/PlaybackInfo", request.requestUrl?.encodedPath)
+            assertEquals(listOf("Audio"), directTypes)
+            assertEquals(1, transcodeProfiles.size)
+            assertEquals("Audio", transcodeProfiles.single()["Type"]!!.jsonPrimitive.content)
+            assertEquals("hls", transcodeProfiles.single()["Protocol"]!!.jsonPrimitive.content)
+            assertEquals("aac", transcodeProfiles.single()["AudioCodec"]!!.jsonPrimitive.content)
+            assertTrue(profile["CodecProfiles"]!!.jsonArray.none {
+                it.jsonObject["Type"]?.jsonPrimitive?.content == "Video"
+            })
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

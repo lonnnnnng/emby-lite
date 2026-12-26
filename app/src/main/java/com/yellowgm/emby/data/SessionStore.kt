@@ -148,6 +148,8 @@ data class PlayerControlPreferences(
     val mediaSessionEnabled: Boolean = true,
     // long：离开应用时只保留声音是独立播放模式，不改变用户选择的媒体会话开关。
     val backgroundAudioOnly: Boolean = false,
+    // long：低码率音频流降低移动网络用量，默认 96 kbps 兼顾语音清晰度和流量。
+    val backgroundAudioBitrateKbps: Int = 96,
     // long：锁屏续播与返回桌面的策略独立，熄屏时不能因默认画中画策略而中断声音。
     val continueOnLockScreen: Boolean = true,
 )

@@ -337,6 +337,8 @@ data class PlaybackPlan(
     val container: String? = null,
     val videoWidth: Int? = null,
     val videoHeight: Int? = null,
+    // long：标记服务器返回的独立音频流，退出后台时据此重新协商并恢复原视频播放。
+    val audioOnly: Boolean = false,
     /** Server-provided intro marker in ms, when the library has one. */
     val introStartMs: Long? = null,
     val introEndMs: Long? = null,

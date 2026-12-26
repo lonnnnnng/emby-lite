@@ -1001,6 +1001,7 @@ class EmbyApi(
         subtitleStreamIndex: Int? = null,
         maxHeight: Int? = null,
         mediaSourceId: String? = null,
+        audioOnly: Boolean = false,
     ): PlaybackInfoResponse {
         // Emby clients put every business parameter in the query string and send only the
         // DeviceProfile in the body; some gateways reject requests that differ from that shape.
@@ -1010,7 +1011,8 @@ class EmbyApi(
                 deviceProfile(
                     allowDirectPlay = !forceTranscode,
                     maxBitrate = maxBitrate,
-                    maxHeight = maxHeight,
+                    maxHeight = maxHeight.takeUnless { audioOnly },
+                    audioOnly = audioOnly,
                 ),
             )
         }
@@ -1130,6 +1132,30 @@ class EmbyApi(
         "api_key" to session.token,
     ).toString()
 
+    internal fun audioOnlyStreamUrl(
+        session: Session,
+        itemId: String,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        audioStreamIndex: Int?,
+        bitrateKbps: Int,
+    ): String = url(
+        session.serverUrl,
+        "/audio/$itemId/main.m3u8",
+        // long：Emby 的音频 HLS 保留客户端 seek；渐进式 MP3 转码必须每次拖动都重新开服务端流。
+        "Container" to "ts",
+        "Static" to "false",
+        "EnableAutoStreamCopy" to "false",
+        "MediaSourceId" to mediaSourceId,
+        "PlaySessionId" to playSessionId,
+        "DeviceId" to session.deviceId,
+        "AudioCodec" to "aac",
+        "AudioBitRate" to bitrateKbps.coerceIn(32, 320).times(1_000).toString(),
+        "MaxAudioChannels" to "2",
+        "AudioStreamIndex" to audioStreamIndex?.toString(),
+        "api_key" to session.token,
+    ).toString()
+
     /** Stops a running transcode so the server does not keep an encoder alive. */
     suspend fun releaseTranscoding(session: Session, playSessionId: String?) {
         if (playSessionId.isNullOrBlank()) return
@@ -1169,6 +1195,7 @@ class EmbyApi(
         audioStreamIndex: Int?,
         subtitleStreamIndex: Int?,
         maxHeight: Int?,
+        audioOnly: Boolean = false,
     ): JsonObject = buildJsonObject {
         put("UserId", session.userId)
         put("MaxStreamingBitrate", maxBitrate)
@@ -1186,6 +1213,7 @@ class EmbyApi(
                 allowDirectPlay = !forceTranscode,
                 maxBitrate = maxBitrate,
                 maxHeight = maxHeight,
+                audioOnly = audioOnly,
             ),
         )
     }
@@ -1194,6 +1222,7 @@ class EmbyApi(
         allowDirectPlay: Boolean,
         maxBitrate: Long,
         maxHeight: Int? = null,
+        audioOnly: Boolean = false,
     ): JsonObject =
         buildJsonObject {
             val caps = DeviceCapabilities.of(appContext)
@@ -1202,7 +1231,7 @@ class EmbyApi(
             put("MaxStaticBitrate", maxBitrate)
             put("MusicStreamingTranscodingBitrate", 384000)
             putJsonArray("DirectPlayProfiles") {
-                if (allowDirectPlay) {
+                if (allowDirectPlay && !audioOnly) {
                     addJsonObject {
                         put("Container", "mp4,m4v,mkv,mov,webm,ts,flv,avi,wmv,mpg,mpeg")
                         put("Type", "Video")
@@ -1212,6 +1241,8 @@ class EmbyApi(
                         // through a tone-mapped transcode.
                         caps.dolbyVisionCodecTag?.let { put("VideoCodecTag", it) }
                     }
+                }
+                if (allowDirectPlay) {
                     addJsonObject {
                         put("Container", "mp3,aac,m4a,flac,ogg,opus,wav,mka")
                         put("Type", "Audio")
@@ -1221,31 +1252,42 @@ class EmbyApi(
                 }
             }
             putJsonArray("TranscodingProfiles") {
-                addJsonObject {
-                    put("Container", "ts")
-                    put("Type", "Video")
-                    put("VideoCodec", "h264")
-                    put("AudioCodec", "aac,mp3")
-                    put("Protocol", "hls")
-                    put("Context", "Streaming")
-                    put("MaxAudioChannels", "2")
-                    put("MinSegments", 2)
-                    put("BreakOnNonKeyFrames", true)
-                }
-                addJsonObject {
-                    put("Container", "mp4")
-                    put("Type", "Video")
-                    put("VideoCodec", "h264")
-                    put("AudioCodec", "aac,mp3")
-                    put("Protocol", "http")
-                    put("Context", "Streaming")
-                }
-                addJsonObject {
-                    put("Container", "mp3")
-                    put("Type", "Audio")
-                    put("AudioCodec", "mp3")
-                    put("Protocol", "http")
-                    put("Context", "Streaming")
+                if (!audioOnly) {
+                    addJsonObject {
+                        put("Container", "ts")
+                        put("Type", "Video")
+                        put("VideoCodec", "h264")
+                        put("AudioCodec", "aac,mp3")
+                        put("Protocol", "hls")
+                        put("Context", "Streaming")
+                        put("MaxAudioChannels", "2")
+                        put("MinSegments", 2)
+                        put("BreakOnNonKeyFrames", true)
+                    }
+                    addJsonObject {
+                        put("Container", "mp4")
+                        put("Type", "Video")
+                        put("VideoCodec", "h264")
+                        put("AudioCodec", "aac,mp3")
+                        put("Protocol", "http")
+                        put("Context", "Streaming")
+                    }
+                    addJsonObject {
+                        put("Container", "mp3")
+                        put("Type", "Audio")
+                        put("AudioCodec", "mp3")
+                        put("Protocol", "http")
+                        put("Context", "Streaming")
+                    }
+                } else {
+                    addJsonObject {
+                        put("Container", "ts")
+                        put("Type", "Audio")
+                        put("AudioCodec", "aac")
+                        put("Protocol", "hls")
+                        put("Context", "Streaming")
+                        put("MaxAudioChannels", "2")
+                    }
                 }
             }
             // Declare text subtitle support so Emby serves them as external tracks instead of

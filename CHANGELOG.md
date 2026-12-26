@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.35.16 — 2026-12-26
+
+- 后台仅音频播放可请求 AAC HLS 音频流，码率可选 64、96、128 或 192 kbps，默认 96 kbps。
+- 切换到后台音频流时保留当前位置，回到前台恢复视频流；服务器不支持或音频流播放失败时回退原片源并停用视频轨。
+- 为音频流协商提供独立 DeviceProfile，避免后台音频请求声明视频播放能力，并显式标记 HLS MIME 类型供 Media3 解析。
+- 正式 APK 包名为 `com.lonnnnnng.emby`，`versionCode` 为 `71`，签名证书延续已发布版本。
+
+### 验证
+
+- JVM 单元测试、Release lint、Release instrumentation APK 编译和签名 Release 预检通过。
+- 正式 APK 通过包名、版本号、签名证书、非 debuggable、mapping、R8 optimizer 关闭状态和 zipalign 校验。
+- Debug 真机确认后台切换到 AAC HLS 播放计划且媒体会话保持运行；本机 Docker Emby 样本的 HLS 清单与 AAC 音频分段均成功返回。本次未安装正式 APK 到手机。
+
 ## v1.35.15 — 2026-12-26
 
 - 修复浅色主题下选择“动态颜色”时，海报主色被对比度保护压回默认背景、视觉上无法生效的问题。

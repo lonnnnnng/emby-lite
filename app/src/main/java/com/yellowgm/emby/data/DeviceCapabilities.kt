@@ -123,11 +123,14 @@ object DeviceCapabilities {
             supportsDolbyVision = main10 && displaySupportsDolbyVision(context),
             supportsHdr10 = hdr10,
         )
-        android.util.Log.i(
-            "EmbyDebug",
-            "device caps video=${snapshot.videoCodecParam} audio=${snapshot.audioCodecParam} " +
-                "channels=${snapshot.maxAudioChannels} dv=${snapshot.supportsDolbyVision} hdr10=${snapshot.supportsHdr10}",
-        )
+        // long：设备能力已完成采集时，日志写入失败不能阻断播放协商和本地 JVM API 契约测试。
+        runCatching {
+            android.util.Log.i(
+                "EmbyDebug",
+                "device caps video=${snapshot.videoCodecParam} audio=${snapshot.audioCodecParam} " +
+                    "channels=${snapshot.maxAudioChannels} dv=${snapshot.supportsDolbyVision} hdr10=${snapshot.supportsHdr10}",
+            )
+        }
         return snapshot
     }
 

@@ -86,6 +86,14 @@ internal class PlayerViewModel(
     private val initialSubtitleDisabled: Boolean = false,
 ) : ViewModel() {
 
+    private fun traceBackgroundAudio(event: String) {
+        diagnostics.record(event)
+        // long：后台音频状态只在 Debug 构建即时写入 logcat，便于核验生命周期切换且不泄露播放凭据。
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            android.util.Log.d("EmbyDebug", event)
+        }
+    }
+
     // long：从头播放仅覆盖进入时的这一集，正常续播和后续切集仍使用各自进度。
     private var restartPlayback = restart
     val rendering = PlayerRendering()
@@ -134,6 +142,9 @@ internal class PlayerViewModel(
     private var screenLocked = false
     private var manualAudioOnly = false
     private var backgroundAudioOnlyActive = false
+    private var activeServerAudioOnly = false
+    private var requestedServerAudioOnly: Boolean? = null
+    private var audioOnlyFallbackActive = false
     private var stopped = false
     private var pending: PreparedPlayback? = null
     private var activeCache: PrefetchedEpisode? = null
@@ -232,6 +243,7 @@ internal class PlayerViewModel(
             forceTranscode = forceTranscode,
             audioIndex = _state.value.selectedAudioIndex,
             subtitleIndex = _state.value.selectedSubtitleIndex,
+            audioOnly = activeServerAudioOnly,
             // long：直连失败回退转码时沿用播放器已经播放到的位置，避免回到进入页面时的续播点。
             resumePositionMs = resumePositionMs ?: if (restartPlayback) {
                 _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L
@@ -245,6 +257,7 @@ internal class PlayerViewModel(
         subtitleIndex: Int?,
         resumePositionMs: Long? = null,
         change: StreamChange? = null,
+        audioOnly: Boolean = activeServerAudioOnly,
     ) {
         val requestId = ++resolveRequestId
         resolveJob?.cancel()
@@ -273,11 +286,17 @@ internal class PlayerViewModel(
                     },
                     session = session,
                     mediaSourceId = _state.value.plan?.takeIf { it.itemId == detail.id }?.mediaSourceId ?: sourceId,
+                    audioOnly = audioOnly,
+                    resumePositionMs = resumePositionMs ?: _state.value.player?.currentPosition?.takeIf { change != null },
                 )
                 // long：关闭选择属于当前集，直连失败重协商也必须保留，切到下一集才重新应用字幕偏好。
                 val plan = if (change == null && subtitleSelectionDisabled) {
                     resolvedPlan.copy(defaultSubtitleIndex = null)
                 } else resolvedPlan
+                // long：后台音频回归要能区分模式决策、服务器协商和流加载，诊断只记路径而不记录地址或令牌。
+                if (audioOnly) traceBackgroundAudio(
+                    "后台音频计划 HLS=${resolvedPlan.isHls} 路径=${android.net.Uri.parse(resolvedPlan.url).encodedPath}",
+                )
                 // long：切换中旧流继续播放，等服务器返回后再读取实际进度，避免回跳到点菜单的时刻。
                 val readyPlan = if (change != null) {
                     plan.copy(startPositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0) ?: 0L,
@@ -306,6 +325,23 @@ internal class PlayerViewModel(
             } catch (error: Throwable) {
                 if (requestId == resolveRequestId) {
                     diagnostics.record("协商失败 ${error.javaClass.simpleName}")
+                    if (audioOnly) {
+                        // long：服务端不支持音频-only协商时自动恢复原片源，后台仍可通过客户端停视频轨继续听。
+                        audioOnlyFallbackActive = true
+                        activeServerAudioOnly = false
+                        requestedServerAudioOnly = null
+                        viewModelScope.launch {
+                            yield()
+                            resolvePlayback(
+                                forceTranscode = false,
+                                audioIndex = audioIndex,
+                                subtitleIndex = subtitleIndex,
+                                resumePositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0),
+                                audioOnly = false,
+                            )
+                        }
+                        return@launch
+                    }
                     if (change != null && _state.value.handle === change.owner && !change.owner.isFinished) {
                         _state.value = _state.value.copy(loading = false, notice = "切换失败，已保留原流")
                         return@launch
@@ -457,6 +493,15 @@ internal class PlayerViewModel(
         // long：异常信息可能包含媒体 URL 或 api_key，只记固定错误码和异常类型。
         android.util.Log.e("EmbyDebug", "player error type=${error?.javaClass?.simpleName ?: "unknown"}")
         val plan = handle.plan
+        if (plan.audioOnly) {
+            // long：音频编码器或服务器转码不可用时仍保留声音，退回原片源并由客户端停用视频轨。
+            audioOnlyFallbackActive = true
+            activeServerAudioOnly = false
+            requestedServerAudioOnly = null
+            _state.value = _state.value.copy(notice = "服务器音频流不可用，已使用兼容播放模式")
+            reload(forceTranscode = false, resumePositionMs = _state.value.player?.currentPosition?.coerceAtLeast(0))
+            return
+        }
         if (plan.isOffline) {
             closeActivePlayback()
             _state.value = _state.value.copy(error = "无法播放这个本地文件")
@@ -488,26 +533,66 @@ internal class PlayerViewModel(
         val mode = backgroundPlaybackMode(visible, inPictureInPicture, controls, locked)
         backgroundAudioOnlyActive = mode == BackgroundPlaybackMode.AUDIO_ONLY
         val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
-        _state.value.player?.let { player ->
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
-        }
+        traceBackgroundAudio("前后台模式=$mode 锁屏=$locked 手动仅音频=$manualAudioOnly 服务器音频流=${_state.value.plan?.audioOnly == true}")
+        if (!audioOnly) audioOnlyFallbackActive = false
         _state.value = _state.value.copy(audioOnly = audioOnly)
         service?.setBackgroundPlaybackActive(
             active = mode == BackgroundPlaybackMode.VIDEO || mode == BackgroundPlaybackMode.AUDIO_ONLY,
             audioOnly = mode == BackgroundPlaybackMode.AUDIO_ONLY,
         )
         if (mode == BackgroundPlaybackMode.PAUSE) _state.value.player?.pause()
+        syncAudioOnlyPlayback(audioOnly)
     }
 
     fun setManualAudioOnly(enabled: Boolean) {
         manualAudioOnly = enabled
         val audioOnly = manualAudioOnly || backgroundAudioOnlyActive
-        _state.value.player?.let { player ->
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
-        }
         _state.value = _state.value.copy(audioOnly = audioOnly)
+        if (!audioOnly) audioOnlyFallbackActive = false
+        syncAudioOnlyPlayback(audioOnly)
+    }
+
+    private fun syncAudioOnlyPlayback(audioOnly: Boolean) {
+        val current = _state.value
+        val player = current.player ?: return
+        val handle = current.handle ?: return
+        // long：后台切流等待期间先隐藏视频；若 HLS 失败使用兼容流，返回前台时也必须重新启用视频轨。
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+        if (handle.plan.isOffline || handle.session == null) {
+            return
+        }
+
+        val targetServerAudioOnly = audioOnly && !audioOnlyFallbackActive
+        traceBackgroundAudio("音频流目标=$targetServerAudioOnly 当前=${handle.plan.audioOnly} 回退=$audioOnlyFallbackActive")
+        if (handle.plan.audioOnly == targetServerAudioOnly) {
+            if (requestedServerAudioOnly != null && requestedServerAudioOnly != targetServerAudioOnly) {
+                // long：用户在服务端切流完成前改变前后台状态时，取消过期协商，避免旧模式晚到覆盖新选择。
+                resolveJob?.cancel()
+                resolveRequestId += 1
+                pending?.discard()
+                pending = null
+                requestedServerAudioOnly = null
+                _state.value = _state.value.copy(loading = false)
+            }
+            activeServerAudioOnly = targetServerAudioOnly
+            return
+        }
+        if (requestedServerAudioOnly == targetServerAudioOnly) return
+
+        requestedServerAudioOnly = targetServerAudioOnly
+        activeServerAudioOnly = targetServerAudioOnly
+        _state.value = _state.value.copy(
+            loading = true,
+            notice = if (targetServerAudioOnly) "正在切换低流量音频流…" else "正在恢复视频流…",
+        )
+        resolvePlayback(
+            forceTranscode = false,
+            audioIndex = current.selectedAudioIndex,
+            subtitleIndex = current.selectedSubtitleIndex,
+            resumePositionMs = player.currentPosition.coerceAtLeast(0),
+            audioOnly = targetServerAudioOnly,
+        )
     }
 
     fun playEpisode(episode: EmbyItem) {
@@ -606,6 +691,8 @@ internal class PlayerViewModel(
         }
         activeCache?.discard()
         activeCache = cache
+        requestedServerAudioOnly = null
+        activeServerAudioOnly = handle.plan.audioOnly
         cancelPreload()
         preloadAttempted = false
         switchingEpisode = false
@@ -617,7 +704,9 @@ internal class PlayerViewModel(
         }
         if (change != null) forceTranscodeNext = handle.plan.transcode
         _state.value = _state.value.copy(loading = false, error = null, plan = handle.plan, handle = handle,
-            player = player, notice = null, bitrateMbps = change?.bitrate,
+            player = player,
+            notice = "服务器音频流不可用，已使用兼容播放模式".takeIf { audioOnly && audioOnlyFallbackActive },
+            bitrateMbps = change?.bitrate,
             audioOnly = audioOnly,
             // long：初次开播后保留已解析的轨道，回退转码才能继续协商同一条音轨和字幕。
             selectedAudioIndex = (if (change != null) change.audio else initialAudioIndex(handle.plan))
@@ -680,6 +769,8 @@ internal class PlayerViewModel(
             audioOnly = backgroundMode == BackgroundPlaybackMode.AUDIO_ONLY,
         )
         player.prepare()
+        // long：后台在初始播放协商期间可能已进入仅音频状态，播放器就绪后补做服务端音频流切换。
+        syncAudioOnlyPlayback(audioOnly)
         playbackLoop?.cancel()
         playbackLoop = viewModelScope.launch {
             var ticks = 0

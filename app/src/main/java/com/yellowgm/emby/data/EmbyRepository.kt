@@ -1456,6 +1456,8 @@ class EmbyRepository(
         prefs: PlaybackPrefs = _playbackPrefs.value,
         session: Session = requireSession(),
         mediaSourceId: String? = null,
+        audioOnly: Boolean = false,
+        resumePositionMs: Long? = null,
     ): PlaybackPlan {
         ensureCapabilities(session)
         val allowStrmDirectLink = _accounts.value.firstOrNull {
@@ -1470,10 +1472,11 @@ class EmbyRepository(
         var releaseSession = false
         try {
             suspend fun negotiate(audioIndex: Int?, sourceId: String? = null) = api.playbackInfo(
-                session = session, itemId = item.id, forceTranscode = forceTranscode,
+                session = session, itemId = item.id, forceTranscode = forceTranscode && !audioOnly,
                 maxBitrate = bitrate, audioStreamIndex = audioIndex,
                 // long：文本字幕由客户端渲染；转码时保留同一字幕偏好，但不要求 Emby 烧录到画面。
                 maxHeight = prefs.preferredHeight.takeIf { it > 0 }, mediaSourceId = sourceId,
+                audioOnly = audioOnly,
             )
             val selectedId = mediaSourceId ?: item.mediaSources.preferredVersion(prefs.options.versionPreference)
                 ?.id?.takeIf { prefs.options.versionPreference != VersionPreference.SERVER }
@@ -1486,6 +1489,11 @@ class EmbyRepository(
             } else {
                 playback.mediaSources.firstOrNull { it.id == selectedId }
             }) ?: throw EmbyException(200, "服务器没有返回可播放的媒体源", item.id)
+            val durationMs = ticksToMs(source.runTimeTicks?.takeIf { it > 0 } ?: item.runTimeTicks ?: 0)
+            val playbackPositionMs = resumePositionMs?.coerceAtLeast(0) ?: resumeStartMs(
+                resumeTicks = item.userData?.playbackPositionTicks ?: 0,
+                durationMs = durationMs,
+            )
             releaseSession = releaseSession || source.transcodingUrl != null
             val sourceAudio = source.mediaStreams.filter { it.type == "Audio" }
                 .ifEmpty { item.mediaSources.firstOrNull { it.id == source.id }?.mediaStreams.orEmpty().filter { it.type == "Audio" } }
@@ -1515,7 +1523,7 @@ class EmbyRepository(
                     schedulePlaybackRelease(session, preferred?.playSessionId)
                 }
             }
-            val canDirectPlay = source.supportsDirectPlay && !forceTranscode
+            val canDirectPlay = source.supportsDirectPlay && !forceTranscode && !audioOnly
             val directUrl = api.directStreamUrl(session, item.id, source.id, playback.playSessionId, source.etag)
             val transcodeUrl = source.transcodingUrl?.let { api.absoluteUrl(session, it) }
             // STRM entries are resolved by the server into a plain http(s) path. Playing that URL
@@ -1523,12 +1531,22 @@ class EmbyRepository(
             // many servers fail to start.
             val directLink = source.path?.takeIf { allowStrmDirectLink && it.isRemoteLink() }
             val transcode = !(directLink != null && !forceTranscode) && !canDirectPlay && transcodeUrl != null
+            val resolvedAudioIndex = requestedAudio ?: source.defaultAudioStreamIndex
             val url = when {
+                audioOnly -> api.audioOnlyStreamUrl(
+                    session = session,
+                    itemId = item.id,
+                    mediaSourceId = source.id,
+                    playSessionId = playback.playSessionId,
+                    audioStreamIndex = resolvedAudioIndex,
+                    bitrateKbps = prefs.controls.backgroundAudioBitrateKbps,
+                )
                 directLink != null && !forceTranscode -> directLink
                 canDirectPlay || transcodeUrl == null -> directUrl
                 else -> transcodeUrl
             }
-            val isHls = url.contains(".m3u8", ignoreCase = true)
+            // long：音频 HLS 使用 main.m3u8 路径承载码率受限的独立音轨，并让播放器在完整时间轴内 seek。
+            val isHls = audioOnly || url.contains(".m3u8", ignoreCase = true)
             val video = source.mediaStreams.firstOrNull { it.type.equals("Video", true) }
             val videoLabel = video?.let { stream ->
                 buildString {
@@ -1543,7 +1561,7 @@ class EmbyRepository(
                 .filter { it.type == "Audio" }
                 .mapIndexed { position, stream -> stream.toTrackOption(position + 1) }
 
-            val subtitleStreams = source.mediaStreams.filter { it.type == "Subtitle" }
+            val subtitleStreams = source.mediaStreams.filter { !audioOnly && it.type == "Subtitle" }
             val subtitleTracks = subtitleStreams.mapIndexed { position, stream ->
                 stream.toTrackOption(position + 1)
             }
@@ -1572,33 +1590,30 @@ class EmbyRepository(
 
             val markers = sourceChapters + itemChapters
             val intro = markers.introBoundsMs()
-            val durationMs = ticksToMs(source.runTimeTicks?.takeIf { it > 0 } ?: item.runTimeTicks ?: 0)
-
             return PlaybackPlan(
                 itemId = item.id,
                 seriesId = item.seriesId,
                 title = item.name,
                 url = url,
                 isHls = isHls,
-                transcode = transcode,
+                transcode = audioOnly || transcode,
                 mediaSourceId = source.id,
                 playSessionId = playback.playSessionId,
-                startPositionMs = resumeStartMs(
-                    resumeTicks = item.userData?.playbackPositionTicks ?: 0,
-                    durationMs = durationMs,
-                ),
+                startPositionMs = playbackPositionMs,
                 durationMs = durationMs,
-                videoLabel = videoLabel,
+                videoLabel = if (audioOnly) "AAC 音频" else videoLabel,
                 audioTracks = audioTracks,
                 subtitleTracks = subtitleTracks,
-                initialAudioIndex = if (transcode) source.defaultAudioStreamIndex ?: requestedAudio else requestedAudio
-                    ?: source.defaultAudioStreamIndex,
-                defaultSubtitleIndex = defaultSubtitle,
+                initialAudioIndex = if (audioOnly) resolvedAudioIndex else if (transcode) {
+                    source.defaultAudioStreamIndex ?: requestedAudio
+                } else requestedAudio ?: source.defaultAudioStreamIndex,
+                defaultSubtitleIndex = defaultSubtitle.takeUnless { audioOnly },
                 subtitleUrls = subtitleUrls,
                 chapters = chapters,
-                container = source.container,
-                videoWidth = video?.width,
-                videoHeight = video?.height,
+                container = if (audioOnly) "ts" else source.container,
+                videoWidth = video?.width.takeUnless { audioOnly },
+                videoHeight = video?.height.takeUnless { audioOnly },
+                audioOnly = audioOnly,
                 introStartMs = intro?.first,
                 introEndMs = intro?.second,
                 creditsStartMs = markers.firstOrNull { it.markerType.equals("CreditsStart", true) }

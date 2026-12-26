@@ -1584,6 +1584,8 @@ internal fun buildMediaItem(
                     artworkUri?.let(::setArtworkUri)
                 }.build(),
         )
+    // long：main.m3u8 不以扩展名结尾，显式标注 HLS 让 Media3 选择分段解析器。
+    if (plan.isHls) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
     subtitleConfiguration?.let { builder.setSubtitleConfigurations(listOf(it)) }
     return builder.build()
 }

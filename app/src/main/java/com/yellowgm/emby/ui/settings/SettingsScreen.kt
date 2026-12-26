@@ -432,9 +432,15 @@ private fun InteractionOptions(repository: EmbyRepository) {
         }
         HillsDivider()
         HillsToggleRow("后台仅音频播放", controls.backgroundAudioOnly,
-            "离开应用后继续播放声音并关闭视频画面") { enabled ->
+            "离开应用后请求低码率 HLS 音频流；服务器不支持时自动兼容播放") { enabled ->
             // long：独立开关只覆盖运行时后台行为，关闭时保留用户原先的返回桌面偏好。
             update { it.copy(backgroundAudioOnly = enabled) }
+        }
+        HillsDivider()
+        val audioBitrates = listOf(64, 96, 128, 192)
+        HillsChoiceRow("后台音频码率", "${controls.backgroundAudioBitrateKbps} kbps",
+            audioBitrates.map { "$it kbps" }) { index ->
+            update { it.copy(backgroundAudioBitrateKbps = audioBitrates[index]) }
         }
         HillsDivider()
         HillsToggleRow("锁屏后台继续播放", controls.continueOnLockScreen,
