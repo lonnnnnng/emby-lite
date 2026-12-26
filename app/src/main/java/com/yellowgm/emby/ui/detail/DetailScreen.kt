@@ -768,6 +768,20 @@ private fun DetailContent(
             onDeleted = { deleted -> if (deleted.id == item.id) onBack() else onDeletedEpisode() },
             cast = cast,
             onCastChanged = { cast = it },
+            onPlayLocally = { media, source ->
+                val sameSelection = media.id == actionTarget?.id && source?.id == mediaSource?.id
+                // long：投屏失败回本机时沿用当前版本和轨道选择，避免用户回到详情页后再次配置。
+                onPlay(
+                    media.id,
+                    media.name,
+                    source?.id,
+                    false,
+                    selectedAudioIndex.takeIf { sameSelection },
+                    selectedSubtitleIndex.takeIf { sameSelection },
+                    selectedAudioDisabled && sameSelection,
+                    selectedSubtitleDisabled && sameSelection,
+                )
+            },
         )
     }
     var selectedGalleryIndex by rememberSaveable(item.id) { mutableStateOf<Int?>(null) }

@@ -144,12 +144,44 @@ grep -q "$package_name/com.yellowgm.emby.MainActivity" "$artifact_dir/activity.t
     exit 4
 }
 adb -s "$device_serial" exec-out screencap -p > "$artifact_dir/cold-start.png"
+# long：把系统媒体会话和通知状态与冷启动画面一起归档，播放器回归失败时可以区分应用进程、MediaSession 和通知权限问题。
+adb -s "$device_serial" shell dumpsys media_session > "$artifact_dir/media-session-cold-start.txt"
+adb -s "$device_serial" shell dumpsys notification > "$artifact_dir/notification-cold-start.txt"
 
 if $manual_player_smoke; then
-    print "请在 $device_serial 上依次完成：进入详情页、开始播放、切换横屏、退出播放器并确认回到竖屏详情页。"
-    print -n "完成且画面与播放均正常后输入 PASS，其他内容视为失败："
+    print "请在 $device_serial 上进入一个仍有下一集的剧集详情页并开始播放。保持播放器或锁屏通知可见，确认上一集、播放/暂停、下一集控制正常后输入 PLAYING。"
+    print -n "播放中通知和控制正常后输入 PLAYING，其他内容视为失败："
+    read -r playing_confirmation
+    [[ "$playing_confirmation" == "PLAYING" ]] || { print -u2 "播放器播放中通知验收未通过"; exit 5; }
+    # long：播放中先保存系统状态，确保下一集动作是在真实通知和 MediaSession 中出现，而不是只靠 JVM 测试推断。
+    adb -s "$device_serial" shell dumpsys media_session > "$artifact_dir/media-session-player-playing.txt"
+    adb -s "$device_serial" shell dumpsys notification > "$artifact_dir/notification-player-playing.txt"
+    adb -s "$device_serial" exec-out screencap -p > "$artifact_dir/player-smoke-playing.png"
+    # long：通知可能来自无 MediaSession 的前台服务，发布门禁必须确认播放器设置开启后系统会话确实注册。
+    if ! grep -Eq "Media button session is .*${package_name}/" "$artifact_dir/media-session-player-playing.txt"; then
+        print -u2 "播放中未发现 ${package_name} 的活跃 MediaSession，请确认已开启 MediaSession 设置"
+        exit 5
+    fi
+    if ! grep -Eq '跳转到下一项|下一集' "$artifact_dir/notification-player-playing.txt"; then
+        print -u2 "播放中通知缺少下一集动作，详见 $artifact_dir/notification-player-playing.txt"
+        exit 5
+    fi
+    print "现在继续完成横竖屏切换、蓝牙或系统媒体键控制、退出播放器，并确认回到竖屏详情页。"
+    print -n "全部完成且退出后通知与 MediaSession 已清理时输入 PASS，其他内容视为失败："
     read -r confirmation
     [[ "$confirmation" == "PASS" ]] || { print -u2 "播放器人工验收未通过"; exit 5; }
+    # long：人工播放路径结束后再保存一次系统状态，保留通知动作、下一集能力和退出后的会话清理证据。
+    adb -s "$device_serial" shell dumpsys media_session > "$artifact_dir/media-session-player-smoke.txt"
+    adb -s "$device_serial" shell dumpsys notification > "$artifact_dir/notification-player-smoke.txt"
+    adb -s "$device_serial" exec-out screencap -p > "$artifact_dir/player-smoke-end.png"
+    if grep -Eq "Media button session is .*${package_name}" "$artifact_dir/media-session-player-smoke.txt"; then
+        print -u2 "退出播放器后仍保留 MediaSession，详见 $artifact_dir/media-session-player-smoke.txt"
+        exit 6
+    fi
+    if grep -Eq "pkg=${package_name} .*id=(1001|31)" "$artifact_dir/notification-player-smoke.txt"; then
+        print -u2 "退出播放器后仍保留自建播放通知，详见 $artifact_dir/notification-player-smoke.txt"
+        exit 6
+    fi
 fi
 
 stop_logcat_capture

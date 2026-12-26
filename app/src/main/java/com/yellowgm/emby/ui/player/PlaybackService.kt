@@ -320,6 +320,8 @@ class PlaybackService : MediaSessionService() {
             val title = player.currentMediaItem?.mediaMetadata?.displayTitle
                 ?: player.currentMediaItem?.mediaMetadata?.title
                 ?: "Emby Lite"
+            val hasNextEpisodeAction = nextEpisodeAvailable && nextEpisodeAction != null
+            val notificationActions = playbackNotificationActions(hasNextEpisodeAction, player.playWhenReady)
             val notification = NotificationCompat.Builder(this, BACKGROUND_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(title)
@@ -332,18 +334,20 @@ class PlaybackService : MediaSessionService() {
                 .setOngoing(shouldKeepAlive)
                 .setOnlyAlertOnce(true)
                 .setStyle(androidx.media.app.NotificationCompat.MediaStyle().setShowActionsInCompactView(0, 1, 2))
-                .addAction(android.R.drawable.ic_media_rew, "快退", serviceAction(ACTION_REWIND))
-                .addAction(
-                    if (player.playWhenReady) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                    if (player.playWhenReady) "暂停" else "播放", serviceAction(ACTION_PLAY_PAUSE),
-                )
                 .apply {
-                    if (nextEpisodeAvailable && nextEpisodeAction != null) {
-                        addAction(android.R.drawable.ic_media_next, "下一集", serviceAction(ACTION_NEXT_EPISODE))
+                    // long：通知实际动作和 JVM 断言共用同一份有序定义，避免名称正确但点击动作错位。
+                    notificationActions.forEach { action ->
+                        val (icon, intentAction) = when (action.kind) {
+                            PlaybackNotificationActionKind.REWIND -> android.R.drawable.ic_media_rew to ACTION_REWIND
+                            PlaybackNotificationActionKind.PLAY_PAUSE ->
+                                (if (player.playWhenReady) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play) to ACTION_PLAY_PAUSE
+                            PlaybackNotificationActionKind.NEXT_EPISODE -> android.R.drawable.ic_media_next to ACTION_NEXT_EPISODE
+                            PlaybackNotificationActionKind.FORWARD -> android.R.drawable.ic_media_ff to ACTION_FORWARD
+                            PlaybackNotificationActionKind.STOP -> android.R.drawable.ic_menu_close_clear_cancel to ACTION_STOP
+                        }
+                        addAction(icon, action.label, serviceAction(intentAction))
                     }
                 }
-                .addAction(android.R.drawable.ic_media_ff, "快进", serviceAction(ACTION_FORWARD))
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", serviceAction(ACTION_STOP))
                 .apply {
                     if (player.duration > 0) setProgress(player.duration.toInt(), player.currentPosition.toInt(), false)
                 }
@@ -487,3 +491,25 @@ class PlaybackService : MediaSessionService() {
 internal fun streamDataSource(client: OkHttpClient, session: Session): OkHttpDataSource.Factory =
     OkHttpDataSource.Factory(client.withPlaybackIdentity(session))
         .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
+
+/**
+ * 返回自建通知的动作顺序，供通知构建和 JVM 回归共同使用。
+ *
+ * long：下一集是条件动作，必须在通知列表中固定插入位置，系统紧凑媒体卡片才不会把快进误显示成下一集。
+ */
+internal enum class PlaybackNotificationActionKind { REWIND, PLAY_PAUSE, NEXT_EPISODE, FORWARD, STOP }
+
+internal data class PlaybackNotificationAction(val kind: PlaybackNotificationActionKind, val label: String)
+
+internal fun playbackNotificationActions(
+    hasNextEpisodeAction: Boolean,
+    playing: Boolean,
+): List<PlaybackNotificationAction> = buildList {
+    add(PlaybackNotificationAction(PlaybackNotificationActionKind.REWIND, "快退"))
+    add(PlaybackNotificationAction(PlaybackNotificationActionKind.PLAY_PAUSE, if (playing) "暂停" else "播放"))
+    if (hasNextEpisodeAction) {
+        add(PlaybackNotificationAction(PlaybackNotificationActionKind.NEXT_EPISODE, "下一集"))
+    }
+    add(PlaybackNotificationAction(PlaybackNotificationActionKind.FORWARD, "快进"))
+    add(PlaybackNotificationAction(PlaybackNotificationActionKind.STOP, "停止"))
+}

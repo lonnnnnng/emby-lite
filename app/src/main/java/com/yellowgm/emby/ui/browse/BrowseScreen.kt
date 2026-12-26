@@ -343,6 +343,31 @@ fun BrowseScreen(
         val selectedArtwork = featuredArt.getOrNull(carouselItemIndex(pager.currentPage, featuredArt.size))
         val backdrop = artworkBackdrop(selectedArtwork?.let { vm.artworkTones[it] })
 
+        val homeImagePrefetchRequests = buildList {
+            // long：首页轮播首屏只预取当前推荐池，避免用户还未滚动到的后续媒体库被提前下载。
+            featuredArt.filterNotNull().take(5).forEach { url ->
+                add(HomeImagePrefetchRequest(url, width = 960, height = 800))
+            }
+            // long：继续观看卡片是冷启动后的第二个高频区域，优先准备横向预览图。
+            state.resume.take(10).forEach { item ->
+                repository.previewImageUrl(item)?.let { url ->
+                    add(HomeImagePrefetchRequest(url, width = 640, height = 360))
+                }
+            }
+            // long：媒体库入口和首批预览各取少量海报，保证首屏展开后不再出现整排骨架屏。
+            homeLibraries.take(4).forEach { library ->
+                repository.posterUrl(library, maxHeight = 300)?.let { url ->
+                    add(HomeImagePrefetchRequest(url, width = 300, height = 440))
+                }
+                vm.previewItems(library.id).orEmpty().take(5).forEach { item ->
+                    repository.posterUrl(item, maxHeight = 480)?.let { url ->
+                        add(HomeImagePrefetchRequest(url, width = 360, height = 540))
+                    }
+                }
+            }
+        }
+        HomeImagePrefetch(homeImagePrefetchRequests)
+
         val carouselRequest = HomeCarouselRequestKey(sessionGeneration, carouselSource, recommendationRetry)
         LaunchedEffect(server, carouselRequest, media.showHomeArtwork) {
             if (server == null || !media.showHomeArtwork) return@LaunchedEffect

@@ -1,12 +1,19 @@
 package com.yellowgm.emby.data
 
 import com.yellowgm.emby.data.offline.DownloadProblem
+import com.yellowgm.emby.data.offline.DownloadStatus
+import com.yellowgm.emby.data.offline.OfflineDownload
 import com.yellowgm.emby.data.offline.offlineEligibility
 import com.yellowgm.emby.data.offline.completedFileMatches
 import com.yellowgm.emby.data.offline.requireStorage
 import com.yellowgm.emby.data.offline.transferHeaders
+import com.yellowgm.emby.data.offline.downloadFile
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -91,4 +98,95 @@ class DownloadTransferTest {
         requireStorage(disk, 1024L * 1024)
         assertThrows(DownloadProblem::class.java) { requireStorage(disk, 1024L * 1024 + 1) }
     }
+
+    @Test
+    fun proxyIgnoringRangeRequiresRestartAndDoesNotAppendTheFullResponse() {
+        val server = MockWebServer()
+        val fullBody = ByteArray(1_000) { (it % 127).toByte() }
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(fullBody)))
+        server.start()
+        val directory = java.nio.file.Files.createTempDirectory("emby-download-range").toFile()
+        val partial = File(directory, "partial.media").apply { writeBytes(ByteArray(256) { 7 }) }
+        val completed = File(directory, "completed.media")
+        val task = downloadTask(validator = "\"source-v1\"", totalBytes = 1_000)
+
+        try {
+            val failure = runBlocking {
+                try {
+                    downloadFile(
+                        client = OkHttpClient(),
+                        request = Request.Builder().url(server.url("/media")).build(),
+                        file = partial,
+                        completedFile = completed,
+                        task = task,
+                        onHeaders = {},
+                        onProgress = {},
+                    )
+                    null
+                } catch (problem: DownloadProblem) {
+                    problem
+                }
+            }
+            val request = server.takeRequest()
+
+            assertNotNull(failure)
+            assertTrue(failure!!.restartRequired)
+            assertEquals("bytes=256-", request.getHeader("Range"))
+            assertEquals("\"source-v1\"", request.getHeader("If-Range"))
+            assertArrayEquals(ByteArray(256) { 7 }, partial.readBytes())
+            assertFalse(completed.exists())
+        } finally {
+            server.shutdown()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unauthorizedDownloadResponseSurfacesPermissionGuidance() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(403).setBody("forbidden"))
+        server.start()
+        val directory = java.nio.file.Files.createTempDirectory("emby-download-permission").toFile()
+        val partial = File(directory, "partial.media")
+
+        try {
+            val failure = runBlocking {
+                try {
+                    downloadFile(
+                        client = OkHttpClient(),
+                        request = Request.Builder().url(server.url("/media")).build(),
+                        file = partial,
+                        completedFile = File(directory, "completed.media"),
+                        task = downloadTask(),
+                        onHeaders = {},
+                        onProgress = {},
+                    )
+                    null
+                } catch (problem: DownloadProblem) {
+                    problem
+                }
+            }
+
+            assertEquals("下载被拒绝，请检查 Emby 账号和下载权限", failure?.message)
+        } finally {
+            server.shutdown()
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun downloadTask(validator: String? = null, totalBytes: Long? = null) = OfflineDownload(
+        id = "download-1",
+        accountId = "account-1",
+        ownerLabel = "test",
+        serverId = "server-1",
+        itemId = "item-1",
+        sourceId = "source-1",
+        title = "test item",
+        version = "1080p",
+        container = "mkv",
+        durationMs = 0,
+        validator = validator,
+        totalBytes = totalBytes,
+        status = DownloadStatus.DOWNLOADING,
+    )
 }

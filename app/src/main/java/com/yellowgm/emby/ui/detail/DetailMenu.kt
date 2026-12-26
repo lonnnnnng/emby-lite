@@ -79,6 +79,7 @@ internal fun DetailMenuFlow(
     onDeleted: (EmbyItem) -> Unit,
     cast: DetailCastSession?,
     onCastChanged: (DetailCastSession?) -> Unit,
+    onPlayLocally: (EmbyItem, MediaSource?) -> Unit,
 ) {
     val owner = selection.owner
     val target = selection.playable
@@ -169,7 +170,16 @@ internal fun DetailMenuFlow(
         MenuPanel.CROSS_SERVER -> if (target != null && onOpenCrossServer != null) {
             CrossServerMoviesDialog(repository, target, onOpenCrossServer, onDismiss)
         }
-        MenuPanel.CAST -> if (target != null) CastDetailSheet(repository, owner, target, source, cast, onCastChanged, onDismiss)
+        MenuPanel.CAST -> if (target != null) CastDetailSheet(
+            repository = repository,
+            owner = owner,
+            item = target,
+            source = source,
+            cast = cast,
+            onCastChanged = onCastChanged,
+            onPlayLocally = onPlayLocally,
+            onDismiss = onDismiss,
+        )
         MenuPanel.EXTERNAL -> if (target != null) ExternalDetailSheet(repository, owner, target, source, onDismiss)
         MenuPanel.METADATA -> if (managed != null) MetadataDetailSheet(media, owner, managed, onDismiss) {
             updated(managed, "元数据已保存")

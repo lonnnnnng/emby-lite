@@ -222,7 +222,7 @@ GitHub Actions 会在 PR、推送到 `main` 和手动触发时运行 JVM 单测�
 DEVICE_SERIAL='真机序列号' ./tools/release-device-gate.sh --manual-player-smoke
 ```
 
-脚本会在不清除应用数据的情况下覆盖安装并冷启动。随后需要在同一台设备上手动完成详情进入、视频起播、横竖屏切换及退出播放器。日志检测到 `FATAL EXCEPTION` 或 `VerifyError` 时门禁失败。门禁证据会另存到 `reports/release-gate/`，其中包含本轮预检摘要和签名证书摘要。
+脚本会在不清除应用数据的情况下覆盖安装并冷启动。开始人工步骤前，请在播放器设置中开启 `MediaSession`，然后在同一台设备上保持一个有下一集的剧集播放，输入 `PLAYING` 让脚本保存播放中通知和活跃 MediaSession，再完成横竖屏切换、系统媒体键或蓝牙控制及退出播放器，输入 `PASS` 让脚本检查退出后的会话和通知清理。播放中没有活跃 MediaSession、日志检测到 `FATAL EXCEPTION` 或 `VerifyError` 时门禁失败。门禁证据会另存到 `reports/release-gate/`，其中包含本轮预检摘要和签名证书摘要。
 
 `--release-instrumentation` 会实际执行 `connectedReleaseAndroidTest`，Gradle 可能在测试结束时卸载正式包，因此只适合可清理的验收设备。设备日志、APK、mapping 和门禁结果归档在被 Git 忽略的 `reports/release-gate/`。
 

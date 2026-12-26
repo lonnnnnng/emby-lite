@@ -78,6 +78,25 @@ private const val RECEIVER_DISCONNECTED = "接收设备连接中断，可重新�
 private const val RECEIVER_SESSION_RESET = "接收端播放会话已重置，可重新搜索设备"
 private const val CAST_SEEK_STEP_SECONDS = 10L
 
+/**
+ * 将 Emby 片源容器映射为 DLNA 接收端需要的 MIME。
+ *
+ * long：未知容器不能继续用 video/mpeg 冒充，否则部分电视会接受 URI 却在首帧处静默失败，
+ * 面板应该尽早给出回本机播放入口。
+ */
+internal fun dlnaMimeType(container: String?): String? = when (container?.trim()?.lowercase()) {
+    "mp4", "m4v", "mov" -> "video/mp4"
+    "mkv", "matroska" -> "video/x-matroska"
+    "ts", "m2ts", "mpegts" -> "video/mp2t"
+    "webm" -> "video/webm"
+    "avi" -> "video/x-msvideo"
+    "mpeg", "mpg" -> "video/mpeg"
+    else -> null
+}
+
+internal fun shouldOfferLocalCastRecovery(castFailed: Boolean, sourceAvailable: Boolean): Boolean =
+    castFailed && sourceAvailable
+
 @Composable
 internal fun CastDetailSheet(
     repository: EmbyRepository,
@@ -86,6 +105,7 @@ internal fun CastDetailSheet(
     source: MediaSource?,
     cast: DetailCastSession?,
     onCastChanged: (DetailCastSession?) -> Unit,
+    onPlayLocally: (EmbyItem, MediaSource?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -107,6 +127,7 @@ internal fun CastDetailSheet(
     var speedMenuOpen by remember { mutableStateOf(false) }
     var endCastConfirmation by remember { mutableStateOf(false) }
     var controlEpoch by remember { mutableStateOf(0L) }
+    var castFailure by remember(item.id) { mutableStateOf(false) }
     val playSpeed = cast?.takeIf { it.owner == owner && it.itemId == item.id }?.playSpeed ?: "1"
     var connectionWasLost by remember(item.id) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -225,28 +246,38 @@ internal fun CastDetailSheet(
                     onClick = {
                         if (source != null) task.run {
                             controlEpoch += 1
-                            val url = repository.handoffStream(owner, item, source)
-                            val mime = when (source.container?.lowercase()) {
-                                "mp4", "m4v", "mov" -> "video/mp4"
-                                "mkv", "matroska" -> "video/x-matroska"
-                                "ts", "mpegts" -> "video/mp2t"
-                                else -> "video/mpeg"
+                            val mime = dlnaMimeType(source.container)
+                            if (mime == null) {
+                                castFailure = true
+                                notice = "接收端不支持 ${source.container?.uppercase() ?: "未知"} 片源格式"
+                                return@run
                             }
-                            DlnaCast.start(receiver, url, item.name, mime)
-                            onCastChanged(DetailCastSession(owner, item.id, receiver))
-                            // long：设备短暂断网后可能丢失解码会话，优先用断线前回读的位置恢复同一集。
-                            val resumeFrom = lastKnownPosition ?: resume
-                            if (resumeFrom > 0) {
-                                position = resumeFrom
-                                lastKnownPosition = resumeFrom
-                                try {
-                                    DlnaCast.seekForResume(receiver, resumeFrom)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    connectionWasLost = true
-                                    notice = "接收端未能跳转到续播位置"
+                            try {
+                                val url = repository.handoffStream(owner, item, source)
+                                DlnaCast.start(receiver, url, item.name, mime)
+                                castFailure = false
+                                onCastChanged(DetailCastSession(owner, item.id, receiver))
+                                // long：设备短暂断网后可能丢失解码会话，优先用断线前回读的位置恢复同一集。
+                                val resumeFrom = lastKnownPosition ?: resume
+                                if (resumeFrom > 0) {
+                                    position = resumeFrom
+                                    lastKnownPosition = resumeFrom
+                                    try {
+                                        DlnaCast.seekForResume(receiver, resumeFrom)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        connectionWasLost = true
+                                        castFailure = true
+                                        notice = "接收端未能跳转到续播位置"
+                                    }
                                 }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // long：接收端拒绝格式或网络中断时保留当前详情页，给用户直接回本机播放的恢复路径。
+                                castFailure = true
+                                notice = "投屏失败，可回本机播放或重新搜索设备"
                             }
                         }
                     },
@@ -255,6 +286,22 @@ internal fun CastDetailSheet(
                         Text(receiver.name, style = AppTextStyles.serverName)
                         Text(receiver.controlUrl.host, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (shouldOfferLocalCastRecovery(castFailure, source != null)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(onClick = {
+                            castFailure = false
+                            notice = null
+                            scan()
+                        }, enabled = !task.busy) { Text("重新搜索设备") }
+                        TextButton(onClick = {
+                            onPlayLocally(item, source)
+                            onDismiss()
+                        }, enabled = !task.busy) { Text("回本机播放") }
                     }
                 }
                 TextButton(onClick = ::scan, enabled = !task.busy) { Text("重新搜索") }
@@ -409,6 +456,23 @@ internal fun CastDetailSheet(
                         devices = null
                         scan()
                     }) { Text("重新搜索设备") }
+                }
+                if (shouldOfferLocalCastRecovery(castFailure, source != null)) {
+                    TextButton(enabled = !task.busy, onClick = {
+                        task.run {
+                            // long：续播跳转失败后接收端可能仍在从片头播放，切回本机前尽量停止它，避免两端同时消耗流量。
+                            try {
+                                DlnaCast.stop(device)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // 接收端已断线时停止请求可能失败，本机恢复仍应继续。
+                            }
+                            onCastChanged(null)
+                            onPlayLocally(item, source)
+                            onDismiss()
+                        }
+                    }) { Text("回本机播放") }
                 }
             }
         }
