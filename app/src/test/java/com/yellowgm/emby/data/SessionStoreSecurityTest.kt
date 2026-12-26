@@ -233,6 +233,20 @@ class SessionStoreSecurityTest {
     }
 
     @Test
+    fun homeSectionPreferencesPersistPerAccountIncludingTheDefaultLayout() = runBlocking {
+        val store = SessionStore(dataStore, cipher)
+        val first = EmbyRepository.HomeLayout(showResume = false, showLatest = false)
+        store.saveHomeLayout("server-a|user", first)
+        store.saveHomeLayout("server-b|user", EmbyRepository.HomeLayout())
+
+        val restored = SessionStore(dataStore, cipher).homeLayouts()
+        assertEquals(first, restored["server-a|user"])
+        assertEquals(EmbyRepository.HomeLayout(), restored["server-b|user"])
+        assertEquals(2, restored.size)
+        assertNull(restored["server-c|user"])
+    }
+
+    @Test
     fun browsingAndSearchPreferencesStayWithinTheSavedAccount() = runBlocking {
         val store = SessionStore(dataStore, cipher)
         val view = LibraryViewPreference("DateCreated", "Descending", "IsFavorite")

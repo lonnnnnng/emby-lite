@@ -259,35 +259,36 @@ private fun SettingsLink(icon: ImageVector, title: String, subtitle: String? = n
 @Composable
 private fun HomeOptions(repository: EmbyRepository) {
     val session by repository.session.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    var layout by remember(session?.userId, session?.serverUrl) { mutableStateOf<EmbyRepository.HomeLayout?>(null) }
-    LaunchedEffect(session?.serverUrl, session?.userId) { layout = repository.homeLayout() }
+    val accountId = repository.currentAccountId()
+    val layout = remember(repository, accountId) { repository.homeLayoutState(accountId) }
+    val current by layout.collectAsStateWithLifecycle()
+    // long：固定设置行始终显示本地值，首次迁移旧版服务器偏好只在后台进行，避免进入页面时闪动或改变高度。
+    LaunchedEffect(repository, accountId, session?.serverUrl) { repository.homeLayout() }
     HillsSectionTitle("首页显示")
-    val current = layout
-    if (current == null) {
-        LoadingIndicator(Modifier.fillMaxWidth().height(56.dp))
-        return
-    }
-    fun update(next: EmbyRepository.HomeLayout) {
-        layout = next
-        scope.launch { repository.saveHomeLayout(next) }
-    }
     HillsGroup {
-        HillsToggleRow("继续观看", current.showResume) { update(current.copy(showResume = it)) }
+        HillsToggleRow("继续观看", current.showResume) { enabled ->
+            repository.updateHomeLayout { it.copy(showResume = enabled) }
+        }
         HillsDivider()
-        HillsToggleRow("接下来看", current.showNextUp) { update(current.copy(showNextUp = it)) }
+        HillsToggleRow("接下来看", current.showNextUp) { enabled ->
+            repository.updateHomeLayout { it.copy(showNextUp = enabled) }
+        }
         HillsDivider()
-        HillsToggleRow("我的媒体库", current.showLibraries) { update(current.copy(showLibraries = it)) }
+        HillsToggleRow("我的媒体库", current.showLibraries) { enabled ->
+            repository.updateHomeLayout { it.copy(showLibraries = enabled) }
+        }
         HillsDivider()
-        HillsToggleRow("分库预览", current.showLatest) { update(current.copy(showLatest = it)) }
+        HillsToggleRow("分库预览", current.showLatest) { enabled ->
+            repository.updateHomeLayout { it.copy(showLatest = enabled) }
+        }
         if (session != null) {
             var showLibraries by remember(session) { mutableStateOf(false) }
             HillsDivider()
             SettingsLink(Icons.Outlined.VideoLibrary, "首页媒体库", "调整快捷入口和分库预览的顺序与显隐") { showLibraries = true }
             if (showLibraries) {
                 val active = session ?: return@HillsGroup
-                val accountId = repository.currentAccountId() ?: return@HillsGroup
-                HomeLibraryDialog(repository, active, accountId) { showLibraries = false }
+                val activeAccountId = accountId ?: return@HillsGroup
+                HomeLibraryDialog(repository, active, activeAccountId) { showLibraries = false }
             }
         }
     }

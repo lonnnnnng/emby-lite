@@ -162,6 +162,12 @@ class EmbyRepository(
     private val aggregateFeedCache = AggregateFeedCache()
     internal val aggregateFeedRevision = aggregateFeedCache.revision
     private val releaseChecker = GitHubReleaseChecker(httpClient)
+    private val homeLayouts = HomeLayoutPreferences(
+        scope = scope,
+        writeLocal = store::saveHomeLayout,
+        readRemote = { api.displayPreferences(it) },
+        writeRemote = { session, preferences -> api.saveDisplayPreferences(session, preferences) },
+    )
 
     /** Shared OkHttp client so media downloads reuse the API connection pool. */
     fun streamClient(): okhttp3.OkHttpClient = httpClient.newBuilder()
@@ -238,6 +244,7 @@ class EmbyRepository(
             // Login form stays blank: no credentials are prefilled anywhere.
             _prefill.value = Prefill()
             _accounts.value = stored.accounts
+            homeLayouts.restore(store.homeLayouts())
             val active = startupAccount(stored.accounts, stored.activeId)
             if (active != null) {
                 if (active.routes.isNotEmpty() || active.routeFailoverEnabled) {
@@ -1263,7 +1270,8 @@ class EmbyRepository(
         return target.build().toString()
     }
 
-    /** Home rows the user can hide; stored in DisplayPreferences CustomPrefs. */
+    /** 首页区块偏好按账号保存在本机，并同步到 DisplayPreferences CustomPrefs。 */
+    @Serializable
     data class HomeLayout(
         val showResume: Boolean = true,
         val showNextUp: Boolean = true,
@@ -1311,20 +1319,14 @@ class EmbyRepository(
 
     suspend fun homeLayout(): HomeLayout {
         val session = _session.value ?: return HomeLayout()
-        val prefs = runCatching { api.displayPreferences(session) }.getOrNull() ?: return HomeLayout()
-        return HomeLayout.decode(prefs.customPrefs[HomeLayout.keyName()])
+        return homeLayouts.load(accountIdForSession(session), session)
     }
 
-    suspend fun saveHomeLayout(layout: HomeLayout) {
+    internal fun homeLayoutState(accountId: String?): StateFlow<HomeLayout> = homeLayouts.state(accountId)
+
+    internal fun updateHomeLayout(transform: (HomeLayout) -> HomeLayout) {
         val session = _session.value ?: return
-        val existing = runCatching { api.displayPreferences(session) }.getOrNull()
-        val merged = DisplayPreferences(
-            id = existing?.id ?: "EmbyLite-home",
-            client = "EmbyLite",
-            sortBy = existing?.sortBy,
-            customPrefs = (existing?.customPrefs ?: emptyMap()) + (HomeLayout.keyName() to layout.encode()),
-        )
-        runCatching { api.saveDisplayPreferences(session, merged) }
+        homeLayouts.update(accountIdForSession(session), session, transform)
     }
 
     suspend fun attachments(itemId: String): List<MediaAttachment> =

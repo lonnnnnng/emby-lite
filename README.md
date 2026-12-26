@@ -6,7 +6,7 @@
 
 面向自建 Emby 服务的 Android 客户端。连接自己的服务器后，可以浏览媒体库、管理多个账号、查找作品、播放视频、下载离线观看，也可以将内容投放到局域网中的 DLNA 接收设备。
 
-> 当前源码版本为 **v1.35.16**，`versionCode` 为 `71`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
+> 当前源码版本为 **v1.35.17**，`versionCode` 为 `72`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
 
 **快速入口**　[下载 APK](https://github.com/lonnnnnng/emby-lite/releases/latest) · [更新日志](CHANGELOG.md) · [设置项核验](docs/hills-settings-verification.md) · [开发与真机验收](#开发与发布验收)
 
@@ -150,7 +150,7 @@ flowchart LR
 | 推荐与人物 | `GET /Items/{itemId}/Similar` 获取类似作品，Items 查询通过 `PersonIds` 获取人物关联作品。 |
 | 图片与附加内容 | `GET /Items/{id}/Images/{type}` 获取图片，`GET /Items/{id}/ThemeMedia`、`GET /Videos/{id}/AdditionalParts` 和 `GET /Items/{id}/SpecialFeatures` 获取相关内容。 |
 | 用户状态 | `POST/DELETE /Users/{userId}/FavoriteItems/{itemId}` 管理收藏，`POST/DELETE /Users/{userId}/PlayedItems/{itemId}` 管理观看状态。`POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true` 用于移除续播。 |
-| 首页布局 | `GET/POST /DisplayPreferences/EmbyLite-home` 读写首页区块偏好。 |
+| 首页布局 | 首页区块开关按账号本地保存，打开设置直接显示。首次从 `GET /DisplayPreferences/EmbyLite-home` 迁移已有偏好，修改时本地生效并通过 `POST` 后台同步服务器。此配置独立于媒体数据缓存开关。 |
 
 </details>
 

@@ -1,6 +1,7 @@
 package com.yellowgm.emby.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -731,10 +732,16 @@ class EmbyApi(
             )
             .get()
             .build()
-        return runCatching { decode(request, DisplayPreferences.serializer()) }.getOrNull()
+        return try {
+            decode(request, DisplayPreferences.serializer())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    /** Persists the home layout back to the server (best effort). */
+    /** 同步首页区块偏好，失败由仓库保留本地选择。 */
     suspend fun saveDisplayPreferences(session: Session, prefs: DisplayPreferences, client: String = "EmbyLite") {
         val request = Request.Builder()
             .url(
@@ -748,7 +755,7 @@ class EmbyApi(
             )
             .post(json.encodeToString(DisplayPreferences.serializer(), prefs).toRequestBody(JSON_MEDIA))
             .build()
-        runCatching { execute(request) }
+        execute(request)
     }
 
     suspend fun personItems(

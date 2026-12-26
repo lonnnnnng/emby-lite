@@ -229,6 +229,7 @@ class SessionStore internal constructor(
         val AUTO_TRANSCODE = booleanPreferencesKey("auto_transcode")
         val DEVICE_ID = stringPreferencesKey("device_id")
         val MEDIA_PREFS = stringPreferencesKey("media_preferences")
+        val HOME_LAYOUTS = stringPreferencesKey("home_section_layouts")
         val PLAYER_CONTROLS = stringPreferencesKey("player_controls")
         val PLAYER_OPTIONS = stringPreferencesKey("player_options")
 
@@ -322,6 +323,17 @@ class SessionStore internal constructor(
 
     suspend fun saveMediaPreferences(value: MediaPreferences) {
         dataStore.edit { it[Keys.MEDIA_PREFS] = json.encodeToString(value) }
+    }
+
+    internal suspend fun homeLayouts(): Map<String, EmbyRepository.HomeLayout> =
+        decode(flow.first()[Keys.HOME_LAYOUTS], emptyMap())
+
+    internal suspend fun saveHomeLayout(accountId: String, layout: EmbyRepository.HomeLayout) {
+        dataStore.edit { prefs ->
+            // long：首页区块开关属于账号偏好，默认全开也需要保存，避免下次启动又等待服务器读取。
+            val layouts = decode<Map<String, EmbyRepository.HomeLayout>>(prefs[Keys.HOME_LAYOUTS], emptyMap())
+            prefs[Keys.HOME_LAYOUTS] = json.encodeToString(layouts + (accountId to layout))
+        }
     }
 
     internal fun homeLibraryLayout(accountId: String): Flow<HomeLibraryLayout> = flow
