@@ -110,7 +110,6 @@ import com.yellowgm.emby.data.mediaResolutionLabel
 import com.yellowgm.emby.data.toTrackOption
 import com.yellowgm.emby.data.versionLabel
 import com.yellowgm.emby.data.isEmbeddedPgs
-import com.yellowgm.emby.ui.common.ArtPlaceholder
 import com.yellowgm.emby.ui.common.ArtworkTitle
 import com.yellowgm.emby.ui.common.ArtworkHero
 import com.yellowgm.emby.ui.common.ErrorState
@@ -789,6 +788,8 @@ private fun DetailContent(
                 onUnavailable = { episodeArtwork?.unavailable(it) })
             DetailActions(
                 item, actionTarget, playbackDisplay.source, seasons.size, playTarget, onTogglePlayed, onToggleFavorite,
+                // long：合集本身只负责浏览子项，避免从合集页直接启动某个子项播放。
+                showPlayButton = item.type != "BoxSet",
                 choiceSources = playbackDisplay.sources,
                 choiceSelectionEnabled = !sourceSpecificationsLoading,
                 displayTarget = playbackDisplay.target ?: actionTarget,
@@ -867,8 +868,13 @@ private fun DetailContent(
         } else if (children.isNotEmpty()) {
             item { DetailHeading("内容") }
             items(children, key = { "child-${it.id}" }) { child ->
-                // long：合集与文件夹中的电影也先进入详情页，方便查看资料和版本后再决定播放。
-                ChildRow(item = child, onClick = { onOpenDetail(child) })
+                // long：合集子项先进入作品详情；合集里混有电影和剧集，因此用简介替代含义不一致的时长。
+                ChildRow(
+                    item = child,
+                    imageUrl = repository.posterUrl(child, maxHeight = 360),
+                    showSynopsis = item.type == "BoxSet",
+                    onClick = { onOpenDetail(child) },
+                )
             }
         }
 
@@ -955,6 +961,7 @@ private fun DetailContent(
                         name = attachment.name ?: "附加内容",
                         type = attachment.type ?: "Video",
                     ),
+                    showPlayOverlay = true,
                     onClick = { attachment.id?.let { onPlay(it, attachment.name ?: "附加内容", null, false, null, null, false, false) } },
                 )
             }
@@ -1054,6 +1061,7 @@ private fun DetailActions(
     onPlay: (String, String) -> Unit,
     onTogglePlayed: () -> Unit,
     onToggleFavorite: () -> Unit,
+    showPlayButton: Boolean,
     choiceSources: List<MediaSource>,
     choiceSelectionEnabled: Boolean,
     displayTarget: EmbyItem?,
@@ -1087,13 +1095,16 @@ private fun DetailActions(
         item.officialRating?.takeIf { it.isNotBlank() }?.let { add(it) }
         item.productionYear?.let { add(if (item.status == "Continuing") "$it 至今" else "$it") }
         if (seasonCount > 0) add("共 $seasonCount 季")
-        val runtimeTicks = listOfNotNull(
-            source?.runTimeTicks,
-            displayTarget?.runTimeTicks,
-            target?.runTimeTicks,
-            item.runTimeTicks,
-        ).firstOrNull { it > 0 }
-        runtimeTicks?.let(::detailRuntimeLabel)?.takeIf(String::isNotBlank)?.let { add(it) }
+        if (item.type != "BoxSet") {
+            // long：电影合集会选中首个电影作为播放信息来源，其片长不能代表整个合集。
+            val runtimeTicks = listOfNotNull(
+                source?.runTimeTicks,
+                displayTarget?.runTimeTicks,
+                target?.runTimeTicks,
+                item.runTimeTicks,
+            ).firstOrNull { it > 0 }
+            runtimeTicks?.let(::detailRuntimeLabel)?.takeIf(String::isNotBlank)?.let { add(it) }
+        }
     }.filter { it.isNotBlank() }
     val video = source?.mediaStreams?.firstOrNull { it.type == "Video" }
     val specs = listOfNotNull(
@@ -1141,56 +1152,58 @@ private fun DetailActions(
                 textAlign = TextAlign.Center,
             )
         }
-        val playButtonShape = CircleShape
-        Button(
-            onClick = { target?.let { onPlay(it.id, it.name) } },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-            shape = playButtonShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color.Transparent,
-                contentColor = colors.onPrimary,
-                disabledContainerColor = Color.Transparent,
-                disabledContentColor = colors.onSurfaceVariant,
-            ),
-            contentPadding = PaddingValues(0.dp),
-            enabled = target != null,
-        ) {
-            Box(
-                Modifier.weight(1f).heightIn(min = 44.dp).clip(playButtonShape)
-                    // long：续播进度以左侧亮色表示已播放比例，右侧半透明底色表示剩余时长，阅读方向与时间轴一致。
-                    .background(
-                        when {
-                            target == null -> colors.surfaceVariant
-                            resumeProgress != null -> colors.primary.copy(alpha = 0.72f)
-                            else -> colors.primary
-                        },
-                    ),
+        if (showPlayButton) {
+            val playButtonShape = CircleShape
+            Button(
+                onClick = { target?.let { onPlay(it.id, it.name) } },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = playButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = colors.onPrimary,
+                    disabledContainerColor = Color.Transparent,
+                    disabledContentColor = colors.onSurfaceVariant,
+                ),
+                contentPadding = PaddingValues(0.dp),
+                enabled = target != null,
             ) {
-                resumeProgress?.let { fraction ->
-                    Box(
-                        Modifier.fillMaxWidth(fraction).height(44.dp)
-                            .background(colors.primary),
-                    )
-                }
-                Row(
-                    Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    Modifier.weight(1f).heightIn(min = 44.dp).clip(playButtonShape)
+                        // long：续播进度以左侧亮色表示已播放比例，右侧半透明底色表示剩余时长，阅读方向与时间轴一致。
+                        .background(
+                            when {
+                                target == null -> colors.surfaceVariant
+                                resumeProgress != null -> colors.primary.copy(alpha = 0.72f)
+                                else -> colors.primary
+                            },
+                        ),
                 ) {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    val label = when {
-                        episodesLoading -> "正在读取分集…"
-                        episodesFailed -> "分集读取失败"
-                        target == null -> "暂无可播放内容"
-                        (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
-                        else -> "播放"
+                    resumeProgress?.let { fraction ->
+                        Box(
+                            Modifier.fillMaxWidth(fraction).height(44.dp)
+                                .background(colors.primary),
+                        )
                     }
-                    val position = target?.userData?.playbackPositionTicks ?: 0L
-                    Text(buildString {
-                        append(label)
-                        target?.episodeLabel?.let { append(' '); append(it) }
-                        position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
-                    }, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val label = when {
+                            episodesLoading -> "正在读取分集…"
+                            episodesFailed -> "分集读取失败"
+                            target == null -> "暂无可播放内容"
+                            (target.userData?.playbackPositionTicks ?: 0) > 0 -> "继续播放"
+                            else -> "播放"
+                        }
+                        val position = target?.userData?.playbackPositionTicks ?: 0L
+                        Text(buildString {
+                            append(label)
+                            target?.episodeLabel?.let { append(' '); append(it) }
+                            position.takeIf { it > 0 }?.let { append(" · "); append(playbackPositionLabel(it)) }
+                        }, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }
@@ -1789,7 +1802,13 @@ private fun EpisodeOverviewSheet(item: EmbyItem, repository: EmbyRepository, onD
 }
 
 @Composable
-private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
+private fun ChildRow(
+    item: EmbyItem,
+    imageUrl: String? = null,
+    showPlayOverlay: Boolean = false,
+    showSynopsis: Boolean = false,
+    onClick: () -> Unit,
+) {
     val fraction = progressFraction(item)
     Row(
         modifier = Modifier
@@ -1800,23 +1819,26 @@ private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
     ) {
         Box(
             modifier = Modifier
-                .size(58.dp)
+                .width(58.dp)
+                .aspectRatio(0.68f)
                 .clip(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            ArtPlaceholder(item, Modifier.fillMaxSize(), fontSize = 20.sp)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp),
-                )
+            MediaCover(item, imageUrl, Modifier.fillMaxSize())
+            if (showPlayOverlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -1828,20 +1850,32 @@ private fun ChildRow(item: EmbyItem, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item.episodeLabel?.let {
+            if (showSynopsis) {
+                item.overview?.takeIf(String::isNotBlank)?.let { overview ->
                     Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
+                        text = overview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                item.runTimeTicks?.let {
-                    Text(
-                        text = formatRuntime(it / 10_000),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item.episodeLabel?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    item.runTimeTicks?.let {
+                        Text(
+                            text = formatRuntime(it / 10_000),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             if (fraction != null) {
