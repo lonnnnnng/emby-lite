@@ -81,6 +81,7 @@ internal class OfflineDownloads(
             version = source.versionLabel(item.mediaSources.indexOf(source).coerceAtLeast(0)),
             container = source.container,
             durationMs = (source.runTimeTicks ?: item.runTimeTicks ?: 0) / 10_000,
+            sourceBitrate = source.bitrate,
             streams = (source.mediaStreams.ifEmpty { item.mediaStreams }).filterNot { it.isExternal },
             expectedBytes = expected,
         )

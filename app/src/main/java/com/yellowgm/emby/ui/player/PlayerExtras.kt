@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,15 +36,21 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ColorInfo
 import com.yellowgm.emby.ui.common.LoadingArtwork
 import com.yellowgm.emby.data.ChapterMarker
+import com.yellowgm.emby.data.MediaStream
 import com.yellowgm.emby.data.PlayerControlPreferences
+import com.yellowgm.emby.data.PlaybackPlan
 import com.yellowgm.emby.ui.common.formatClock
 import com.yellowgm.emby.ui.theme.AppTextStyles
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 internal val PlayerHudButtonHeight = 42.dp
 internal val PlayerHudHorizontalMargin = 10.dp
@@ -56,8 +63,21 @@ internal object PlayerHudColors {
     val secondary = Color(0xFFBCC1C8)
 }
 
-/** Live playback statistics pulled from the decoder's active tracks. */
+/** long：媒体源元数据和播放器实际选中格式分开保存，防止转码时把两者当成同一组参数。 */
 data class PlaybackStats(
+    val sourceSizeBytes: Long? = null,
+    val sourceBitrate: Long? = null,
+    val sourceContainer: String? = null,
+    val sourceWidth: Int? = null,
+    val sourceHeight: Int? = null,
+    val sourceCodec: String? = null,
+    val sourceFrameRate: Float? = null,
+    val sourceDynamicRange: String? = null,
+    val sourceDolbyVisionProfile: String? = null,
+    val sourceBitDepth: Int? = null,
+    val sourceColorPrimaries: String? = null,
+    val sourceColorSpace: String? = null,
+    val sourceColorTransfer: String? = null,
     val width: Int? = null,
     val height: Int? = null,
     val videoCodec: String? = null,
@@ -66,13 +86,14 @@ data class PlaybackStats(
     val audioCodec: String? = null,
     val audioChannels: Int? = null,
     val audioBitrate: Int? = null,
+    val audioSampleRate: Int? = null,
     val colorSpace: String? = null,
     val hdr: String? = null,
-    val container: String? = null,
     val dynamicRange: String? = null,
 )
 
-fun buildStats(planContainer: String?, video: Format?, audio: Format?): PlaybackStats {
+fun buildStats(plan: PlaybackPlan, video: Format?, audio: Format?): PlaybackStats {
+    val sourceVideo = plan.sourceVideo
     val color = video?.colorInfo
     val hdr = when {
         color == null -> null
@@ -90,6 +111,22 @@ fun buildStats(planContainer: String?, video: Format?, audio: Format?): Playback
         primaries
     }
     return PlaybackStats(
+        sourceSizeBytes = plan.sourceSizeBytes?.takeIf { it > 0 },
+        sourceBitrate = plan.sourceBitrate?.takeIf { it > 0 },
+        sourceContainer = plan.sourceContainer?.takeIf(String::isNotBlank)?.uppercase(),
+        sourceWidth = sourceVideo?.width?.takeIf { it > 0 },
+        sourceHeight = sourceVideo?.height?.takeIf { it > 0 },
+        sourceCodec = sourceVideo?.codec?.takeIf(String::isNotBlank)?.uppercase(),
+        sourceFrameRate = sourceVideo?.averageFrameRate?.takeIf { it > 0f },
+        sourceDynamicRange = sourceVideo?.videoRange?.takeIf(String::isNotBlank)
+            ?: sourceVideo?.videoRangeType?.takeIf(String::isNotBlank)
+            ?: sourceVideo?.extendedVideoType?.takeIf(String::isNotBlank),
+        sourceDolbyVisionProfile = sourceVideo?.extendedVideoSubTypeDescription
+            ?.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) },
+        sourceBitDepth = sourceVideo?.bitDepth?.takeIf { it > 0 },
+        sourceColorPrimaries = sourceVideo?.colorPrimaries?.takeIf(String::isNotBlank),
+        sourceColorSpace = sourceVideo?.colorSpace?.takeIf(String::isNotBlank),
+        sourceColorTransfer = sourceVideo?.colorTransfer?.takeIf(String::isNotBlank),
         width = video?.width?.takeIf { it > 0 },
         height = video?.height?.takeIf { it > 0 },
         videoCodec = video?.codecs?.uppercase() ?: video?.sampleMimeType,
@@ -98,44 +135,123 @@ fun buildStats(planContainer: String?, video: Format?, audio: Format?): Playback
         audioCodec = audio?.codecs?.uppercase() ?: audio?.sampleMimeType,
         audioChannels = audio?.channelCount?.takeIf { it > 0 },
         audioBitrate = audio?.bitrate?.takeIf { it > 0 },
+        audioSampleRate = audio?.sampleRate?.takeIf { it > 0 },
         colorSpace = colorSpace,
         hdr = hdr,
-        container = planContainer?.uppercase(),
         dynamicRange = video?.colorInfo?.takeIf { ColorInfo.isTransferHdr(it) }?.let { "HDR" },
     )
 }
 
+internal fun formatStatsSize(bytes: Long?): String? = formatStatsQuantity(bytes, listOf("B", "KB", "MB", "GB", "TB"))
+
+internal fun formatStatsBitrate(bitsPerSecond: Long?): String? =
+    formatStatsQuantity(bitsPerSecond, listOf("bps", "Kbps", "Mbps", "Gbps", "Tbps"))
+
+private fun formatStatsQuantity(value: Long?, units: List<String>): String? {
+    if (value == null || value <= 0) return null
+    var amount = value.toDouble()
+    var unitIndex = 0
+    while (amount >= 1024 && unitIndex < units.lastIndex) {
+        amount /= 1024
+        unitIndex++
+    }
+    // long：统计值用二进制单位并最多保留一位小数，和 Hills 的文件大小、码率呈现习惯一致。
+    val number = DecimalFormat("#,##0.#", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(amount)
+    return "$number ${units[unitIndex]}"
+}
+
 @Composable
-fun StatsOverlay(stats: PlaybackStats, decodeMode: String, modifier: Modifier = Modifier) {
+fun StatsOverlay(
+    stats: PlaybackStats,
+    decodeMode: String,
+    maxWidth: Dp = 360.dp,
+    maxHeight: Dp = 360.dp,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier = modifier
+            .widthIn(max = maxWidth)
+            .heightIn(max = maxHeight)
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black.copy(alpha = 0.72f))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("播放统计", color = Color.White, style = AppTextStyles.diagnostic.copy(fontWeight = FontWeight.Bold))
-            Spacer(Modifier.width(8.dp))
-            Text(decodeMode, color = MaterialTheme.colorScheme.secondary, style = AppTextStyles.diagnostic)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("播放统计", color = Color.White, style = AppTextStyles.diagnostic.copy(fontWeight = FontWeight.Bold))
+                Spacer(Modifier.width(8.dp))
+                Text(decodeMode, color = MaterialTheme.colorScheme.secondary, style = AppTextStyles.diagnostic)
+            }
+            val hasSource = stats.sourceSizeBytes != null || stats.sourceBitrate != null || stats.sourceContainer != null
+            if (hasSource) {
+                StatsSectionTitle("媒体源")
+                StatsRow("文件大小", formatStatsSize(stats.sourceSizeBytes))
+                StatsRow("源码率", formatStatsBitrate(stats.sourceBitrate))
+                StatsRow("容器", stats.sourceContainer)
+            }
+            val hasSourceVideo = stats.sourceWidth != null || stats.sourceHeight != null || stats.sourceCodec != null ||
+                stats.sourceFrameRate != null || stats.sourceDynamicRange != null || stats.sourceDolbyVisionProfile != null ||
+                stats.sourceBitDepth != null || stats.sourceColorPrimaries != null || stats.sourceColorSpace != null ||
+                stats.sourceColorTransfer != null
+            if (hasSourceVideo) {
+                StatsSectionTitle("源视频")
+                StatsRow("分辨率", formatResolution(stats.sourceWidth, stats.sourceHeight))
+                StatsRow("视频编码", stats.sourceCodec)
+                StatsRow("帧率", stats.sourceFrameRate?.let { "$it fps" })
+                StatsRow("动态范围", stats.sourceDynamicRange)
+                StatsRow("杜比视界档案", stats.sourceDolbyVisionProfile)
+                StatsRow("位深", stats.sourceBitDepth?.let { "$it bit" })
+                StatsRow("色彩原色", stats.sourceColorPrimaries)
+                StatsRow("色彩空间", stats.sourceColorSpace)
+                StatsRow("色彩传递", stats.sourceColorTransfer)
+            }
+            val currentDynamicRange = listOfNotNull(stats.hdr, stats.dynamicRange).distinct().joinToString(" / ").ifBlank { null }
+            val hasCurrentPlayback = stats.width != null || stats.height != null || stats.videoCodec != null ||
+                stats.frameRate != null || stats.videoBitrate != null || currentDynamicRange != null || stats.colorSpace != null ||
+                stats.audioCodec != null || stats.audioChannels != null || stats.audioBitrate != null || stats.audioSampleRate != null
+            if (hasCurrentPlayback) {
+                StatsSectionTitle("当前播放流")
+                StatsRow("播放分辨率", formatResolution(stats.width, stats.height))
+                StatsRow("视频编码", stats.videoCodec)
+                StatsRow("播放帧率", stats.frameRate?.let { "$it fps" })
+                StatsRow("视频码率", formatStatsBitrate(stats.videoBitrate?.toLong()))
+                StatsRow("动态范围", currentDynamicRange)
+                StatsRow("色彩空间", stats.colorSpace)
+                StatsRow("音频编码", stats.audioCodec)
+                StatsRow("声道", stats.audioChannels?.let { "$it ch" })
+                StatsRow("音频码率", formatStatsBitrate(stats.audioBitrate?.toLong()))
+                StatsRow("采样率", stats.audioSampleRate?.let(::formatStatsSampleRate))
+            }
         }
-        StatsRow("分辨率", stats.width?.let { w -> stats.height?.let { h -> "${w}x$h" } } ?: "-")
-        StatsRow("视频编码", stats.videoCodec ?: "-")
-        StatsRow("帧率", stats.frameRate?.let { "%.2f".format(it) } ?: "-")
-        StatsRow("视频码率", stats.videoBitrate?.let { "${it / 1000} kbps" } ?: "-")
-        StatsRow("音频编码", stats.audioCodec ?: "-")
-        StatsRow("声道", stats.audioChannels?.let { "$it ch" } ?: "-")
-        StatsRow("音频码率", stats.audioBitrate?.let { "${it / 1000} kbps" } ?: "-")
-        StatsRow("色彩", listOfNotNull(stats.hdr, stats.colorSpace).joinToString(" / ").ifBlank { "-" })
-        StatsRow("容器", stats.container ?: "-")
     }
 }
 
 @Composable
-private fun StatsRow(label: String, value: String) {
+private fun StatsSectionTitle(title: String) {
+    Spacer(Modifier.height(3.dp))
+    Text(title, color = PlayerHudColors.secondary, style = AppTextStyles.diagnostic.copy(fontWeight = FontWeight.SemiBold))
+}
+
+private fun formatResolution(width: Int?, height: Int?): String? =
+    if (width != null && height != null) "${width}x$height" else null
+
+private fun formatStatsSampleRate(samplesPerSecond: Int): String {
+    val khz = samplesPerSecond / 1000.0
+    return "${DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(khz)} kHz"
+}
+
+@Composable
+private fun StatsRow(label: String, value: String?) {
+    if (value.isNullOrBlank()) return
     Row(modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = Color.White.copy(alpha = 0.6f), style = AppTextStyles.diagnostic, modifier = Modifier.width(64.dp))
-        Text(value, color = Color.White.copy(alpha = 0.92f), style = AppTextStyles.diagnostic)
+        Text(label, color = Color.White.copy(alpha = 0.6f), style = AppTextStyles.diagnostic, modifier = Modifier.width(86.dp))
+        Text(value, color = Color.White.copy(alpha = 0.92f), style = AppTextStyles.diagnostic, maxLines = 2)
     }
 }
 

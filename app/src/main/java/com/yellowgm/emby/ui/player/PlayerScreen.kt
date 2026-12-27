@@ -125,6 +125,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -1094,16 +1095,24 @@ private fun PlayerStage(
 
         if (statsVisible && !inPip && !locked && !drawerOpen) {
             val groups = player.currentTracks.groups
-            val videoFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
-                ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
-            val audioFormat = groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
-                ?.takeIf { it.length > 0 }?.mediaTrackGroup?.getFormat(0)
+            // long：轨道统计只取播放器当前选中的组和格式，避免多轨媒体误显示排序第一条而不是实际播放内容。
+            fun selectedFormat(type: Int): Format? {
+                val group = groups.firstOrNull { it.type == type && it.isSelected && it.length > 0 }
+                    ?: groups.firstOrNull { it.type == type && it.length > 0 }
+                    ?: return null
+                val selectedIndex = (0 until group.length).firstOrNull(group::isTrackSelected) ?: 0
+                return group.mediaTrackGroup.getFormat(selectedIndex)
+            }
+            val videoFormat = selectedFormat(C.TRACK_TYPE_VIDEO)
+            val audioFormat = selectedFormat(C.TRACK_TYPE_AUDIO)
             StatsOverlay(
-                stats = buildStats(plan.container, videoFormat, audioFormat),
+                stats = buildStats(plan, videoFormat, audioFormat),
                 decodeMode = if (plan.transcode) "服务器转码" else "本机直连",
+                maxWidth = if (isPortrait) 340.dp else 460.dp,
+                maxHeight = if (isPortrait) 520.dp else 300.dp,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 12.dp, top = 120.dp),
+                    .align(Alignment.Center)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
             )
         }
 

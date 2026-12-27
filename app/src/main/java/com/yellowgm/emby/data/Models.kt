@@ -231,6 +231,7 @@ data class MediaStream(
     @SerialName("VideoRange") val videoRange: String? = null,
     @SerialName("VideoRangeType") val videoRangeType: String? = null,
     @SerialName("ExtendedVideoType") val extendedVideoType: String? = null,
+    @SerialName("ExtendedVideoSubTypeDescription") val extendedVideoSubTypeDescription: String? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
     @SerialName("Channels") val channels: Int? = null,
@@ -335,6 +336,11 @@ data class PlaybackPlan(
     val subtitleUrls: Map<Int, String> = emptyMap(),
     val chapters: List<ChapterMarker> = emptyList(),
     val container: String? = null,
+    // long：统计面板要区分服务端返回的原始媒体源元数据与播放器当前解码格式，避免混淆转码前后参数。
+    val sourceContainer: String? = null,
+    val sourceSizeBytes: Long? = null,
+    val sourceBitrate: Long? = null,
+    val sourceVideo: MediaStream? = null,
     val videoWidth: Int? = null,
     val videoHeight: Int? = null,
     // long：标记服务器返回的独立音频流，退出后台时据此重新协商并恢复原视频播放。

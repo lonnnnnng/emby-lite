@@ -21,6 +21,7 @@ internal data class OfflineDownload(
     val version: String,
     val container: String?,
     val durationMs: Long,
+    val sourceBitrate: Long? = null,
     val streams: List<MediaStream> = emptyList(),
     val expectedBytes: Long? = null,
     val totalBytes: Long? = null,

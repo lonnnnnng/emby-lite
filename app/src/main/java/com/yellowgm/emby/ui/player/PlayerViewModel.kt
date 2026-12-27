@@ -377,6 +377,10 @@ internal class PlayerViewModel(
             defaultSubtitleIndex = preferredLanguageTrack(selectable, prefs.subtitleLanguage, TrackOption::language)?.index
                 ?: selectable.firstOrNull { it.isDefault }?.index,
             container = task.container,
+            sourceContainer = task.container,
+            sourceSizeBytes = file.length(),
+            sourceBitrate = task.sourceBitrate,
+            sourceVideo = video,
             videoWidth = video?.width,
             videoHeight = video?.height,
             isOffline = true,
