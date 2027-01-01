@@ -31,8 +31,8 @@ android {
         applicationId = "com.lonnnnnng.emby"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "1.35.19"
+        versionCode = 75
+        versionName = "1.35.20"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testBuildType = "release"
         testProguardFile("proguard-test-rules.pro")

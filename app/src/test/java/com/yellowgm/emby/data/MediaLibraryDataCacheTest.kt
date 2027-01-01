@@ -77,6 +77,21 @@ class MediaLibraryDataCacheTest {
     }
 
     @Test
+    fun responseCompletedBeforeInvalidationMarkerPersistenceRemainsReusable() = runBlocking {
+        val root = temporaryFolder.newFolder("cache-invalidation-race")
+        val cache = MediaLibraryDataCache(root, json)
+        val result = QueryResult(items = listOf(EmbyItem(id = "fresh-after-toggle")))
+
+        // long：逻辑失效先同步对新响应可见，磁盘标记随后落盘也不能让同毫秒的新快照变旧。
+        cache.noteInvalidated(1_000L)
+        cache.write(key(), result, nowMs = 1_000L)
+        cache.markInvalidated(1_000L)
+
+        val restarted = MediaLibraryDataCache(root, json)
+        assertEquals(result, restarted.read(key(), ttlDays = 7, allowExpired = false, nowMs = 1_001L)?.result)
+    }
+
+    @Test
     fun homeSnapshotsSurviveProcessRestartAndUseSeparateKeys() = runBlocking {
         val root = temporaryFolder.newFolder("home-cache")
         val cache = MediaLibraryDataCache(root, json)

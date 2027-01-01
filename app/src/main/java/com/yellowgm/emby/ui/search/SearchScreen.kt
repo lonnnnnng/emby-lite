@@ -499,16 +499,22 @@ private fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusR
 @Composable
 private fun SearchPill(label: String, active: Boolean, toggle: () -> Unit, showCheck: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.heightIn(min = 36.dp).clip(CircleShape)
-            .background(if (active) colors.secondaryContainer else colors.surface)
-            .toggleable(active, role = Role.Checkbox) { toggle() }.padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // long：外层 48dp 承接触摸，内层胶囊保持紧凑视觉，避免搜索筛选项难以点中。
+    Box(
+        Modifier.heightIn(min = 48.dp).toggleable(active, role = Role.Checkbox) { toggle() },
+        contentAlignment = Alignment.Center,
     ) {
-        if (showCheck && active) Icon(Icons.Filled.Check, null, Modifier.size(14.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge,
-            color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant)
+        Row(
+            Modifier.heightIn(min = 36.dp).clip(CircleShape)
+                .background(if (active) colors.secondaryContainer else colors.surface)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showCheck && active) Icon(Icons.Filled.Check, null, Modifier.size(14.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge,
+                color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant)
+        }
     }
 }
 
@@ -521,15 +527,22 @@ private fun SearchHistory(terms: List<String>, onSelect: (String) -> Unit, onCle
             Text("搜索历史", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             IconButton(onClick = onClear) { Icon(Icons.Filled.Delete, "清空搜索历史", Modifier.size(17.dp)) }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             terms.forEach { term ->
-                Row(
-                    Modifier.widthIn(max = 260.dp).heightIn(min = 36.dp).clip(CircleShape).background(colors.surface)
-                        .clickable(role = Role.Button) { onSelect(term) }.padding(horizontal = 12.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                // long：历史词条同样扩展点击热区，视觉芯片仍保持紧凑，减小密集布局中的误触。
+                Box(
+                    Modifier.widthIn(max = 260.dp).heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { onSelect(term) },
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Icon(Icons.Filled.DateRange, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
-                    Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        Modifier.heightIn(min = 36.dp).clip(CircleShape).background(colors.surface)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.DateRange, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                        Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }

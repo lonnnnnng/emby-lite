@@ -66,9 +66,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -566,6 +568,7 @@ private fun PlayerStage(
     }
     var morePanel by remember { mutableStateOf(false) }
     var statsVisible by remember { mutableStateOf(false) }
+    var pendingExternalPlayer by remember(handle.id) { mutableStateOf<ExternalPlayer.Candidate?>(null) }
     var chaptersVisible by remember { mutableStateOf(false) }
     var playbackInfoVisible by remember(handle.id) { mutableStateOf(false) }
     val timerMinutes = vm.timerMinutes
@@ -713,11 +716,14 @@ private fun PlayerStage(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 buffering = playbackState == Player.STATE_BUFFERING
-                android.util.Log.d(
-                    "EmbyDebug",
-                    "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
-                        "dur=${player.duration}",
-                )
+                // long：播放时长与状态只用于本机 Debug 排障，正式包不常驻写入系统日志。
+                if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                    android.util.Log.d(
+                        "EmbyDebug",
+                        "state=$playbackState buffering=${player.playbackState == Player.STATE_BUFFERING} " +
+                            "dur=${player.duration}",
+                    )
+                }
                 playbackEnded = playbackState == Player.STATE_ENDED
                 if (playbackEnded) controlsVisible = true
             }
@@ -734,7 +740,10 @@ private fun PlayerStage(
                         val f = g.mediaTrackGroup.getFormat(i)
                         "${f.sampleMimeType}/${f.codecs}/${f.width}x${f.height}"
                     }
-                    android.util.Log.d("EmbyDebug", "track type=${g.type} supported=${g.isSupported} $formats")
+                    // long：轨道编码和分辨率属于播放诊断数据，仅在 Debug 构建中输出。
+                    if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                        android.util.Log.d("EmbyDebug", "track type=${g.type} supported=${g.isSupported} $formats")
+                    }
                 }
             }
 
@@ -1384,30 +1393,14 @@ private fun PlayerStage(
                         morePanel = false
                     },
                     externalPlayers = remember(plan.isOffline) {
-                        if (plan.isOffline) emptyList() else ExternalPlayer.candidates(context).map { it.label }
+                        if (plan.isOffline) emptyList() else ExternalPlayer.candidates(context)
                     },
                     onOpenSubtitleSettings = {
                         morePanel = false
                         trackPanel = TrackPanel.SUBTITLE_SETTINGS
                     },
                     onOpenExternalPlayer = { label ->
-                        val current = player.currentPosition
-                        val candidates = ExternalPlayer.candidates(context)
-                        val target = candidates.firstOrNull { it.label == label } ?: candidates.firstOrNull()
-                        val launched = ExternalPlayer.launch(
-                            context = context,
-                            url = plan.url,
-                            title = plan.title,
-                            positionMs = current,
-                            packageName = target?.packageName,
-                        )
-                        if (launched) {
-                            // long：转交播放后外部播放器仍在读取该 URL，页面销毁不能停止服务器流。
-                            handle.transferOwnership()
-                            onBack()
-                        } else {
-                            hint = "没有可用的外部播放器"
-                        }
+                        pendingExternalPlayer = label
                     },
                     onOpenChapters = {
                         chaptersVisible = true
@@ -1539,6 +1532,40 @@ private fun PlayerStage(
             visible = playbackInfoVisible,
             onDismiss = { playbackInfoVisible = false },
         )
+        pendingExternalPlayer?.let { candidate ->
+            AlertDialog(
+                onDismissRequest = { pendingExternalPlayer = null },
+                title = { Text("交给外部播放器？") },
+                text = {
+                    Text("播放地址包含 Emby 服务器访问令牌。${candidate.label} 将收到完整链接，请确认该应用可信后继续。")
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingExternalPlayer = null }) { Text("取消") }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        // long：二次确认绑定用户点选的具体 Activity，候选项变化时不能把令牌转交给别的 App。
+                        pendingExternalPlayer = null
+                        val launched = ExternalPlayer.launch(
+                            context = context,
+                            url = plan.url,
+                            title = plan.title,
+                            positionMs = player.currentPosition,
+                            packageName = candidate.packageName,
+                            activityName = candidate.activityName,
+                            allowFallback = false,
+                        )
+                        if (launched) {
+                            // long：转交播放后外部播放器仍在读取该 URL，页面销毁不能停止服务器流。
+                            handle.transferOwnership()
+                            onBack()
+                        } else {
+                            hint = "没有可用的外部播放器"
+                        }
+                    }) { Text("继续") }
+                },
+            )
+        }
     }
 }
 

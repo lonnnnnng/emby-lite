@@ -27,6 +27,57 @@ class DownloadTransferTest {
     }
 
     @Test
+    fun acceptsSegmentedResumeAndContinuesFromTheReceivedRange() {
+        // long：部分代理会把开放 Range 拆段返回，后续继续请求应接上实际收到的最后字节。
+        val server = MockWebServer()
+        val firstSegment = ByteArray(256) { (it % 127).toByte() }
+        val finalSegment = ByteArray(488) { ((it + 256) % 127).toByte() }
+        server.enqueue(MockResponse().setResponseCode(206)
+            .setHeader("Content-Range", "bytes 256-511/1000")
+            .setHeader("ETag", "\"source-v1\"")
+            .setBody(okio.Buffer().write(firstSegment)))
+        server.enqueue(MockResponse().setResponseCode(206)
+            .setHeader("Content-Range", "bytes 512-999/1000")
+            .setHeader("ETag", "\"source-v1\"")
+            .setBody(okio.Buffer().write(finalSegment)))
+        server.start()
+        val directory = java.nio.file.Files.createTempDirectory("emby-download-segments").toFile()
+        val partial = File(directory, "partial.media").apply { writeBytes(ByteArray(256) { 7 }) }
+        val completed = File(directory, "completed.media")
+        val task = downloadTask(validator = "\"source-v1\"", totalBytes = 1_000)
+        val request = Request.Builder().url(server.url("/media")).build()
+
+        try {
+            val firstFailure = runBlocking {
+                try {
+                    downloadFile(OkHttpClient(), request, partial, completed, task, {}, {}, elapsedRealtime = { 1_000L })
+                    null
+                } catch (problem: DownloadProblem) {
+                    problem
+                }
+            }
+            assertNotNull(firstFailure)
+            assertFalse(firstFailure!!.restartRequired)
+            assertEquals(512L, partial.length())
+
+            runBlocking {
+                downloadFile(OkHttpClient(), request, partial, completed, task, {}, {}, elapsedRealtime = { 2_000L })
+            }
+            val firstRequest = server.takeRequest()
+            val secondRequest = server.takeRequest()
+
+            assertEquals("bytes=256-", firstRequest.getHeader("Range"))
+            assertEquals("bytes=512-", secondRequest.getHeader("Range"))
+            assertEquals("\"source-v1\"", secondRequest.getHeader("If-Range"))
+            assertEquals(1_000L, completed.length())
+            assertFalse(partial.exists())
+        } finally {
+            server.shutdown()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsFullResponseChangedValidatorAndUnexpectedByteRangesBeforeAppending() {
         val failures = listOf(
             assertThrows(DownloadProblem::class.java) {

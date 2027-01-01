@@ -3,6 +3,7 @@ package com.yellowgm.emby.data.offline
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.yellowgm.emby.data.EmbyApi
 import com.yellowgm.emby.data.EmbyException
 import com.yellowgm.emby.data.EmbyItem
@@ -14,6 +15,7 @@ import com.yellowgm.emby.data.versionLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -22,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,6 +47,7 @@ internal class OfflineDownloads(
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val commands = Mutex()
     private val queueOwner = Mutex()
+    private val queueChanges = Channel<Unit>(Channel.CONFLATED)
     private var transfer: Pair<String, Job>? = null
 
     private val client = httpClient.newBuilder().apply {
@@ -86,6 +90,7 @@ internal class OfflineDownloads(
             expectedBytes = expected,
         )
         store.edit { it.copy(downloads = it.downloads + task) }
+        queueChanges.trySend(Unit)
         task
     }
 
@@ -106,6 +111,7 @@ internal class OfflineDownloads(
                 it.copy(status = DownloadStatus.PAUSED, message = null)
             } else it
         }
+        queueChanges.trySend(Unit)
     }
 
     suspend fun resume(id: String, restart: Boolean) = commands.withLock {
@@ -125,6 +131,7 @@ internal class OfflineDownloads(
             if (restart) queued.copy(receivedBytes = 0, totalBytes = null, validator = null, expectedBytes = null)
             else queued
         }
+        queueChanges.trySend(Unit)
     }
 
     suspend fun delete(id: String) = commands.withLock {
@@ -136,10 +143,12 @@ internal class OfflineDownloads(
             deleteFile(store.completed(id))
         }
         store.edit { it.copy(downloads = it.downloads.filterNot { task -> task.id == id }) }
+        queueChanges.trySend(Unit)
     }
 
     suspend fun setWifiOnly(enabled: Boolean) {
         store.edit { it.copy(wifiOnly = enabled) }
+        queueChanges.trySend(Unit)
     }
 
     fun serviceUnavailable() {
@@ -180,10 +189,13 @@ internal class OfflineDownloads(
         while (true) {
             val next = commands.withLock { state.value.downloads.firstOrNull { it.status in waiting } } ?: return@withLock
             if (requiresWifi()) {
-                store.update(next.id) {
-                    if (it.status in waiting) it.copy(status = DownloadStatus.WAITING_WIFI) else it
+                store.edit { index ->
+                    index.copy(downloads = index.downloads.map {
+                        if (it.status in waiting) it.copy(status = DownloadStatus.WAITING_WIFI) else it
+                    })
                 }
-                delay(1_000)
+                // long：等待 Wi-Fi 期间保留通知，但用系统网络回调唤醒队列，避免每秒轮询耗电。
+                awaitWifiOrQueueChange()
                 continue
             }
             coroutineScope {
@@ -294,6 +306,38 @@ internal class OfflineDownloads(
         if (!state.value.wifiOnly) return false
         val network = connectivity?.activeNetwork ?: return true
         return connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+    }
+
+    private suspend fun awaitWifiOrQueueChange() {
+        val manager = connectivity ?: run {
+            queueChanges.receive()
+            return
+        }
+        coroutineScope {
+            val wake = CompletableDeferred<Unit>()
+            val queueWake = launch { queueChanges.receive(); wake.complete(Unit) }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                        wake.complete(Unit)
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: android.net.Network, capabilities: NetworkCapabilities) {
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wake.complete(Unit)
+                }
+            }
+            manager.registerNetworkCallback(
+                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback,
+            )
+            try {
+                // long：注册后立即复核当前网络，覆盖检查与注册之间 Wi-Fi 刚好连上的竞态。
+                if (requiresWifi()) wake.await()
+            } finally {
+                queueWake.cancel()
+                runCatching { manager.unregisterNetworkCallback(callback) }
+            }
+        }
     }
 
     private fun ownerAvailable(task: OfflineDownload): Boolean = ownerFor(task) != null

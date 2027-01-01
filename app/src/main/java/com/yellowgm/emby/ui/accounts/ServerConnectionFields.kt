@@ -45,6 +45,10 @@ internal fun validateServerConnection(
     password = if (requirePassword && password.isBlank()) "请输入密码" else null,
 )
 
+// long：提示逻辑复用正式地址解析，自动推断出的本机 HTTP 也会明确显示风险。
+internal fun usesUnencryptedHttp(address: String, port: String): Boolean =
+    runCatching { serverAddress(address, port, "").startsWith("http://", ignoreCase = true) }.getOrDefault(false)
+
 internal data class ServerAddressInput(val address: String, val port: String)
 
 internal fun splitServerAddress(value: String): ServerAddressInput {
@@ -81,6 +85,14 @@ internal fun ServerConnectionFields(
         ServerPasswordField(password, onPasswordChange, "密码", enabled, errors.password, onSubmit)
         Text("支持完整 URL 与代理路径，端口留空时使用地址中的端口或协议默认值。",
             style = AppTextStyles.supporting, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (usesUnencryptedHttp(address, port)) {
+            // long：HTTP 会明文传输登录信息和访问令牌，连接表单在提交前提醒用户检查网络可信度。
+            Text(
+                "HTTP 不会加密账号密码和访问令牌。仅在可信局域网使用，公网服务器请启用 HTTPS。",
+                style = AppTextStyles.supporting,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
     }
 }
 

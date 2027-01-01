@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -50,6 +51,25 @@ internal fun dlnaPositionMatches(actual: Long?, target: Long): Boolean =
 // long：接收端重启后可能把空会话报告为 1 秒，断线前的位置应保留到重新投送确认。
 internal fun shouldRetainDlnaPositionAfterReconnect(connectionWasLost: Boolean, previous: Long?, actual: Long): Boolean =
     connectionWasLost && previous != null && actual + 5 < previous
+
+internal suspend fun startDlnaTransaction(
+    setUri: suspend () -> Unit,
+    startPlayback: suspend () -> Unit,
+    rollback: suspend () -> Unit,
+) {
+    try {
+        setUri()
+        startPlayback()
+    } catch (cancelled: CancellationException) {
+        // long：接收端可能已应用 URI，但用户关闭面板或切页时取消了 Play，必须清理半启动会话。
+        withContext(NonCancellable) { runCatching { rollback() } }
+        throw cancelled
+    } catch (failure: Exception) {
+        // long：DLNA 的 URI 设置与 Play 是两次 SOAP 调用，后一步失败时回本机前先停止已切换的接收端。
+        withContext(NonCancellable) { runCatching { rollback() } }
+        throw failure
+    }
+}
 
 // long：DLNA 速度值使用整数或有理数字符串，按设备 SCPD 原值发送并以一位小数呈现给用户。
 internal fun dlnaSpeedLabel(speed: String): String? {
@@ -200,8 +220,11 @@ internal object DlnaCast {
             "<item id=\"0\" parentID=\"0\" restricted=\"1\"><dc:title>${escape(title)}</dc:title>" +
             "<upnp:class>object.item.videoItem</upnp:class>" +
             "<res protocolInfo=\"http-get:*:${escape(mime)}:*\">${escape(url)}</res></item></DIDL-Lite>"
-        send(device, "SetAVTransportURI", "CurrentURI" to url, "CurrentURIMetaData" to metadata)
-        play(device)
+        startDlnaTransaction(
+            setUri = { send(device, "SetAVTransportURI", "CurrentURI" to url, "CurrentURIMetaData" to metadata) },
+            startPlayback = { play(device) },
+            rollback = { stop(device) },
+        )
     }
 
     suspend fun play(device: DlnaDevice, speed: String = "1") =

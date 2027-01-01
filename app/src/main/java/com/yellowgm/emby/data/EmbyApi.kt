@@ -2,6 +2,7 @@ package com.yellowgm.emby.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -34,6 +35,8 @@ import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Minimal Emby REST client. Every call is stateless; the [Session] carries server, token and device identity.
@@ -869,6 +872,8 @@ class EmbyApi(
             .url(
                 favoritesUrl(session, limit, startIndex),
             )
+            // long：聚合收藏可能读取非当前账号，绑定来源会话才能补齐该账号的 Emby 客户端身份头。
+            .tag(Session::class.java, session)
             .header("X-Emby-Token", session.token)
             .get()
             .build()
@@ -1415,23 +1420,33 @@ class EmbyApi(
         requestClient: OkHttpClient = if (forRoute) routeClient else apiClient,
     ): String = withContext(Dispatchers.IO) {
         val finalRequest = if (mirrorActiveIdentity) withIdentity(request) else request
-        requestClient.newCall(finalRequest).execute().use { response ->
-            // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
-            httpLog(false, safeHttpLog(finalRequest, response.code))
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                httpLog(true, "request failed status=${response.code}")
-                val safeUrl = request.url.newBuilder()
-                    .username("")
-                    .password("")
-                    .encodedPath("/")
-                    .query(null)
-                    .fragment(null)
-                    .build()
-                    .toString()
-                throw EmbyException(response.code, text.take(400), safeUrl)
+        val call = requestClient.newCall(finalRequest)
+        suspendCancellableCoroutine { continuation ->
+            // long：页面切换或新筛选取消请求时，同步 OkHttp 调用也要收到取消，及时释放连接和 IO 线程。
+            continuation.invokeOnCancellation { call.cancel() }
+            try {
+                val text = call.execute().use { response ->
+                    // long：请求 URL 可能在查询参数或路径里带凭据，只记录方法和状态码。
+                    httpLog(false, safeHttpLog(finalRequest, response.code))
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        httpLog(true, "request failed status=${response.code}")
+                        val safeUrl = request.url.newBuilder()
+                            .username("")
+                            .password("")
+                            .encodedPath("/")
+                            .query(null)
+                            .fragment(null)
+                            .build()
+                            .toString()
+                        throw EmbyException(response.code, text.take(400), safeUrl)
+                    }
+                    text
+                }
+                continuation.resume(text)
+            } catch (failure: Exception) {
+                continuation.resumeWithException(failure)
             }
-            text
         }
     }
 

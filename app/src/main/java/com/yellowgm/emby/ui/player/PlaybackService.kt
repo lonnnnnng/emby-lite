@@ -57,6 +57,7 @@ class PlaybackService : MediaSessionService() {
     private var notificationArtworkUrl: String? = null
     private var notificationArtwork: Bitmap? = null
     private var notificationArtworkLoading = false
+    private var notificationArtworkRequestId = 0L
     private inner class EpisodeNavigationPlayer(player: Player) : ForwardingPlayer(player) {
         private fun canMoveToNextEpisode(): Boolean = nextEpisodeAvailable && nextEpisodeAction != null
 
@@ -205,10 +206,13 @@ class PlaybackService : MediaSessionService() {
         currentHandle = handle
         currentCacheLease = cacheLease
         clearCacheOnPlaybackEnd = options.clearDiskCacheOnPlaybackEnd
-        if (!mediaSessionEnabled && artworkUrl != notificationArtworkUrl) {
+        if (artworkUrl != notificationArtworkUrl) {
+            // long：切集时使旧封面请求失效，避免迟到结果覆盖当前条目或挡住新封面加载。
+            notificationArtworkRequestId += 1
+            notificationArtworkLoading = false
             notificationArtworkUrl = artworkUrl
             notificationArtwork = null
-            loadNotificationArtwork(artworkUrl)
+            if (!mediaSessionEnabled) loadNotificationArtwork(artworkUrl, notificationArtworkRequestId)
         }
         // long：无 MediaSession 时后台播放也要由应用自己的 mediaPlayback 前台通知托住服务进程。
         player.addListener(object : androidx.media3.common.Player.Listener {
@@ -236,6 +240,7 @@ class PlaybackService : MediaSessionService() {
             ensureMediaSession(player)
         } else {
             releaseMediaSession()
+            loadNotificationArtwork(notificationArtworkUrl, notificationArtworkRequestId)
         }
         syncBackgroundForeground()
     }
@@ -391,8 +396,8 @@ class PlaybackService : MediaSessionService() {
         getSystemService(NotificationManager::class.java).cancel(BACKGROUND_NOTIFICATION_ID)
     }
 
-    private fun loadNotificationArtwork(artworkUrl: String?) {
-        if (artworkUrl.isNullOrBlank() || notificationArtworkLoading) return
+    private fun loadNotificationArtwork(artworkUrl: String?, requestId: Long) {
+        if (artworkUrl.isNullOrBlank() || notificationArtworkLoading || requestId != notificationArtworkRequestId) return
         notificationArtworkLoading = true
         Thread {
             val bitmap = runCatching {
@@ -406,8 +411,15 @@ class PlaybackService : MediaSessionService() {
                 }
             }.getOrNull()
             notificationHandler.post {
+                if (!isCurrentNotificationArtworkRequest(
+                        requestId,
+                        notificationArtworkRequestId,
+                        artworkUrl,
+                        notificationArtworkUrl,
+                    )
+                ) return@post
                 notificationArtworkLoading = false
-                if (notificationArtworkUrl == artworkUrl && bitmap != null) {
+                if (bitmap != null) {
                     notificationArtwork = bitmap
                     syncBackgroundForeground()
                 }
@@ -452,6 +464,7 @@ class PlaybackService : MediaSessionService() {
         notificationHandler.removeCallbacks(notificationTick)
         notificationArtworkUrl = null
         notificationArtwork = null
+        notificationArtworkRequestId += 1
         notificationArtworkLoading = false
         handle.finish(player.currentPosition)
         player.release()
@@ -460,6 +473,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = currentPlayer
+        val keepBackgroundPlayback = shouldKeepPlaybackAfterTaskRemoved(
+            backgroundRequested = backgroundPlaybackRequested,
+            hasPlayer = player != null,
+            playbackEnded = player?.playbackState == Player.STATE_ENDED,
+            playbackIdle = player == null || player.playbackState == Player.STATE_IDLE,
+        )
+        if (keepBackgroundPlayback) {
+            // long：用户选择后台继续播放时，移除最近任务只收起界面，不应结束媒体服务。
+            return
+        }
         close()
         super.onTaskRemoved(rootIntent)
     }
@@ -491,6 +515,13 @@ class PlaybackService : MediaSessionService() {
 internal fun streamDataSource(client: OkHttpClient, session: Session): OkHttpDataSource.Factory =
     OkHttpDataSource.Factory(client.withPlaybackIdentity(session))
         .setUserAgent("Emby/${EmbyApi.CLIENT_VERSION} (Android)")
+
+internal fun isCurrentNotificationArtworkRequest(
+    requestId: Long,
+    activeRequestId: Long,
+    requestedUrl: String?,
+    activeUrl: String?,
+): Boolean = requestId == activeRequestId && requestedUrl == activeUrl
 
 /**
  * 返回自建通知的动作顺序，供通知构建和 JVM 回归共同使用。

@@ -169,7 +169,8 @@ internal fun PlayerDrawer(
 ) {
     val shape = RoundedCornerShape(20.dp)
     Column(
-        modifier.width(360.dp).fillMaxHeight().clip(shape).background(Color(0xFF191D24))
+        // long：360dp 作为最大宽度而非固定宽度，窄屏和挖孔留白后仍能完整展示关闭按钮。
+        modifier.widthIn(max = 360.dp).fillMaxWidth().fillMaxHeight().clip(shape).background(Color(0xFF191D24))
             .border(1.dp, Color.White.copy(.18f), shape)
             // long：侧栏空白处拦住触摸，只有点面板外或关闭按钮才退出。
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
@@ -229,9 +230,16 @@ internal fun EpisodeQueuePanel(
                             (positionMs.toFloat() / duration).coerceIn(0f, 1f)
                         } else progressFraction(episode) ?: 0f
                         val url = remember(episode) { artwork(episode) }
+                        val rowShape = RoundedCornerShape(10.dp)
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                .background(if (current) highlight else Color.Transparent)
+                            Modifier.fillMaxWidth().clip(rowShape)
+                                // long：当前集用更实的底色和描边双重标识，长列表中不依赖细微颜色差辨认。
+                                .background(if (current) Color.White.copy(alpha = .18f) else Color.Transparent)
+                                .border(
+                                    width = if (current) 1.dp else 0.dp,
+                                    color = if (current) PlayerHudColors.primary.copy(alpha = .42f) else Color.Transparent,
+                                    shape = rowShape,
+                                )
                                 .selectable(current, role = Role.Button) { if (current) onClose() else onSelect(episode) }
                                 .semantics { if (current) stateDescription = "正在播放" }
                                 .padding(8.dp),
@@ -252,8 +260,16 @@ internal fun EpisodeQueuePanel(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(queueTitle(episode), style = AppTextStyles.cardTitle,
-                                    color = PlayerHudColors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (current) {
+                                        PlayGlyph(Modifier.size(12.dp), tint = PlayerHudColors.primary)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(queueTitle(episode), modifier = Modifier.weight(1f), style = AppTextStyles.cardTitle,
+                                        color = PlayerHudColors.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (current) Text("正在播放", style = AppTextStyles.metadata,
+                                    color = PlayerHudColors.primary.copy(alpha = .82f), maxLines = 1)
                                 if (duration > 0) Text(formatClock(duration), style = AppTextStyles.playerTime,
                                     color = PlayerHudColors.secondary)
                             }

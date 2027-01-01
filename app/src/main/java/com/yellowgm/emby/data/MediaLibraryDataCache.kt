@@ -9,6 +9,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -36,6 +37,7 @@ class MediaLibraryDataCache internal constructor(
     // long：首屏会同时读取媒体库、续播和多个预览快照；读锁允许独立文件并行恢复，写锁继续保护清理与原子替换。
     private val cacheLock = ReentrantReadWriteLock(true)
     private val invalidatedBeforeFile = File(directory, "invalidated-before-ms")
+    private val invalidatedBeforeMemoryMs = AtomicLong(readInvalidationMarker())
     private data class IndexedHomeFile(val file: File, val savedAtMs: Long)
     private val homeCacheIndex = mutableMapOf<ItemsCacheKey, IndexedHomeFile>()
     private var homeCacheIndexReady = false
@@ -112,7 +114,9 @@ class MediaLibraryDataCache internal constructor(
                 if (!directory.exists() && !directory.mkdirs()) return@write
                 val destination = fileFor(key)
                 val temporary = File(directory, "${destination.name}.tmp")
-                val encoded = json.encodeToString(CachedMediaQuery(key, nowMs, result))
+                // long：刷新完成与失效标记可能同毫秒，成功的新响应时间必须越过失效边界才能继续冷启动复用。
+                val savedAtMs = maxOf(nowMs, invalidatedBeforeMemoryMs.get() + 1L)
+                val encoded = json.encodeToString(CachedMediaQuery(key, savedAtMs, result))
                 val wrote = runCatching {
                     temporary.writeText(encoded)
                     try {
@@ -130,7 +134,7 @@ class MediaLibraryDataCache internal constructor(
                     false
                 }
                 if (wrote && homeCacheIndexReady && isHomeCacheKey(key)) {
-                    homeCacheIndex[key.copy(tokenFingerprint = "account")] = IndexedHomeFile(destination, nowMs)
+                    homeCacheIndex[key.copy(tokenFingerprint = "account")] = IndexedHomeFile(destination, savedAtMs)
                 }
             }
         }
@@ -163,16 +167,21 @@ class MediaLibraryDataCache internal constructor(
         cacheLock.write {
             directory.listFiles().orEmpty().forEach(File::delete)
             invalidatedBeforeFile.delete()
+            invalidatedBeforeMemoryMs.set(Long.MIN_VALUE)
             homeCacheIndex.clear()
             homeCacheIndexReady = false
         }
     }
 
     internal suspend fun markInvalidated(nowMs: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        val boundary = noteInvalidated(nowMs)
         cacheLock.write {
-            if (directory.exists() || directory.mkdirs()) invalidatedBeforeFile.writeText(nowMs.toString())
+            if (directory.exists() || directory.mkdirs()) invalidatedBeforeFile.writeText(boundary.toString())
         }
     }
+
+    internal fun noteInvalidated(nowMs: Long): Long =
+        invalidatedBeforeMemoryMs.updateAndGet { previous -> maxOf(previous, nowMs) }
 
     internal suspend fun sizeBytes(): Long = withContext(Dispatchers.IO) {
         cacheLock.read { directory.listFiles { file -> file.extension == "json" }.orEmpty().sumOf(File::length) }
@@ -206,8 +215,10 @@ class MediaLibraryDataCache internal constructor(
         }
     }
 
-    private fun invalidatedBeforeMs(): Long = invalidatedBeforeFile.takeIf(File::isFile)
+    private fun readInvalidationMarker(): Long = invalidatedBeforeFile.takeIf(File::isFile)
         ?.readText()?.toLongOrNull() ?: Long.MIN_VALUE
+
+    private fun invalidatedBeforeMs(): Long = maxOf(invalidatedBeforeMemoryMs.get(), readInvalidationMarker())
 
     private fun ensureHomeCacheIndex() {
         cacheLock.write {

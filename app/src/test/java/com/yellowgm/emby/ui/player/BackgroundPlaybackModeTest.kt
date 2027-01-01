@@ -66,6 +66,20 @@ class BackgroundPlaybackModeTest {
     }
 
     @Test
+    fun removingTaskKeepsAnActiveRequestedBackgroundSession() {
+        assertEquals(true, shouldKeepPlaybackAfterTaskRemoved(
+            backgroundRequested = true,
+            hasPlayer = true,
+            playbackEnded = false,
+            playbackIdle = false,
+        ))
+        assertEquals(false, shouldKeepPlaybackAfterTaskRemoved(true, true, playbackEnded = true, playbackIdle = false))
+        assertEquals(false, shouldKeepPlaybackAfterTaskRemoved(true, true, playbackEnded = false, playbackIdle = true))
+        assertEquals(false, shouldKeepPlaybackAfterTaskRemoved(false, true, playbackEnded = false, playbackIdle = false))
+        assertEquals(false, shouldKeepPlaybackAfterTaskRemoved(true, false, playbackEnded = false, playbackIdle = true))
+    }
+
+    @Test
     fun unlockingReturnsToForegroundVideoMode() {
         val controls = PlayerControlPreferences(continueOnLockScreen = true)
 

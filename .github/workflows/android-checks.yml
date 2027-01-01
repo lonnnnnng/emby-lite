@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   android:
-    name: Unit tests, lint, and debug build
+    name: Unit tests, lint, Debug and Release builds
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -35,8 +35,49 @@ jobs:
         with:
           packages: 'platforms;android-36 build-tools;36.0.0'
 
+      - name: Create temporary Release signing key
+        shell: bash
+        run: |
+          # long：CI 没有正式签名密钥，临时证书只用于验证 Release 变体可以签名和打包。
+          store_file="$RUNNER_TEMP/emby-ci-check.p12"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          keytool -genkeypair -noprompt \
+            -storetype PKCS12 \
+            -keystore "$store_file" \
+            -storepass "$password" \
+            -keypass "$password" \
+            -alias emby-ci-check \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 2 \
+            -dname 'CN=Emby Lite CI Release Check'
+          {
+            echo "EMBY_CI_RELEASE_STORE_FILE=$store_file"
+            echo "EMBY_CI_RELEASE_STORE_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+
       - name: Run Android checks
-        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -PembyLiteReleaseStoreFile="$EMBY_CI_RELEASE_STORE_FILE" \
+            -PembyLiteReleaseStorePassword="$EMBY_CI_RELEASE_STORE_PASSWORD" \
+            -PembyLiteReleaseKeyAlias=emby-ci-check \
+            -PembyLiteReleaseKeyPassword="$EMBY_CI_RELEASE_STORE_PASSWORD" \
+            :app:testDebugUnitTest \
+            :app:testReleaseUnitTest \
+            :app:lintDebug \
+            :app:lintRelease \
+            :app:assembleDebug \
+            :app:assembleReleaseAndroidTest \
+            :app:assembleRelease
+
+      - name: Verify Release shrinker safeguards
+        run: |
+          test -s app/build/outputs/apk/release/app-release.apk
+          test -s app/build/outputs/mapping/release/mapping.txt
+          test -s app/build/outputs/mapping/release/configuration.txt
+          grep -q -- '-dontoptimize' app/build/outputs/mapping/release/configuration.txt
 
       - name: Upload test and lint reports
         if: always()
@@ -45,5 +86,8 @@ jobs:
           name: android-check-reports
           path: |
             app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/tests/testReleaseUnitTest/
             app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-release.html
+            app/build/outputs/mapping/release/configuration.txt
           if-no-files-found: ignore

@@ -18,6 +18,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
@@ -222,6 +223,8 @@ class EmbyRepository(
     val playbackPrefs: StateFlow<PlaybackPrefs> = _playbackPrefs.asStateFlow()
     private val _mediaPreferences = MutableStateFlow(MediaPreferences())
     val mediaPreferences: StateFlow<MediaPreferences> = _mediaPreferences.asStateFlow()
+    private val _favoritesRevision = MutableStateFlow(0L)
+    val favoritesRevision: StateFlow<Long> = _favoritesRevision.asStateFlow()
     private val preferenceWrites = Mutex()
     private val accountWrites = Mutex()
 
@@ -974,7 +977,7 @@ class EmbyRepository(
         if (!isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get()) ||
             cached.savedAtMs <= itemsCacheInvalidatedAtMs.get()
         ) return null
-        cacheItemsResult(key, cached.result, cached.savedAtMs, System.currentTimeMillis())
+        cacheItemsResult(key, cached.result, cached.savedAtMs, System.currentTimeMillis(), requestGeneration)
         return cached.result
     }
 
@@ -1000,6 +1003,7 @@ class EmbyRepository(
 
     /** Short-lived list cache so browsing back and forth does not re-query the server. */
     private val itemsCache = ConcurrentHashMap<ItemsCacheKey, ItemsCacheEntry>()
+    private val itemsCacheLock = Any()
     private val itemsCacheGeneration = AtomicLong()
     private val itemsCacheInvalidatedAtMs = AtomicLong(Long.MIN_VALUE)
 
@@ -1040,7 +1044,7 @@ class EmbyRepository(
                     isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get()) &&
                     diskCached.savedAtMs > itemsCacheInvalidatedAtMs.get()
                 ) {
-                    cacheItemsResult(key, diskCached.result, diskCached.savedAtMs, nowMs)
+                    cacheItemsResult(key, diskCached.result, diskCached.savedAtMs, nowMs, requestGeneration)
                     onCachedResult(diskCached.result)
                     if (returnCachedResult &&
                         isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
@@ -1051,7 +1055,7 @@ class EmbyRepository(
 
         val result = fetch()
         if (isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())) {
-            cacheItemsResult(key, result)
+            cacheItemsResult(key, result, requestGeneration = requestGeneration)
             mediaDataCache.write(key, result) {
                 isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
             }
@@ -1090,8 +1094,10 @@ class EmbyRepository(
         )
         val requestGeneration = if (forceRefresh && startIndex == 0) {
             // long：刷新首屏时淘汰旧尾页，并阻止此前仍在途的分页响应重新写回旧缓存。
-            itemsCacheGeneration.incrementAndGet().also {
-                itemsCache.keys.filter { cached -> isLaterPageOfItemsQuery(cached, key) }.forEach(itemsCache::remove)
+            synchronized(itemsCacheLock) {
+                itemsCacheGeneration.incrementAndGet().also {
+                    itemsCache.keys.filter { cached -> isLaterPageOfItemsQuery(cached, key) }.forEach(itemsCache::remove)
+                }
             }
         } else {
             itemsCacheGeneration.get()
@@ -1124,7 +1130,7 @@ class EmbyRepository(
                     isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get()) &&
                     cached.savedAtMs > itemsCacheInvalidatedAtMs.get()
                 ) {
-                    cacheItemsResult(key, cached.result, cached.savedAtMs, nowMs)
+                    cacheItemsResult(key, cached.result, cached.savedAtMs, nowMs, requestGeneration)
                     if (startIndex > 0 && !forceRefresh &&
                         isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
                     ) return cached.result
@@ -1145,7 +1151,7 @@ class EmbyRepository(
             facets = facets,
         )
         if (isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())) {
-            cacheItemsResult(key, result)
+            cacheItemsResult(key, result, requestGeneration = requestGeneration)
             mediaDataCache.write(key, result) {
                 isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
             }
@@ -1158,13 +1164,21 @@ class EmbyRepository(
         result: QueryResult,
         createdAtMs: Long = System.currentTimeMillis(),
         lastAccessedAtMs: Long = System.currentTimeMillis(),
+        requestGeneration: Long? = null,
     ) {
-        itemsCache[key] = ItemsCacheEntry(result, createdAtMs, lastAccessedAtMs)
-        // long：网格分页与筛选会生成许多查询键，内存层保持固定数量并按最近访问时间淘汰。
-        if (itemsCache.size > ITEMS_MEMORY_CACHE_MAX_ENTRIES) {
-            itemsCache.entries.sortedBy { it.value.lastAccessedAtMs }
-                .take(itemsCache.size - ITEMS_MEMORY_CACHE_MAX_ENTRIES)
-                .forEach { itemsCache.remove(it.key, it.value) }
+        synchronized(itemsCacheLock) {
+            if (requestGeneration != null &&
+                !isCurrentItemsCacheGeneration(requestGeneration, itemsCacheGeneration.get())
+            ) return
+            // long：收藏或观看状态更新后，同毫秒完成的新请求也必须越过失效边界才能进入内存缓存。
+            val validCreatedAt = maxOf(createdAtMs, itemsCacheInvalidatedAtMs.get() + 1L)
+            itemsCache[key] = ItemsCacheEntry(result, validCreatedAt, maxOf(lastAccessedAtMs, validCreatedAt))
+            // long：网格分页与筛选会生成许多查询键，内存层保持固定数量并按最近访问时间淘汰。
+            if (itemsCache.size > ITEMS_MEMORY_CACHE_MAX_ENTRIES) {
+                itemsCache.entries.sortedBy { it.value.lastAccessedAtMs }
+                    .take(itemsCache.size - ITEMS_MEMORY_CACHE_MAX_ENTRIES)
+                    .forEach { itemsCache.remove(it.key, it.value) }
+            }
         }
     }
 
@@ -1190,20 +1204,28 @@ class EmbyRepository(
 
     /** Drops cached lists, e.g. after marking something played or favourited. */
     fun invalidateItemsCache() {
-        itemsCacheGeneration.incrementAndGet()
-        // long：磁盘快照与失效操作可能落在同一毫秒，推进一个单调边界避免旧快照重新回填。
-        itemsCacheInvalidatedAtMs.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + 1L) }
-        itemsCache.clear()
+        val invalidatedAt = synchronized(itemsCacheLock) {
+            itemsCacheGeneration.incrementAndGet()
+            // long：磁盘快照与失效操作可能落在同一毫秒，推进一个单调边界避免旧快照重新回填。
+            val boundary = itemsCacheInvalidatedAtMs.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + 1L) }
+            mediaDataCache.noteInvalidated(boundary)
+            itemsCache.clear()
+            // long：保留在详情页下方的收藏页也需同步播放、已看、收藏和媒体管理操作后的卡片状态。
+            _favoritesRevision.update { it + 1 }
+            boundary
+        }
         // long：服务端标记变化只让旧列表退出快速展示范围，物理删除留给设置页的独立清空按钮。
-        scope.launch { mediaDataCache.markInvalidated() }
+        scope.launch { mediaDataCache.markInvalidated(invalidatedAt) }
     }
 
     suspend fun mediaDataCacheSizeBytes(): Long = mediaDataCache.sizeBytes()
 
     suspend fun clearMediaDataCache() {
-        itemsCacheGeneration.incrementAndGet()
-        itemsCacheInvalidatedAtMs.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + 1L) }
-        itemsCache.clear()
+        synchronized(itemsCacheLock) {
+            itemsCacheGeneration.incrementAndGet()
+            itemsCacheInvalidatedAtMs.updateAndGet { previous -> maxOf(previous, System.currentTimeMillis() + 1L) }
+            itemsCache.clear()
+        }
         mediaDataCache.clear()
         aggregateFeedCache.clear()
         dailyRecommendationCache.clear()

@@ -17,7 +17,11 @@ import java.io.IOException
 private val byteRange = Regex("""bytes (\d+)-(\d+)/(\d+)""")
 private const val RESTART_MESSAGE = "无法确认源文件仍相同，请重新下载"
 
-internal data class TransferHeaders(val total: Long, val validator: String?)
+internal data class TransferHeaders(
+    val total: Long,
+    val validator: String?,
+    val segmentEndExclusive: Long = total,
+)
 
 internal fun transferHeaders(
     code: Int,
@@ -36,12 +40,13 @@ internal fun transferHeaders(
         val end = parts?.get(2)?.toLongOrNull()
         val total = parts?.get(3)?.toLongOrNull()
         if (code != 206 || previousValidator == null || validator != previousValidator ||
-            start != offset || total == null || end != total - 1 || total <= offset ||
-            (length >= 0 && length != total - offset) || (expected != null && total != expected)
+            start != offset || total == null || end == null || end < offset || end >= total || total <= offset ||
+            (length >= 0 && length != end - offset + 1) || (expected != null && total != expected)
         ) {
             throw DownloadProblem(RESTART_MESSAGE, restartRequired = true)
         }
-        return TransferHeaders(total, validator)
+        // long：代理可把开放 Range 拆成连续小段，分段仍可从已写入的位置安全续传。
+        return TransferHeaders(total, validator, end + 1)
     }
     if (code != 200) throw DownloadProblem("服务器没有返回完整的原文件")
     val total = length.takeIf { it > 0 } ?: expected?.takeIf { it > 0 }
@@ -49,7 +54,7 @@ internal fun transferHeaders(
     if (expected != null && expected != total) {
         throw DownloadProblem(RESTART_MESSAGE, restartRequired = true)
     }
-    return TransferHeaders(total, validator)
+    return TransferHeaders(total, validator, total)
 }
 
 internal suspend fun downloadFile(
@@ -60,6 +65,7 @@ internal suspend fun downloadFile(
     task: OfflineDownload,
     onHeaders: suspend (TransferHeaders) -> Unit,
     onProgress: suspend (Long) -> Unit,
+    elapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
 ) = coroutineScope {
     val offset = withContext(Dispatchers.IO) { file.length() }
     val requestBuilder = request.newBuilder()
@@ -106,19 +112,24 @@ internal suspend fun downloadFile(
                     while (!call.isCanceled()) {
                         val count = input.read(buffer)
                         if (count == -1) break
-                        if (headers.total - received < count) {
-                            throw DownloadProblem("收到的数据超过原文件大小", restartRequired = true)
+                        if (headers.segmentEndExclusive - received < count) {
+                            throw DownloadProblem("收到的数据超过服务器声明的分段范围", restartRequired = true)
                         }
                         output.write(buffer, 0, count)
                         received += count
-                        val now = SystemClock.elapsedRealtime()
+                        val now = elapsedRealtime()
                         if (now - lastUpdate >= 450) {
                             lastUpdate = now
                             onProgress(received)
                         }
                     }
                     if (call.isCanceled()) throw IOException("下载已中断")
-                    if (received != headers.total) throw DownloadProblem("下载未完成，已保留收到的数据")
+                    if (received != headers.segmentEndExclusive) {
+                        throw DownloadProblem("下载分段未完整接收，已保留收到的数据")
+                    }
+                    if (received != headers.total) {
+                        throw DownloadProblem("下载服务器分段返回，已保留进度，请继续")
+                    }
                     output.fd.sync()
                 }
                 // long：校验、落盘和原子改名留在同一 IO 成功路径内，避免协程在返回调用方前取消后留下满尺寸 .part。

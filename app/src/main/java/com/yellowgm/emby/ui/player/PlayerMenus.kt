@@ -47,7 +47,7 @@ internal fun PlayerMorePanel(
     chapterCount: Int,
     showChapters: Boolean,
     scaling: Int,
-    externalPlayers: List<String>,
+    externalPlayers: List<ExternalPlayer.Candidate>,
     onDecoder: (DecoderPreference) -> Unit,
     onBitrate: (Int) -> Unit,
     onRotate: () -> Unit,
@@ -57,7 +57,7 @@ internal fun PlayerMorePanel(
     onSkipSettings: () -> Unit,
     onToggleStats: () -> Unit,
     onOpenChapters: () -> Unit,
-    onOpenExternalPlayer: (String) -> Unit,
+    onOpenExternalPlayer: (ExternalPlayer.Candidate) -> Unit,
     onOpenSubtitleSettings: () -> Unit,
 ) {
     var submenu by remember { mutableStateOf<MoreSubmenu?>(null) }
@@ -107,8 +107,8 @@ internal fun PlayerMorePanel(
             MoreSubmenu.SCALING -> scales.forEachIndexed { index, label ->
                 MenuChoice(label, scaling == index) { onScalingSelected(index) }
             }
-            MoreSubmenu.EXTERNAL_PLAYER -> externalPlayers.forEach {
-                MenuChoice(it, false) { onOpenExternalPlayer(it) }
+            MoreSubmenu.EXTERNAL_PLAYER -> externalPlayers.forEach { candidate ->
+                MenuChoice(candidate.label, false) { onOpenExternalPlayer(candidate) }
             }
         }
     }

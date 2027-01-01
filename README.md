@@ -6,7 +6,7 @@
 
 面向自建 Emby 服务的 Android 客户端。连接自己的服务器后，可以浏览媒体库、管理多个账号、查找作品、播放视频、下载离线观看，也可以将内容投放到局域网中的 DLNA 接收设备。
 
-> 当前源码版本为 **v1.35.19**，`versionCode` 为 `74`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
+> 当前源码版本为 **v1.35.20**，`versionCode` 为 `75`。发行版本和更新内容可在 [GitHub Releases](https://github.com/lonnnnnng/emby-lite/releases) 查看。
 
 **快速入口**　[下载 APK](https://github.com/lonnnnnng/emby-lite/releases/latest) · [更新日志](CHANGELOG.md) · [设置项核验](docs/hills-settings-verification.md) · [开发与真机验收](#开发与发布验收)
 
@@ -210,7 +210,7 @@ adb -s "$DEVICE_SERIAL" shell am start -n com.lonnnnnng.emby.debug/com.yellowgm.
 
 Release 默认保留代码压缩、混淆和资源压缩，并关闭 R8 optimizer，以降低播放器生成类被优化后闪退的风险。`-PembyLiteReleaseOptimize=true` 仅用于受控对比，正式门禁会拒绝该优化配置。
 
-GitHub Actions 会在 PR、推送到 `main` 和手动触发时运行 JVM 单测、Debug lint 与 Debug 构建，并归档测试和 lint 报告。该 CI 不签名或发布正式 APK。
+GitHub Actions 会在 PR、推送到 `main` 和手动触发时运行 Debug 与 Release JVM 单测、两种变体的 lint、Debug 构建、Release instrumentation APK 编译及 Release APK 构建，并确认 Release 仍关闭 R8 optimizer。CI 每次运行都会生成短期临时签名证书，只用于让 Release 变体完成打包，不会使用正式签名证书，也不会安装、发布或上传 APK。CI 归档测试、lint 和本轮 R8 配置报告。正式签名证书、APK 身份及安装回归仍由本机预检和真机门禁核验。
 
 本机预检会运行 JVM 单测、Release lint、Release instrumentation 测试 APK **编译**和正式 APK 构建。它不连接设备，也不执行 instrumentation。随后会核对 APK 与 Gradle 输出元数据中的包名和版本、Release 非 debuggable 状态、单一签名证书指纹、R8 optimizer 关闭状态、mapping 文件和 zipalign，并保存 APK、mapping 及证书摘要。发布证书指纹固定在 [`tools/release-certificate.sha256`](tools/release-certificate.sha256)，如果计划换签名证书，需要先独立核验升级兼容性并同步更新指纹。预检报告写入被 Git 忽略的 `reports/release-preflight/`。
 

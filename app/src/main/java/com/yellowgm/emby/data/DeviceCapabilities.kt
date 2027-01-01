@@ -123,8 +123,11 @@ object DeviceCapabilities {
             supportsDolbyVision = main10 && displaySupportsDolbyVision(context),
             supportsHdr10 = hdr10,
         )
-        // long：设备能力已完成采集时，日志写入失败不能阻断播放协商和本地 JVM API 契约测试。
-        runCatching {
+        // long：编解码与 HDR 能力只服务于本机排障，正式包不记录设备播放配置。
+        val isDebuggable = context?.let {
+            it.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        } == true
+        if (isDebuggable) runCatching {
             android.util.Log.i(
                 "EmbyDebug",
                 "device caps video=${snapshot.videoCodecParam} audio=${snapshot.audioCodecParam} " +

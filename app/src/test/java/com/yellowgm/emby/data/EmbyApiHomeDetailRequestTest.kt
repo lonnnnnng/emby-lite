@@ -193,4 +193,31 @@ class EmbyApiHomeDetailRequestTest {
         assertEquals("true", laterPage.queryParameter("Recursive"))
         assertEquals("Movie,Series,Episode,Video,MusicVideo,Audio,BoxSet", laterPage.queryParameter("IncludeItemTypes"))
     }
+
+    @Test
+    fun favoritesRequestKeepsTheExplicitAccountsFullIdentity() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"Items":[],"TotalRecordCount":0}"""))
+        server.start()
+        val sourceSession = session.copy(
+            serverUrl = server.url("/").toString().trimEnd('/'),
+            userId = "source-user",
+            token = "source-token",
+            deviceId = "source-device",
+        )
+        val activeSession = sourceSession.copy(userId = "active-user", token = "active-token", deviceId = "active-device")
+        val localApi = EmbyApi(OkHttpClient(), Json, currentSession = { activeSession }, httpLog = { _, _ -> })
+
+        try {
+            kotlinx.coroutines.runBlocking { localApi.favorites(sourceSession, limit = 10) }
+            val request = server.takeRequest()
+
+            assertEquals("source-user", request.requestUrl?.queryParameter("UserId"))
+            assertEquals("source-token", request.getHeader("X-Emby-Token"))
+            assertEquals("source-device", request.getHeader("X-Emby-Device-Id"))
+            assertTrue(request.getHeader("X-Emby-Authorization").orEmpty().contains("DeviceId=\"source-device\""))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

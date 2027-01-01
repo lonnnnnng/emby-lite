@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +71,12 @@ internal fun LibraryFacetSheet(vm: LibraryViewModel, level: LibraryLevel, onDism
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         val facet = dimension
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                // long：筛选总览在横屏或大字号下可能高于可用区域，允许整页滚动以免底部条件被遮住。
+                .then(if (facet == null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (facet == null) {
                     Text("筛选", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)

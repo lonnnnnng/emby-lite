@@ -288,7 +288,11 @@ private fun ExternalDetailSheet(
                 source == null -> Text("暂无可用版本，请返回重试")
                 players.isEmpty() -> Text("未找到可打开网络视频的播放器")
                 else -> {
-                    Text("所选播放器会接收此版本的播放地址。", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "播放地址包含 Emby 访问令牌，会交给所选播放器。请仅对可信应用继续。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                     for (player in players) TextButton(onClick = {
                         task.run {
                             val url = repository.handoffStream(owner, item, source)

@@ -4,8 +4,46 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.runBlocking
 
 class DlnaSeekConfirmationTest {
+    @Test
+    fun failedPlayRollsBackReceiverUriBeforeReturningTheError() {
+        // long：验证 URI 已切换但 Play 被拒绝时，失败返回前会停止接收端的半启动会话。
+        val actions = mutableListOf<String>()
+        val failure = runCatching {
+            runBlocking {
+                startDlnaTransaction(
+                    setUri = { actions += "set-uri" },
+                    startPlayback = { actions += "play"; error("renderer rejected Play") },
+                    rollback = { actions += "stop" },
+                )
+            }
+        }.exceptionOrNull()
+
+        assertEquals("renderer rejected Play", failure?.message)
+        assertEquals(listOf("set-uri", "play", "stop"), actions)
+    }
+
+    @Test
+    fun cancelledPlayAlsoStopsThePartiallyConfiguredReceiver() {
+        // long：面板关闭会取消 SOAP 调用，清理仍需在非取消上下文中完成。
+        val actions = mutableListOf<String>()
+        val failure = runCatching {
+            runBlocking {
+                startDlnaTransaction(
+                    setUri = { actions += "set-uri" },
+                    startPlayback = { actions += "play"; throw CancellationException("sheet closed") },
+                    rollback = { actions += "stop" },
+                )
+            }
+        }.exceptionOrNull()
+
+        assertTrue(failure is CancellationException)
+        assertEquals(listOf("set-uri", "play", "stop"), actions)
+    }
+
     @Test
     fun acceptsOnlyPositionReadbackWithinFiveSeconds() {
         // long：接收端位置按整秒返回，验证边界容差不会把旧位置或缺失位置误判成跳转成功。

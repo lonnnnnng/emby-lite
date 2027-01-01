@@ -46,4 +46,13 @@ class ServerAddressTest {
         assertNull(passwordOptional.password)
         assertNull(passwordOptional.port)
     }
+
+    @Test
+    fun identifiesCleartextConnectionsAfterApplyingTheNormalAddressPolicy() {
+        assertEquals(true, usesUnencryptedHttp("192.168.1.6", "8096"))
+        assertEquals(true, usesUnencryptedHttp("http://media.example.com", ""))
+        assertEquals(false, usesUnencryptedHttp("https://media.example.com", ""))
+        assertEquals(false, usesUnencryptedHttp("media.example.com", ""))
+        assertEquals(false, usesUnencryptedHttp("", ""))
+    }
 }

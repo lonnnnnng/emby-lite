@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,20 @@ import com.yellowgm.emby.ui.common.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+// long：账号、收藏状态或显式重载变化后，旧分页即使游标相同也不能再提交。
+internal data class FavoritesRequestIdentity(
+    val accountId: String?,
+    val revision: Long,
+    val reloadKey: Int,
+)
+
+internal fun acceptsFavoritesPage(
+    requested: FavoritesRequestIdentity,
+    current: FavoritesRequestIdentity,
+    requestedOffset: Int,
+    currentOffset: Int,
+): Boolean = requested == current && requestedOffset == currentOffset
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(
@@ -67,40 +82,58 @@ fun FavoritesScreen(
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
     val preferences by repository.mediaPreferences.collectAsStateWithLifecycle()
+    val session by repository.session.collectAsStateWithLifecycle()
+    val favoritesRevision by repository.favoritesRevision.collectAsStateWithLifecycle()
+    val identity = FavoritesRequestIdentity(
+        accountId = session?.let { repository.currentAccountId() },
+        revision = favoritesRevision,
+        reloadKey = reloadKey,
+    )
+    val currentIdentity by rememberUpdatedState(identity)
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(reloadKey) {
+    LaunchedEffect(identity) {
+        val requestIdentity = identity
         loading = true
         error = null
+        items = emptyList()
+        nextOffset = 0
+        totalRecordCount = 0
+        hasMore = false
         loadingMore = false
         loadMoreError = null
         try {
             val response = repository.favoritesPage(startIndex = 0, limit = ITEM_PAGE_SIZE)
             val page = mergeItemPage(emptyList(), 0, 0, response, ITEM_PAGE_SIZE)
-            items = page.items
-            nextOffset = page.nextOffset
-            totalRecordCount = page.totalRecordCount
-            hasMore = page.hasMore
-            loading = false
+            if (currentIdentity == requestIdentity) {
+                items = page.items
+                nextOffset = page.nextOffset
+                totalRecordCount = page.totalRecordCount
+                hasMore = page.hasMore
+                loading = false
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.userMessage()
-            loading = false
+            if (currentIdentity == requestIdentity) {
+                error = failure.userMessage()
+                loading = false
+            }
         }
     }
 
     fun loadMore() {
         if (!hasMore || loadingMore) return
         val offset = nextOffset
+        val requestIdentity = identity
         loadingMore = true
         loadMoreError = null
         scope.launch {
             try {
                 val response = repository.favoritesPage(startIndex = offset, limit = ITEM_PAGE_SIZE)
-                // long：只把仍对应当前游标的响应追加，避免连点或重试造成重复和乱序。
-                if (nextOffset == offset) {
+                // long：账号、收藏版本或刷新轮次变化后丢弃旧分页，避免同游标响应串入新列表。
+                if (acceptsFavoritesPage(requestIdentity, currentIdentity, offset, nextOffset)) {
                     val page = mergeItemPage(items, offset, totalRecordCount, response, ITEM_PAGE_SIZE)
                     items = page.items
                     nextOffset = page.nextOffset
@@ -110,9 +143,9 @@ fun FavoritesScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                loadMoreError = failure.userMessage()
+                if (currentIdentity == requestIdentity) loadMoreError = failure.userMessage()
             } finally {
-                loadingMore = false
+                if (currentIdentity == requestIdentity) loadingMore = false
             }
         }
     }

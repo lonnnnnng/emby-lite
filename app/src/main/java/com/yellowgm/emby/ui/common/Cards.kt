@@ -127,7 +127,8 @@ fun PosterCard(
     Column(
         modifier = modifier
             .width(width)
-            .clickable(onClick = onClick),
+            // long：海报卡片作为整体可点击时显式暴露按钮角色和目标名称，读屏用户能辨认点击行为。
+            .clickable(role = Role.Button, onClickLabel = "打开 ${item.name}", onClick = onClick),
     ) {
         Box(
             modifier = Modifier

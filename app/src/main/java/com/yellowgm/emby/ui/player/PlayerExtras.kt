@@ -265,10 +265,10 @@ fun PlayerSpeedControl(
     onSelect: () -> Unit,
     onIncrease: () -> Unit,
 ) {
-    // long：倍速文案遵循系统字号缩放，按钮宽高同步扩展，避免在播放器 HUD 中截断数字或符号。
+    // long：播放器两侧容易被手势区挤压，倍速按钮保留 48dp 触控尺寸并随系统字号放大。
     val speedControlScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val speedControlWidth = 42.dp * speedControlScale
-    val speedButtonHeight = 34.dp * speedControlScale
+    val speedControlWidth = 48.dp * speedControlScale
+    val speedButtonHeight = 48.dp * speedControlScale
     Column(
         modifier = modifier
             .width(speedControlWidth)
@@ -372,7 +372,7 @@ private fun SpeedControlAction(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val actionSize = 34.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val actionSize = 48.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Box(
         modifier = Modifier
             .size(actionSize)

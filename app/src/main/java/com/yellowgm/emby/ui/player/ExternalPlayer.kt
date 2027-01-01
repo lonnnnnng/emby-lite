@@ -33,7 +33,12 @@ object ExternalPlayer {
             }
             .distinctBy { if (networkOnly) it.activityName else it.packageName }
             .sortedBy { it.label }
-            .also { android.util.Log.d("EmbyDebug", "external players=${it.size} ${it.map { c -> c.label }}") }
+            .also {
+                // long：已安装应用名称只用于本机排查外部播放器发现问题，不写入正式包系统日志。
+                if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                    android.util.Log.d("EmbyDebug", "external players=${it.size} ${it.map { c -> c.label }}")
+                }
+            }
     }
 
     /** Launches the chosen player at the given position; falls back to a system chooser. */

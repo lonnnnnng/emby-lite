@@ -64,6 +64,13 @@ internal fun backgroundPlaybackMode(
 internal fun shouldCloseAfterPictureInPicture(visible: Boolean, inPictureInPicture: Boolean, screenLocked: Boolean): Boolean =
     !visible && !inPictureInPicture && !screenLocked
 
+internal fun shouldKeepPlaybackAfterTaskRemoved(
+    backgroundRequested: Boolean,
+    hasPlayer: Boolean,
+    playbackEnded: Boolean,
+    playbackIdle: Boolean,
+): Boolean = backgroundRequested && hasPlayer && !playbackEnded && !playbackIdle
+
 internal fun shouldAutomaticallyEnterPictureInPicture(
     controls: PlayerControlPreferences,
     playing: Boolean,
